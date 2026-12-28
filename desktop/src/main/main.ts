@@ -37,6 +37,8 @@ let engine: EngineManager | null = null;
 let engineEvents: EngineEventStream | null = null;
 let projectRoot = "";
 let mainWindow: BrowserWindow | null = null;
+const secondaryWindows = new Map<string, BrowserWindow>();
+const mainWindowSet = new WeakSet<BrowserWindow>();
 let tray: Tray | null = null;
 let wasRunning = false;
 let startupErrorShown = false;
@@ -191,6 +193,76 @@ function scheduleWindowStateSave(win: BrowserWindow): void {
   }, 300);
 }
 
+function isAppUrl(parsed: URL): boolean {
+  return parsed.protocol === "aieos:" && parsed.hostname === "app";
+}
+
+function isMainRoute(parsed: URL): boolean {
+  return (
+    parsed.pathname === ""
+    || parsed.pathname === "/"
+    || parsed.pathname === "/index.html"
+  );
+}
+
+function routeKey(parsed: URL): string {
+  return `${parsed.pathname}${parsed.search}`;
+}
+
+function existingMainWindow(): BrowserWindow | null {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && mainWindowSet.has(win)) {
+      mainWindow = win;
+      return win;
+    }
+  }
+  return null;
+}
+
+function createMainWindow(
+  initialUrl?: string,
+  options: { placeholder?: string; restoreState?: boolean } = {},
+): BrowserWindow {
+  const existing = existingMainWindow();
+  if (existing) return existing;
+  const win = createAppWindow(initialUrl, options);
+  mainWindowSet.add(win);
+  mainWindow = win;
+  return win;
+}
+
+function openSecondaryWindow(
+  rawUrl: string,
+  options: { placeholder?: string } = {},
+): BrowserWindow | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch (_error) {
+    return null;
+  }
+  if (!isAppUrl(parsed)) return null;
+  if (isMainRoute(parsed)) {
+    focusMainWindow();
+    return null;
+  }
+  const key = routeKey(parsed);
+  const existing = secondaryWindows.get(key);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return existing;
+  }
+  const win = createAppWindow(parsed.toString(), options);
+  secondaryWindows.set(key, win);
+  win.once("closed", () => {
+    if (secondaryWindows.get(key) === win) secondaryWindows.delete(key);
+  });
+  return win;
+}
+
 function createAppWindow(
   initialUrl?: string,
   options: { placeholder?: string; restoreState?: boolean } = {},
@@ -230,8 +302,12 @@ function createAppWindow(
   win.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
-      if (parsed.protocol === "aieos:" && parsed.hostname === "app") {
-        createAppWindow(url);
+      if (isAppUrl(parsed)) {
+        if (isMainRoute(parsed)) {
+          focusMainWindow();
+        } else {
+          openSecondaryWindow(parsed.toString());
+        }
       } else {
         openExternalSafely(url);
       }
@@ -244,7 +320,15 @@ function createAppWindow(
   win.webContents.on("will-navigate", (event, url) => {
     try {
       const parsed = new URL(url);
-      if (parsed.protocol === "aieos:" && parsed.hostname === "app") {
+      if (isAppUrl(parsed)) {
+        if (win !== mainWindow && isMainRoute(parsed)) {
+          // 次级窗口里的「返回对话」不再变成第二个首页窗口：
+          // 关闭次级窗口并聚焦/创建唯一主窗口。
+          event.preventDefault();
+          if (!win.isDestroyed()) win.close();
+          focusMainWindow();
+          return;
+        }
         return;
       }
     } catch (_error) {
@@ -263,26 +347,26 @@ function createAppWindow(
 }
 
 function focusMainWindow(): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+  const existing = existingMainWindow();
+  if (existing) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
     return;
   }
   if (engine && engine.status === "running") {
-    mainWindow = createAppWindow(AIEOS_APP_URL, { restoreState: true });
+    createMainWindow(AIEOS_APP_URL, { restoreState: true });
     return;
   }
-  const win = createAppWindow(undefined, {
+  const win = createMainWindow(undefined, {
     placeholder: "正在启动 Python 引擎…",
     restoreState: true,
   });
-  mainWindow = win;
   void startEngineAndLoad(win);
 }
 
 function openRouteWindow(route: string): void {
-  if (!route || route === "/") {
+  if (!route || route === "/" || route === "/index.html") {
     focusMainWindow();
     return;
   }
@@ -292,7 +376,7 @@ function openRouteWindow(route: string): void {
   }
   const base = AIEOS_APP_URL.replace(/\/$/, "");
   const normalized = route.startsWith("/") ? route : `/${route}`;
-  createAppWindow(`${base}${normalized}`);
+  openSecondaryWindow(`${base}${normalized}`);
 }
 
 function broadcastStatus(snapshot: EngineSnapshot): void {
@@ -653,11 +737,11 @@ async function boot(): Promise<void> {
   });
   setupTray();
 
-  mainWindow = createAppWindow(undefined, {
+  const win = createMainWindow(undefined, {
     placeholder: "正在启动 Python 引擎，首次启动可能需要几秒…",
     restoreState: true,
   });
-  await startEngineAndLoad(mainWindow);
+  await startEngineAndLoad(win);
 }
 
 const gotLock = app.requestSingleInstanceLock();

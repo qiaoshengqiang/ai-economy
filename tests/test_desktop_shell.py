@@ -44,6 +44,18 @@ def test_desktop_renderer_is_sandboxed_and_uses_app_protocol():
     assert "require('fs')" not in preload and 'require("fs")' not in preload
 
 
+def test_desktop_windows_reuse_main_and_secondary_windows():
+    main = _read("desktop/src/main/main.ts")
+
+    assert "requestSingleInstanceLock" in main
+    assert "secondaryWindows" in main
+    assert "createMainWindow" in main
+    assert "openSecondaryWindow" in main
+    # 不允许 window.open 无脑新建窗口（曾导致重复的首页窗口）。
+    assert "createAppWindow(url)" not in main
+    assert "win !== mainWindow && isMainRoute(parsed)" in main
+
+
 def test_desktop_engine_supervisor_and_native_bridge():
     engine = _read("desktop/src/main/engine.ts")
     main = _read("desktop/src/main/main.ts")
