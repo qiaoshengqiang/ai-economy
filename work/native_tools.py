@@ -261,6 +261,28 @@ class NativeToolbox:
                 {"tool": {"type": "string"}},
             ))
         if self.runtime is not None:
+            if getattr(self.runtime, "public_working_memory", None) is not None:
+                schemas.extend([
+                    _tool_schema(
+                        "public_working_memory_read",
+                        "读取当前 Task 的公共工作记忆",
+                        {},
+                    ),
+                    _tool_schema(
+                        "public_working_memory_update",
+                        "基于 revision 更新公共工作记忆条目",
+                        {
+                            "expected_revision": {"type": "integer"},
+                            "items": {"type": "object"},
+                            "remove_keys": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                            "content": {"type": "string"},
+                        },
+                        ["expected_revision"],
+                    ),
+                ])
             if getattr(self.runtime, "private_working_memory", None) is not None:
                 schemas.extend([
                     _tool_schema(
@@ -688,6 +710,60 @@ class NativeToolbox:
     # ------------------------------------------------------------
     # 记忆
     # ------------------------------------------------------------
+    def _tool_public_working_memory_read(
+        self, _args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "public_working_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有公共工作记忆"}
+        memory = service.read(self.task_id, self.agent_id)
+        return {"ok": True, "memory": memory.to_dict()}
+
+    def _tool_public_working_memory_update(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "public_working_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有公共工作记忆"}
+        if args.get("expected_revision") is None:
+            return {"ok": False, "code": "missing_expected_revision",
+                    "message": "需要 expected_revision"}
+        items = args.get("items")
+        if items is not None and not isinstance(items, Mapping):
+            return {"ok": False, "code": "invalid_items",
+                    "message": "items 必须是对象"}
+        remove = args.get("remove_keys")
+        if remove is not None and not isinstance(remove, (list, tuple)):
+            return {"ok": False, "code": "invalid_remove_keys",
+                    "message": "remove_keys 必须是字符串列表"}
+        content = args.get("content")
+        if content is not None:
+            if items is not None:
+                return {"ok": False, "code": "content_and_items",
+                        "message": "content 和 items 只能二选一"}
+            if not isinstance(content, str):
+                return {"ok": False, "code": "invalid_content",
+                        "message": "content 必须是字符串"}
+            items = {"note": {"kind": "note", "value": content}}
+        clean_items = (
+            {str(k): dict(v) for k, v in items.items()}
+            if isinstance(items, Mapping) else None)
+        clean_remove = (
+            [str(item) for item in remove] if remove is not None else None)
+        if not clean_items and not clean_remove:
+            return {"ok": False, "code": "empty_update",
+                    "message": "这次更新没有任何条目"}
+        memory = service.update(
+            self.task_id,
+            self.agent_id,
+            expected_revision=int(args["expected_revision"]),
+            items=clean_items,
+            remove_keys=clean_remove,
+        )
+        return {"ok": True, "memory": memory.to_dict()}
+
     def _tool_private_working_memory_read(
         self, _args: Dict[str, Any],
     ) -> Dict[str, Any]:

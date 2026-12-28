@@ -40,14 +40,16 @@ from dotenv import load_dotenv                                    # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
-from core.task import TaskStatus                                  # noqa: E402
+from core.task import Task, TaskMode, TaskStatus                  # noqa: E402
 from demand.task_creation import TaskCreationService              # noqa: E402
 from front import (                                              # noqa: E402
     FrontAgentRuntime, FrontIntent, FrontUnavailableError,
 )
 from work.availability import AgentAvailability                   # noqa: E402
-from work.runtime import BuiltinWorkRuntime                       # noqa: E402
+from work.builtin_native_runtime import BuiltinNativeRuntime      # noqa: E402
+from work.project_lock import ProjectLockManager                  # noqa: E402
 from work.scheduler import RequestStatus, TeamScheduler           # noqa: E402
+from work.task_directory import TaskDirectoryManager              # noqa: E402
 from work.team_runtime import TeamWorkRuntime                     # noqa: E402
 
 
@@ -76,6 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Runtime 数据库路径；默认放在 run 目录下")
     ap.add_argument("--out", default=None,
                     help="run 输出目录；默认 runs/work/<timestamp>-<id>")
+    ap.add_argument("--workdir", default=None,
+                    help="Builtin 真实工作目录（绝对路径；默认 run 目录下 workspace/）")
     return ap
 
 
@@ -201,6 +205,66 @@ def main(argv=None) -> int:
     from main import build_runtime
 
     runtime = build_runtime(db_path=str(db_path))
+    task_directories = TaskDirectoryManager(run_dir / "tasks")
+    task_directories.default_workdir.mkdir(parents=True, exist_ok=True)
+    project_locks = ProjectLockManager(run_dir / "runs" / "project_locks")
+
+    def _validate_workdir(raw: str) -> str:
+        value = str(raw or "").strip()
+        if not value:
+            target = task_directories.default_workdir.resolve()
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            if not Path(value).is_absolute():
+                raise ValueError("工作目录需要绝对路径")
+            target = Path(value).expanduser().resolve()
+            if not target.is_dir():
+                raise ValueError(f"工作目录不存在或不是目录：{target}")
+        if (target == task_directories.root
+                or task_directories.root in target.parents):
+            raise ValueError("工作目录不能位于 tasks/ 目录内")
+        if target == task_directories.root.parent:
+            raise ValueError("工作目录不能是 run 输出目录")
+        return str(target)
+
+    def _task_directory_for(task: Any) -> Any:
+        acceptance = getattr(task, "acceptance", None) or {}
+        workdir = ""
+        if isinstance(acceptance, dict):
+            workdir = str(acceptance.get("workdir") or "").strip()
+        if workdir:
+            return task_directories.for_task(
+                task.task_id, workdir=Path(workdir))
+        return task_directories.for_task(task.task_id)
+
+    def _resolve_handoff_workdir(root: str, relative: Any) -> str:
+        raw = str(relative or "").strip()
+        if not raw or raw == ".":
+            return root
+        candidate = Path(raw)
+        if candidate.is_absolute() or raw.startswith("~"):
+            raise ValueError(
+                f"handoff workdir 必须是相对工作目录的路径：{raw!r}")
+        if ".." in candidate.parts:
+            raise ValueError(f"handoff workdir 不能包含 ..：{raw!r}")
+        root_path = Path(root)
+        target = (root_path / candidate).resolve()
+        if target != root_path and root_path not in target.parents:
+            raise ValueError(f"handoff workdir 超出当前工作目录：{raw!r}")
+        if target.exists() and not target.is_dir():
+            raise ValueError(f"handoff workdir 不是目录：{raw!r}")
+        target.mkdir(parents=True, exist_ok=True)
+        target = target.resolve()
+        if target != root_path and root_path not in target.parents:
+            raise ValueError(f"handoff workdir 超出当前工作目录：{raw!r}")
+        return str(target)
+
+    try:
+        root_workdir = _validate_workdir(str(args.workdir or ""))
+    except ValueError as exc:
+        print(f"❌ {exc}")
+        return 2
+
     try:
         front_agent = runtime.economy.agent(args.front_agent)
     except Exception:                                         # noqa: BLE001
@@ -250,8 +314,12 @@ def main(argv=None) -> int:
             work_result = team.reopen_and_run(
                 reason=decision.reply or human_text)
         else:
-            builtin = BuiltinWorkRuntime(
+            task_directory = _task_directory_for(task)
+            builtin = BuiltinNativeRuntime(
                 runtime, task,
+                task_directory=task_directory,
+                workdir=Path(task_directory.workdir),
+                project_lock_manager=project_locks,
                 max_turns=int(args.max_turns),
                 cognitive_budget=int(args.cognitive_budget),
             )
@@ -363,16 +431,42 @@ def main(argv=None) -> int:
         print(f"❌ Team Lead {lead} 当前不是 IDLE")
         return 2
     try:
-        created = _create_task(mode="SOLO", workspace_plan=None)
-        if not created.get("ok"):
-            print(f"❌ Task 创建失败：{created.get('message') or created}")
+        try:
+            workdir = _resolve_handoff_workdir(
+                root_workdir,
+                str(getattr(decision, "workdir", "") or ""))
+        except ValueError as exc:
+            print(f"❌ {exc}")
+            return 2
+        try:
+            task = Task.create(
+                creator=lead,
+                description=description,
+                participants=[lead],
+                acceptance={
+                    "criteria": list(criteria),
+                    "brief": decision.brief.to_dict(),
+                    "role": str(getattr(decision, "role", "")
+                                or "generalist"),
+                    "work_profile": str(
+                        getattr(decision, "work_profile", "") or "standard"),
+                    "work_mode": "autonomous",
+                    "workdir": workdir,
+                },
+                note=f"demand_run:{run_id}",
+                mode=TaskMode.SOLO,
+            )
+            task.claim_producer(lead)
+            runtime.tasks.save(task)
+        except Exception as exc:                              # noqa: BLE001
+            print(f"❌ Task 创建失败：{type(exc).__name__}: {exc}")
             return 1
-        task = runtime.tasks.get(created["task_id"])
-        if task is None:
-            print("❌ Task 创建后无法读取")
-            return 1
-        builtin = BuiltinWorkRuntime(
+        task_directory = _task_directory_for(task)
+        builtin = BuiltinNativeRuntime(
             runtime, task,
+            task_directory=task_directory,
+            workdir=Path(task_directory.workdir),
+            project_lock_manager=project_locks,
             brief=decision.brief.to_dict(),
             max_turns=int(args.max_turns),
             cognitive_budget=int(args.cognitive_budget),

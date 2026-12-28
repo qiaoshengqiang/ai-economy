@@ -467,6 +467,8 @@ class BuiltinNativeRuntime:
     def _memory_facts(self, actor: str, task_id: str) -> str:
         lines: List[str] = []
         for attr, label, call in (
+            ("public_working_memory", "公共工作记忆",
+             lambda service: service.render(task_id, actor)),
             ("private_working_memory", "私有工作记忆",
              lambda service: service.render(actor, task_id)),
             ("private_short_term_memory", "短期记忆",

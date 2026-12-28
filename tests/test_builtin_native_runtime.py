@@ -277,6 +277,115 @@ def test_native_toolbox_draft_tools_promote_to_real_workdir(tmp_path):
     assert toolbox.execute("draft_list", {})["count"] == 0
 
 
+def test_native_toolbox_public_working_memory_tools(tmp_path):
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    env = WorkEnvironment(workdir)
+
+    class _Memory:
+        def __init__(self, revision):
+            self.revision = revision
+
+        def to_dict(self):
+            return {"revision": self.revision, "items": {}}
+
+    class _Service:
+        def __init__(self):
+            self.calls = []
+
+        def read(self, task_id, agent_id):
+            self.calls.append(("read", task_id, agent_id))
+            return _Memory(0)
+
+        def update(self, task_id, agent_id, **kwargs):
+            self.calls.append(("update", task_id, agent_id, kwargs))
+            return _Memory(1)
+
+    service = _Service()
+    runtime = SimpleNamespace(public_working_memory=service)
+    toolbox = NativeToolbox(
+        env,
+        agent_id="agent_b",
+        task_id="task_x",
+        runtime=runtime,
+    )
+    names = {item["function"]["name"] for item in toolbox.schemas()}
+    assert {
+        "public_working_memory_read",
+        "public_working_memory_update",
+    } <= names
+
+    read = toolbox.execute("public_working_memory_read", {})
+    assert read["ok"] is True
+    assert read["memory"]["revision"] == 0
+
+    updated = toolbox.execute("public_working_memory_update", {
+        "expected_revision": 0,
+        "content": "hello",
+    })
+    assert updated["ok"] is True
+    assert service.calls[-1][3]["items"] == {
+        "note": {"kind": "note", "value": "hello"}}
+    assert service.calls[-1][3]["expected_revision"] == 0
+
+    missing = toolbox.execute("public_working_memory_update", {
+        "content": "hello",
+    })
+    assert missing["ok"] is False
+    assert missing["code"] == "missing_expected_revision"
+
+
+def test_controller_builtin_solo_task_uses_real_workdir_and_blocks_busy(
+    tmp_path,
+):
+    from front import FrontBrief, FrontDecision, FrontIntent
+    from work.controller import AIEOSController
+
+    db = create_memory_database()
+    store = TaskStore(db)
+    project = tmp_path / "project"
+    project.mkdir()
+    runtime = SimpleNamespace(
+        directory=SimpleNamespace(all=lambda: [
+            SimpleNamespace(agent_id="agent_a", available=True),
+            SimpleNamespace(agent_id="agent_b", available=True),
+        ]),
+        economy=SimpleNamespace(agent=lambda _aid: SimpleNamespace(
+            has_brain=True, brain=None)),
+        tasks=store,
+    )
+    controller = AIEOSController(
+        runtime, front_agent="agent_a",
+        task_root=tmp_path / "tasks",
+        settings_path=tmp_path / "ui_settings.json",
+    )
+    decision = FrontDecision(
+        intent=FrontIntent.HANDOFF,
+        brief=FrontBrief(goal="修改项目", task_text="修改项目"),
+    )
+    job = SimpleNamespace(
+        job_id="job_builtin", workdir=str(project))
+    try:
+        created = controller._create_solo_task(job, "agent_b", decision)
+        assert created["ok"] is True, created
+        task = store.get(created["task_id"])
+        assert task.acceptance["workdir"] == str(project.resolve())
+        assert task.acceptance["brief"]["goal"] == "修改项目"
+        assert task.acceptance["work_mode"] == "autonomous"
+        assert job.workdir == str(project.resolve())
+
+        # 同一真实工作目录的未完成任务占用中 → 拒绝新建
+        controller._is_live = lambda _tid: True
+        busy = controller._create_solo_task(
+            SimpleNamespace(job_id="job_builtin_2",
+                            workdir=str(project)),
+            "agent_b", decision)
+        assert busy["ok"] is False
+        assert busy["code"] == "project_busy"
+    finally:
+        controller.close()
+
+
 def test_native_toolbox_run_tool_executes_in_real_workdir(tmp_path):
     from tool_runtime import ToolLibrary, ToolRunner
 

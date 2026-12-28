@@ -20,7 +20,9 @@ Task 就是团队容器，不再引入第二套 Team 实体。
 from work.lifecycle import WorkLifecycle, WorkLifecycleError
 from work.plan import WorkItem, WorkPlan, parse_work_plan
 from work.roles import WorkRole, WorkResult, WorkContext
-from work.runtime import BuiltinWorkRuntime
+from work.builtin_native_runtime import (
+    BuiltinNativeRuntime as BuiltinWorkRuntime,
+)
 from work.scheduler import RequestStatus, TeamRequest, TeamScheduler
 from work.team_runtime import TeamWorkRuntime
 
