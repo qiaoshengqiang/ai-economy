@@ -15,7 +15,7 @@ Work CLI —— Human → Front → Solo Task → Work
       ↓ handoff
     Front 选中的 Worker Agent（默认选择一个非 Front 的 Agent）
       ↓ 创建 SOLO Task
-    BuiltinWorkRuntime（精简 Work prompt / 无消息 / 无经济）
+    BuiltinNativeRuntime（真实 workdir / 原生 Tool Calling / 精简 prompt）
       ↓
     Front 格式化结果 → Human
 

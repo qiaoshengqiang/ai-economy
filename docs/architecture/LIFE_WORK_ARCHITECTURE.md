@@ -567,7 +567,10 @@ front/contracts.py   FrontBrief / FrontDecision / FrontResult / FrontIntent
 front/runtime.py     FrontAgentRuntime：direct_reply / handoff / rework / follow_up / clarify
 front/parser.py      解析模型输出；rework 只接受 COMPLETED Task
 
-work/runtime.py      BuiltinWorkRuntime：append-only conversation + 压缩 + Work 动作
+work/builtin_native_runtime.py BuiltinNativeRuntime：真实 workdir + 原生 Tool Calling
+work/work_environment.py 真实工作目录薄访问层（路径边界 / 文件读写搜索）
+work/native_tools.py       Builtin 原生工具集（文件 / 草稿 / 记忆 / run_tool）
+work/tool_loop.py          原生 tool_calls 循环（tool 结果回传 / 取消 / 预算上限）
 work/team_runtime.py TeamWorkRuntime：Leader 计划 / 并行 / 可选 QA / 汇总收尾
 work/plan.py         WorkPlan / WorkItem / Leader 计划解析
 work/replan.py       运行中计划更新（reassign / add / cancel / update）
@@ -589,7 +592,7 @@ work/cli.py          ./dev.sh work：Human → Front → Solo Task → Work
 |---|---|---|
 | 0 | 本文档 + ADR-0055/0056 | **已完成** |
 | 1 | Front 意图 / Brief / Result 契约 | **已实现**（`front/`）+ `./dev.sh work` |
-| 2 | Solo / Team Work runtime + 精简 prompt / 动作集 | **已实现**（`work/runtime.py` / `work/team_runtime.py`） |
+| 2 | Solo / Team Work runtime + 精简 prompt / 动作集 | **已实现**（`work/builtin_native_runtime.py` / `work/team_runtime.py`） |
 | 3 | AgentAvailability + 并行 3 + Team 队列 | **已实现**（`work/availability.py` / `team_registry.py` / `scheduler.py`）；持久化队列为 `FUTURE` |
 | 4 | Solo 自 SUBMIT / VERIFY / COMPLETE | **已实现** |
 | 5 | Reopen / Iteration V1 | **已实现**（FROZEN/陈旧锁为 `FUTURE`） |

@@ -62,8 +62,8 @@ Initializer → Agent Tool Loop（原生 tool_calls） → Finalizer
 🔒 边界：
 
 - Pi 不改变自己的 Agent Loop / 工具 / Session / Discussion / memory bridge；
-- 旧 `work/runtime.py` 与 Workspace Core v1 仍保留，供 Team / Demand /
-  实验 / 旧路径使用，稳定后再清理；
+- Workspace Core v1 / `work/actions.py` 仍保留，供 Team / Demand / 实验
+  路径使用；旧 `work/runtime.py` 已删除；
 - 不引入任意 bash 工具，不承诺 OS 级沙箱 / ACL。
 
 ## Consequences
@@ -78,12 +78,12 @@ Initializer → Agent Tool Loop（原生 tool_calls） → Finalizer
 
 **负面 / 代价**：
 
-- 旧 Action 信封路径与新路径并存，短期存在两套 Builtin 代码与测试；
+- Team / Demand 仍使用旧 Action 信封路径，仓库中仍存在这套 Action 适配层；
 - `run_in_workdir` 不写 bootstrap 配置，少数依赖 bootstrap 工具配置的任务
   需要用户项目自己提供配置；
 - 真实 workdir 模式下没有 Workspace Core 的 Revision / Audit 事件记录，
   并发保护依赖 ProjectLockManager；
-- 旧 `work/runtime.py` 及其大量测试暂时保留，后续清理需要迁移或删除。
+- 旧 `work/runtime.py` 已删除，依赖它的旧测试随清理一起移除。
 
 **因此不能做的事**：
 
