@@ -84,12 +84,13 @@
 | [0058](0058-output-commit-and-authorization-modes.md) | **Output Commit 与三种授权模式** | Accepted（**manual / limited / auto 已实现；push / 复杂 merge 为 FUTURE**） | 交付物无版本化 / 提交权限不清 | Output Commit |
 | [0059](0059-task-level-output-repo-binding.md) | **Task 级输出仓库绑定** | Accepted（**已实现；Project Repo Mode 为 FUTURE**） | 全局仓库无法覆盖不同项目 | Output Commit |
 | [0060](0060-project-workdir-direct-edit.md) | **Project Workdir —— 直接修改用户项目目录** | Accepted（**Phase 1 已实现；worktree / 项目提交为 FUTURE**） | 只能生成新产物 / 不能改已有项目 | Work / Workspace |
-| [0061](0061-builtin-work-append-only-conversation.md) | **内置 Work 引擎 Append-only Conversation** | Accepted（**V1 已实现**） | 每轮重建 prompt，cache hit ~70% | Work / LLM |
+| [0061](0061-builtin-work-append-only-conversation.md) | **内置 Work 引擎 Append-only Conversation** | Superseded（→ ADR-0067） | 每轮重建 prompt，cache hit ~70% | Work / LLM |
 | [0062](0062-front-message-send-and-live-follow-up.md) | **Front message_send 与 live follow_up** | Accepted（**V1 已实现**） | Front 无法给运行中 Agent 补充要求 | Front / Communication |
 | [0063](0063-model-level-tool-call-format.md) | **工具调用格式按 model profile 声明** | Accepted（**V1 已实现**） | DSML 只在 DeepSeekProvider，代理路径丢失工具调用 | LLM / Config |
 | [0064](0064-agent-life-wake-and-delegated-alarms.md) | **Agent Life Wake 与委托闹钟** | Accepted（**V1 已实现**） | Worker 收消息不醒 / Front 只能给自己设闹钟 | Life / Communication / Wakeup |
 | [0065](0065-worker-workspace-recon-and-target-scope.md) | **Worker Workspace Recon 与 Target Scope** | Accepted（**V1 已实现**） | 父目录全量快照 2.64GB / 120s 超时 / 2.9GB 对象 | Work / Workspace |
 | [0066](0066-life-tools-read-only-task-and-private-memory.md) | **Life Tools V1：只读任务 + 私有空间/记忆动作** | Accepted（**V1 已实现**） | Life 无法查自己的任务记录 / 记忆 / 私有文件 | Life / Task / Memory |
+| [0067](0067-builtin-native-tool-calling-runtime.md) | **Builtin 原生 Tool Calling Runtime 与真实 Workdir** | Accepted（**V1 已实现**） | Builtin 不能用真实目录 / 旧 Action 信封脆弱 | Work / LLM / Tool Runtime |
 | [0028](0028-read-visibility-and-native-communication.md) | **Read 靠 Task Participation；Communication 是 Agent 基础能力** | Accepted（实现为 FUTURE） | Read / Visibility / Communication | Workspace / Communication |
 
 ---

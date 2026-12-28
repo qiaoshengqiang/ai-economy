@@ -1,9 +1,9 @@
 # ADR-0061：内置 Work 引擎的 Append-only Conversation
 
-- **状态**：Accepted（**V1 已实现**）
+- **状态**：Superseded（由 ADR-0067 取代）
 - **时间**：2026-11-16
 - **Supersedes**：无
-- **Superseded by**：无
+- **Superseded by**：ADR-0067
 
 ## Context
 
