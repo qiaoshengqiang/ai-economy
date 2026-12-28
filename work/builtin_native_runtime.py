@@ -46,8 +46,8 @@ class BuiltinNativeRuntime:
         role_prompt: str = "",
         workdir: Optional[Path] = None,
         project_lock_manager: Any = None,
-        max_turns: int = 24,
-        max_tool_calls: int = 64,
+        max_turns: Optional[int] = None,
+        max_tool_calls: Optional[int] = None,
         timeout_seconds: float = 0.0,
         should_stop: Optional[Any] = None,
         round_sink: Optional[Any] = None,
@@ -70,8 +70,14 @@ class BuiltinNativeRuntime:
             workdir or getattr(task_directory, "workdir", "")
         ).expanduser().resolve()
         self.project_lock_manager = project_lock_manager
-        self.max_turns = max(1, int(max_turns or 24))
-        self.max_tool_calls = max(0, int(max_tool_calls or 0))
+        #: None / <=0 = 不限制；内置引擎默认只受 timeout_seconds 总时限约束。
+        self.max_turns = (
+            max(1, int(max_turns))
+            if max_turns is not None and int(max_turns) > 0 else None)
+        self.max_tool_calls = (
+            max(1, int(max_tool_calls))
+            if max_tool_calls is not None and int(max_tool_calls) > 0
+            else None)
         self.timeout_seconds = max(0.0, float(timeout_seconds or 0.0))
         self.should_stop = should_stop or (lambda: False)
         self.round_sink = round_sink
@@ -355,10 +361,14 @@ class BuiltinNativeRuntime:
                 result.error = (
                     f"Builtin 工具循环超时（{self.timeout_seconds}s）")
             elif loop.stop_reason == "max_turns":
-                result.error = f"达到 max_turns={self.max_turns}，任务尚未完成"
+                result.error = (
+                    loop.error
+                    or f"达到 max_turns={self.max_turns}，任务尚未完成")
             elif loop.stop_reason == "max_tool_calls":
                 result.error = (
-                    f"达到 max_tool_calls={self.max_tool_calls}，任务尚未完成")
+                    loop.error
+                    or f"达到 max_tool_calls={self.max_tool_calls}，"
+                       "任务尚未完成")
             return result
         except Exception as exc:                              # noqa: BLE001
             result.error = f"{type(exc).__name__}: {exc}"

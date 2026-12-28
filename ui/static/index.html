@@ -632,7 +632,7 @@
               <div class="setting-card-head">
                 <div>
                   <h4>执行限制</h4>
-                  <p>控制并发、内置引擎轮次和 Pi 总时长。</p>
+                  <p>控制并发与内置 / Pi 共用的 Work 总时长。</p>
                 </div>
                 <span class="scope-badge">新任务生效</span>
               </div>
@@ -647,20 +647,6 @@
                     <input id="max-teams" type="number" min="1" max="8" />
                     <span class="unit">个</span>
                     <span class="range">1–8</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-label">
-                  <span>内置引擎最大轮次</span>
-                  <small>仅内置引擎使用；Pi 引擎按 Pi 总时长控制。</small>
-                </div>
-                <div class="setting-control">
-                  <div class="inline-control">
-                    <input id="max-builtin-turns" type="number" min="1" max="200" />
-                    <span class="unit">轮</span>
-                    <span class="range">1–200</span>
                   </div>
                 </div>
               </div>
@@ -698,8 +684,8 @@
                   <input id="pi-timeout-enabled" type="checkbox" checked />
                   <span class="switch-track"><span class="switch-thumb"></span></span>
                   <span class="switch-copy">
-                    <b>限制 Pi 总时长</b>
-                    <small>关闭后 Pi Work 不设总时限；单次 LLM 请求仍受服务商 Timeout 限制。</small>
+                    <b>限制 Work 总时长</b>
+                    <small>内置引擎与 Pi 引擎共用；关闭后都不设总时限，单次 LLM 请求仍受服务商 Timeout 限制。</small>
                   </span>
                 </label>
                 <div class="timeout-box">

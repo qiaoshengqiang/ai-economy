@@ -202,6 +202,44 @@ def test_loop_stops_on_cancel_timeout_and_budget():
     assert budget.stop_reason == "max_turns"
 
 
+def test_default_loop_has_no_turn_or_tool_call_limit():
+    sequential = [
+        _response("", [{
+            "id": f"call_{index}",
+            "type": "function",
+            "function": {"name": "ping", "arguments": "{}"},
+        }]) for index in range(30)
+    ] + [_response("done")]
+    result = run_tool_loop(
+        agent=_ScriptAgent(sequential),
+        messages=[{"role": "user", "content": "run"}],
+        tools=[{"type": "function", "function": {"name": "ping"}}],
+        execute_tool=lambda *_args: {"ok": True},
+        complete_tool_names=(),
+    )
+    assert result.stop_reason == "final"
+    assert result.turns == 31
+    assert result.tool_calls == 30
+
+    parallel = [
+        _response("", [{
+            "id": f"call_{index}",
+            "type": "function",
+            "function": {"name": "ping", "arguments": "{}"},
+        } for index in range(70)]),
+        _response("done"),
+    ]
+    parallel_result = run_tool_loop(
+        agent=_ScriptAgent(parallel),
+        messages=[{"role": "user", "content": "run"}],
+        tools=[{"type": "function", "function": {"name": "ping"}}],
+        execute_tool=lambda *_args: {"ok": True},
+        complete_tool_names=(),
+    )
+    assert parallel_result.stop_reason == "final"
+    assert parallel_result.tool_calls == 70
+
+
 def test_before_call_can_inject_user_message():
     agent = _ScriptAgent([_response("done")])
     result = run_tool_loop(

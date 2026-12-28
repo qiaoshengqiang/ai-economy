@@ -165,6 +165,52 @@ def test_native_runtime_auto_completes_on_final_reply(tmp_path):
     assert store.get(task.task_id).status == TaskStatus.COMPLETED
 
 
+def test_native_runtime_default_has_no_turn_cap(tmp_path):
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path,
+        [
+            *[
+                _response("", [_tool_call(
+                    f"call_{index}", "workspace_list", {})])
+                for index in range(26)
+            ],
+            _response("全部完成"),
+        ],
+    )
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+    )
+
+    result = runner.run()
+
+    assert result.ok is True, result.error
+    assert result.turns == 27
+    assert result.actions == 26
+    assert result.status == TaskStatus.COMPLETED
+    assert store.get(task.task_id).status == TaskStatus.COMPLETED
+
+
+def test_native_runtime_timeout_is_interruption(tmp_path):
+    from work.controller import _is_interruption
+
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path, [_response("done")])
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        timeout_seconds=1e-9,
+    )
+
+    result = runner.run()
+
+    assert result.ok is False
+    assert "超时" in result.error
+    assert _is_interruption(result.error)
+    assert result.status == TaskStatus.IN_PROGRESS
+    assert agent.calls == []
+
+
 def test_native_runtime_respects_cancellation_and_releases_lock(tmp_path):
     runtime, task, task_directory, _agent, _workdir, _store = _setup(
         tmp_path, [_response("done")])

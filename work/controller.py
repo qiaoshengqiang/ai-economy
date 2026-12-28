@@ -362,7 +362,8 @@ class AIEOSController:
         self.max_agents_per_team = max(2, int(max_agents_per_team))
         self.max_worker_turns = max(1, int(max_worker_turns))
         self.max_integration_turns = max(1, int(max_integration_turns))
-        #: 内置引擎的外层 turn 上限；Pi 引擎使用 pi_timeout_seconds。
+        #: 旧设置兼容字段：仍读写 max_builtin_turns / max_solo_turns，
+        #: 但不再作为内置引擎的执行轮次上限；内置与 Pi 共用 pi_timeout_*。
         builtin_turns = (
             max_builtin_turns
             if max_builtin_turns is not None
@@ -733,6 +734,10 @@ class AIEOSController:
         }
 
     def _pi_timeout(self) -> float:
+        """内置引擎与 Pi 引擎共用的单次 Work 总时限（秒）。
+
+        历史命名保留为 _pi_timeout；0.0 表示不设总时限。
+        """
         return (float(self.pi_timeout_seconds)
                 if self.pi_timeout_enabled else 0.0)
 
@@ -2145,9 +2150,9 @@ class AIEOSController:
                     workdir=Path(task_directory.workdir),
                     project_lock_manager=self.project_locks,
                     brief=decision.brief.to_dict(),
-                    max_turns=self.max_builtin_turns,
                     max_read_only_turns=self.max_read_only_turns,
                     cognitive_budget=self.cognitive_budget,
+                    timeout_seconds=self._pi_timeout(),
                     should_stop=lambda: job.cancelled,
                     round_sink=lambda payload: self._record_round(
                         task_id, payload),
@@ -4064,9 +4069,9 @@ class AIEOSController:
                 workdir=Path(task_directory.workdir),
                 project_lock_manager=self.project_locks,
                 brief=decision.brief.to_dict(),
-                max_turns=self.max_builtin_turns,
                 max_read_only_turns=self.max_read_only_turns,
                 cognitive_budget=self.cognitive_budget,
+                timeout_seconds=self._pi_timeout(),
                 role_prompt=role_prompt,
                 should_stop=lambda: job.cancelled,
                 round_sink=lambda payload: self._record_round(
@@ -4643,9 +4648,9 @@ class AIEOSController:
                     workdir=Path(task_directory.workdir),
                     project_lock_manager=self.project_locks,
                     brief=brief_dict,
-                    max_turns=self.max_builtin_turns,
                     max_read_only_turns=self.max_read_only_turns,
                     cognitive_budget=self.cognitive_budget,
+                    timeout_seconds=self._pi_timeout(),
                     resume_context=resume_context,
                     role_prompt=role_prompt,
                     should_stop=lambda: job.cancelled,

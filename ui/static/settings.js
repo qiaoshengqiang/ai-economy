@@ -533,7 +533,6 @@
   function runtimeSnapshot() {
     return {
       maxTeams: Number($("max-teams").value || 3),
-      maxBuiltinTurns: Number($("max-builtin-turns").value || 24),
       maxReadOnlyTurns: Number($("max-read-only-turns").value || 8),
       frontMaxInspect: Number($("front-max-inspect").value || 4),
       piTimeoutEnabled: $("pi-timeout-enabled").checked,
@@ -556,8 +555,7 @@
     const state = runtimeSnapshot();
     $("run-summary").innerHTML = [
       ["并行", state.maxTeams],
-      ["内置引擎", `${state.maxBuiltinTurns} 轮`],
-      ["Pi 时长", state.piTimeoutEnabled
+      ["总时长（内置 / Pi）", state.piTimeoutEnabled
         ? humanDuration(state.piTimeoutSeconds) : "不限"],
     ].map(([key, value]) => `<span><b>${key}</b>${value}</span>`).join("");
   }
@@ -572,7 +570,6 @@
 
   function applyRuntime(state) {
     $("max-teams").value = String(state.maxTeams);
-    $("max-builtin-turns").value = String(state.maxBuiltinTurns);
     $("max-read-only-turns").value = String(state.maxReadOnlyTurns);
     $("front-max-inspect").value = String(state.frontMaxInspect);
     $("pi-timeout-enabled").checked = state.piTimeoutEnabled !== false;
@@ -586,8 +583,6 @@
   function renderRuntime() {
     const regular = data.regular || {};
     $("max-teams").value = String(regular.max_parallel_teams || 3);
-    $("max-builtin-turns").value = String(
-      regular.max_builtin_turns ?? regular.max_solo_turns ?? 24);
     $("max-read-only-turns").value = String(
       regular.max_read_only_turns ?? 8);
     $("front-max-inspect").value = String(
@@ -609,7 +604,6 @@
         method: "POST",
         body: JSON.stringify({
           max_parallel_teams: state.maxTeams,
-          max_builtin_turns: state.maxBuiltinTurns,
           max_read_only_turns: state.maxReadOnlyTurns,
           front_max_inspect: state.frontMaxInspect,
           pi_timeout_enabled: state.piTimeoutEnabled,
@@ -1339,7 +1333,6 @@
     if (currentPane === "regular-runtime") {
       applyRuntime({
         maxTeams: 3,
-        maxBuiltinTurns: 24,
         maxReadOnlyTurns: 8,
         frontMaxInspect: 4,
         piTimeoutEnabled: true,
@@ -1918,7 +1911,7 @@
     updateFooter();
   });
   [
-    "max-teams", "max-builtin-turns", "max-read-only-turns",
+    "max-teams", "max-read-only-turns",
     "front-max-inspect", "pi-timeout-seconds",
     "prompt-log-enabled", "timezone",
   ].forEach((id) => {

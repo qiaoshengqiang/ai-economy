@@ -146,8 +146,8 @@ def run_tool_loop(
     execute_tool: Callable[[str, Dict[str, Any]], Any],
     system_prompt: str = "",
     complete_tool_names: Sequence[str] = ("work_complete",),
-    max_turns: int = 24,
-    max_tool_calls: int = 64,
+    max_turns: Optional[int] = None,
+    max_tool_calls: Optional[int] = None,
     should_stop: Optional[Callable[[], bool]] = None,
     deadline: Optional[float] = None,
     max_tool_result_chars: int = DEFAULT_MAX_TOOL_RESULT_CHARS,
@@ -164,8 +164,11 @@ def run_tool_loop(
       - 完成工具成功（stop_reason="completed", completed=True）；
       - should_stop() 为真（stop_reason="cancelled"）；
       - 超过 deadline（stop_reason="timeout"）；
-      - 超过 max_turns / max_tool_calls；
+      - 显式设置 max_turns / max_tool_calls 时超过对应上限；
       - 模型调用异常（stop_reason="error"）。
+
+    max_turns / max_tool_calls 为 None 或 <=0 表示不限制；默认由 total
+    deadline 控制，与 Pi 引擎的总时限语义一致。
     """
     history: List[Dict[str, Any]] = [
         dict(item) for item in (messages or ())]
@@ -173,8 +176,13 @@ def run_tool_loop(
     complete_names = {
         str(name) for name in (complete_tool_names or ()) if str(name)}
     stop_fn = should_stop or (lambda: False)
-    max_turns = max(1, int(max_turns or 1))
-    max_tool_calls = max(0, int(max_tool_calls or 0))
+    turn_limit = (
+        int(max_turns) if max_turns is not None and int(max_turns) > 0
+        else None)
+    tool_call_limit = (
+        int(max_tool_calls)
+        if max_tool_calls is not None and int(max_tool_calls) > 0
+        else None)
     call_extras = dict(generate_kwargs or {})
 
     def _emit(event: Dict[str, Any]) -> None:
@@ -195,7 +203,7 @@ def run_tool_loop(
             return "timeout"
         return None
 
-    while result.turns < max_turns:
+    while turn_limit is None or result.turns < turn_limit:
         reason = _stopped()
         if reason:
             result.stop_reason = reason
@@ -295,10 +303,12 @@ def run_tool_loop(
         })
 
         for call in tool_calls:
-            if result.tool_calls >= max_tool_calls:
+            if (tool_call_limit is not None
+                    and result.tool_calls >= tool_call_limit):
                 result.stop_reason = "max_tool_calls"
                 result.error = (
-                    f"达到工具调用上限 max_tool_calls={max_tool_calls}")
+                    f"达到工具调用上限 "
+                    f"max_tool_calls={tool_call_limit}")
                 result.messages = history
                 return result
             reason = _stopped()
@@ -366,7 +376,7 @@ def run_tool_loop(
 
     result.messages = history
     result.stop_reason = "max_turns"
-    result.error = f"达到工具循环上限 max_turns={max_turns}"
+    result.error = f"达到工具循环上限 max_turns={turn_limit}"
     return result
 
 

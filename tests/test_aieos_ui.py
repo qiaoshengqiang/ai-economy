@@ -833,7 +833,8 @@ def test_handoff_runs_one_agent_solo_without_leader_plan(monkeypatch):
         def __init__(self, _rt, task_, **kwargs):
             seen["runner"] = "builtin"
             seen["task_id"] = task_.task_id
-            seen["max_turns"] = kwargs.get("max_turns")
+            seen["timeout_seconds"] = kwargs.get("timeout_seconds")
+            seen["has_max_turns"] = "max_turns" in kwargs
             seen["cognitive_budget"] = kwargs.get("cognitive_budget")
 
         def run(self):
@@ -860,7 +861,8 @@ def test_handoff_runs_one_agent_solo_without_leader_plan(monkeypatch):
         "goal": "写一个 hello.py",
         "runner": "builtin",
         "task_id": "task_solo",
-        "max_turns": 24,
+        "timeout_seconds": 7200.0,
+        "has_max_turns": False,
         "cognitive_budget": 65536,
     }
     assert job.leader == "agent_b"

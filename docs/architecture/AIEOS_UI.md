@@ -230,7 +230,9 @@ Workspace 事实重新 read / search。
   prompt 只把 effective budget 作为事实展示，不提供调参说明；
 - Playwright 产生的截图通过 `image_resolver` 以 `image_url`
   回喂给内置引擎 Agent；
-- 内置引擎默认最多 **24** 个外层 turn；Pi 引擎按 Pi 总时长控制。
+- 内置引擎不设固定外层 turn / 工具调用次数上限；内置与 Pi 共用
+  **Work 总时长**（`pi_timeout_enabled` / `pi_timeout_seconds`，默认 7200 秒，
+  关闭后都不设总时限）。
 
 ---
 

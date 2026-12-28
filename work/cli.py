@@ -71,7 +71,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--budget", type=float, default=10.0,
                     help="生产观测预算（AIC），默认 10")
     ap.add_argument("--max-turns", type=int, default=12,
-                    help="Work 最大轮数（Solo / Team 各自使用），默认 12")
+                    help="Team 最大轮数，默认 12")
+    ap.add_argument("--timeout", type=float, default=7200.0,
+                    help="Builtin Work 单次总时长（秒）；0 = 不限，默认 7200")
     ap.add_argument("--cognitive-budget", type=int, default=65536,
                     help="单次响应硬上限（tokens），默认 65536")
     ap.add_argument("--db", default=None,
@@ -320,7 +322,7 @@ def main(argv=None) -> int:
                 task_directory=task_directory,
                 workdir=Path(task_directory.workdir),
                 project_lock_manager=project_locks,
-                max_turns=int(args.max_turns),
+                timeout_seconds=max(0.0, float(args.timeout)),
                 cognitive_budget=int(args.cognitive_budget),
             )
             work_result = builtin.reopen_and_run(
@@ -468,7 +470,7 @@ def main(argv=None) -> int:
             workdir=Path(task_directory.workdir),
             project_lock_manager=project_locks,
             brief=decision.brief.to_dict(),
-            max_turns=int(args.max_turns),
+            timeout_seconds=max(0.0, float(args.timeout)),
             cognitive_budget=int(args.cognitive_budget),
         )
         work_result = builtin.run()
