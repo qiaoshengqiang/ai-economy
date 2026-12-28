@@ -11,6 +11,7 @@ import {
   Tray,
   type MenuItemConstructorOptions,
 } from "electron";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { EngineManager, type EngineSnapshot } from "./engine";
 import {
@@ -39,6 +40,8 @@ let projectRoot = "";
 let mainWindow: BrowserWindow | null = null;
 const secondaryWindows = new Map<string, BrowserWindow>();
 const mainWindowSet = new WeakSet<BrowserWindow>();
+const skipCloseNotice = new WeakSet<BrowserWindow>();
+let closeNoticePending = false;
 let tray: Tray | null = null;
 let wasRunning = false;
 let startupErrorShown = false;
@@ -220,6 +223,80 @@ function existingMainWindow(): BrowserWindow | null {
   return null;
 }
 
+function closeNoticeFile(): string {
+  return path.join(app.getPath("userData"), "close-notice.json");
+}
+
+function closeNoticeDisabled(): boolean {
+  try {
+    const data = JSON.parse(fs.readFileSync(closeNoticeFile(), "utf8"));
+    return Boolean(data && data.disabled);
+  } catch (_error) {
+    return false;
+  }
+}
+
+function disableCloseNotice(): void {
+  try {
+    const file = closeNoticeFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ disabled: true }), "utf8");
+  } catch (_error) {
+    // 忽略：仅影响下次是否提示
+  }
+}
+
+async function showCloseNotice(win: BrowserWindow): Promise<void> {
+  if (closeNoticePending) return;
+  closeNoticePending = true;
+  try {
+    const result = await dialog.showMessageBox(win, {
+      type: "info",
+      buttons: ["继续后台运行", "退出 AIEOS", "取消"],
+      defaultId: 0,
+      cancelId: 2,
+      message: "AIEOS 将继续在后台运行",
+      detail:
+        "关闭窗口不会停止引擎：任务、闹钟和 Agent 仍会继续运行。\n"
+        + "可从菜单栏 AIEOS 图标重新打开窗口；"
+        + "要彻底退出（并停止引擎）请按 Cmd+Q 或选择「退出 AIEOS」。",
+      checkboxLabel: "不再提示",
+      checkboxChecked: false,
+      noLink: true,
+    });
+    if (result.checkboxChecked && result.response !== 2) {
+      disableCloseNotice();
+    }
+    if (win.isDestroyed()) return;
+    if (result.response === 1) {
+      app.quit();
+      return;
+    }
+    if (result.response === 2) {
+      return;
+    }
+    skipCloseNotice.add(win);
+    win.close();
+  } catch (_error) {
+    if (!win.isDestroyed()) {
+      skipCloseNotice.add(win);
+      win.close();
+    }
+  } finally {
+    closeNoticePending = false;
+  }
+}
+
+function attachMainWindowCloseNotice(win: BrowserWindow): void {
+  win.on("close", (event) => {
+    if (quitting || closeNoticeDisabled() || skipCloseNotice.has(win)) {
+      return;
+    }
+    event.preventDefault();
+    void showCloseNotice(win);
+  });
+}
+
 function createMainWindow(
   initialUrl?: string,
   options: { placeholder?: string; restoreState?: boolean } = {},
@@ -229,6 +306,7 @@ function createMainWindow(
   const win = createAppWindow(initialUrl, options);
   mainWindowSet.add(win);
   mainWindow = win;
+  attachMainWindowCloseNotice(win);
   return win;
 }
 

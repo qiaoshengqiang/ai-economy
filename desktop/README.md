@@ -33,7 +33,8 @@ npm run dev
 
 - 引擎 stdout/stderr 追加到 `runs/ui/desktop-engine.log`。
 - 退出 App 时会先 `SIGINT` 让引擎优雅关闭，再按需升级为 `SIGTERM` / `SIGKILL`。
-- 关闭最后一个窗口不会在 macOS 退出 App，可通过 Dock 重新打开；Cmd+Q 才退出并停止引擎。
+- 关闭最后一个窗口不会在 macOS 退出 App，可通过 Dock 重新打开；关闭主窗口时会提示
+  「继续后台运行 / 退出 AIEOS」，并支持「不再提示」；Cmd+Q 才退出并停止引擎。
 - 窗口大小、位置、最大化状态保存在
   `~/Library/Application Support/AIEOS/window-state.json`，下次启动恢复；
 - 退出时自动断开 SSE 事件流并停止引擎。

@@ -56,6 +56,17 @@ def test_desktop_windows_reuse_main_and_secondary_windows():
     assert "win !== mainWindow && isMainRoute(parsed)" in main
 
 
+def test_desktop_close_window_shows_background_notice():
+    main = _read("desktop/src/main/main.ts")
+
+    assert "showCloseNotice" in main
+    assert "AIEOS 将继续在后台运行" in main
+    assert "继续后台运行" in main
+    assert "退出 AIEOS" in main
+    assert "不再提示" in main
+    assert "close-notice.json" in main
+
+
 def test_desktop_engine_supervisor_and_native_bridge():
     engine = _read("desktop/src/main/engine.ts")
     main = _read("desktop/src/main/main.ts")
