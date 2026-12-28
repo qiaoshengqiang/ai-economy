@@ -33,7 +33,7 @@ import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -332,6 +332,22 @@ class ToolRunner:
         return self._execute(tool, args, run, stats["files"],
                              timeout_seconds)
 
+    def run_in_workdir(self, workdir: Path, *,
+                       tool: str, args: Optional[List[str]] = None,
+                       timeout_seconds: Optional[int] = None) -> ToolRunResult:
+        """在真实工作目录中执行公共工具，不做逻辑 Workspace 物化。
+
+        🔒 只把 cwd 指向真实 workdir；HOME/TMPDIR 仍在独立 run 目录；
+           不把 bootstrap 配置写进用户目录。
+        """
+        work = Path(workdir).expanduser().resolve()
+        if not work.is_dir():
+            return self._pre_run_failure(
+                tool, "", f"workdir 不存在或不是目录：{work}")
+        run = replace(RunWorkspace.create(self.run_root), work=work)
+        return self._execute(
+            tool, args, run, 0, timeout_seconds, bootstrap=False)
+
     # ================================================================
     # internal
     # ================================================================
@@ -343,7 +359,8 @@ class ToolRunner:
 
     def _execute(self, tool_name: str, args: Optional[List[str]],
                  run: RunWorkspace, materialized: int,
-                 timeout_seconds: Optional[int]) -> ToolRunResult:
+                 timeout_seconds: Optional[int],
+                 *, bootstrap: bool = True) -> ToolRunResult:
         try:
             spec = self.library.get(tool_name)
         except ToolLibraryError as exc:
@@ -362,11 +379,12 @@ class ToolRunner:
                 tool_name, run.run_id,
                 f"timeout_seconds 必须是 1..{self.max_timeout_seconds} 的整数")
 
-        try:
-            self._bootstrap(spec, run.work)
-        except Exception as exc:                              # noqa: BLE001
-            return self._pre_run_failure(
-                tool_name, run.run_id, f"bootstrap_failed: {exc}")
+        if bootstrap:
+            try:
+                self._bootstrap(spec, run.work)
+            except Exception as exc:                          # noqa: BLE001
+                return self._pre_run_failure(
+                    tool_name, run.run_id, f"bootstrap_failed: {exc}")
 
         # Playwright 的 manifest 已经包含 `test` 子命令；
         # 兼容 Agent 仍然写 args=["test", ...] 的形状。

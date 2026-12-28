@@ -28,6 +28,7 @@ DeepSeek 返回的 JSON、豆包返回的 JSON、Grok 返回的 JSON
 
 from __future__ import annotations
 
+import json
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -127,8 +128,10 @@ class InvalidResponseError(LLMRequestError):
 ROLE_SYSTEM = "system"
 ROLE_USER = "user"
 ROLE_ASSISTANT = "assistant"
+#: 原生 Tool Calling 的工具结果消息（OpenAI / OpenAI-compatible 协议）。
+ROLE_TOOL = "tool"
 
-VALID_ROLES = {ROLE_SYSTEM, ROLE_USER, ROLE_ASSISTANT}
+VALID_ROLES = {ROLE_SYSTEM, ROLE_USER, ROLE_ASSISTANT, ROLE_TOOL}
 
 # 一条消息： {"role": "user", "content": "你好"}
 Message = Mapping[str, Any]
@@ -162,7 +165,7 @@ def normalize_messages(
         因为几乎所有厂商的 API 都把 system 单独拿出来，
         或者用特殊字段。让调用方能单独传，转换时就少一层判断。
     """
-    result: List[Dict[str, str]] = []
+    result: List[Dict[str, Any]] = []
 
     # --- system 先放 ---
     if system:
@@ -199,11 +202,76 @@ def normalize_messages(
                 f"合法取值：{sorted(VALID_ROLES)}"
             )
 
-        content = _normalize_content(
-            raw.get("content", ""), role=role, index=index)
-        result.append({"role": role, "content": content})
+        raw_content = raw.get("content", "")
+        tool_calls = raw.get("tool_calls")
+        normalized_calls: Optional[List[Dict[str, Any]]] = None
+        if tool_calls is not None:
+            normalized_calls = _normalize_tool_calls(
+                tool_calls, index=index)
+        # 原生 Tool Calling：assistant 带 tool_calls 时 content 可以是 null。
+        if raw_content is None and (
+                role == ROLE_TOOL
+                or (role == ROLE_ASSISTANT and normalized_calls)):
+            raw_content = ""
+        content = _normalize_content(raw_content, role=role, index=index)
+        message: Dict[str, Any] = {"role": role, "content": content}
+        if role == ROLE_ASSISTANT and normalized_calls:
+            message["tool_calls"] = normalized_calls
+        if role == ROLE_TOOL:
+            tool_call_id = str(
+                raw.get("tool_call_id") or "").strip()
+            if not tool_call_id:
+                raise LLMRequestError(
+                    f"第 {index} 条 tool 消息缺少 tool_call_id")
+            message["tool_call_id"] = tool_call_id
+        if role in (ROLE_ASSISTANT, ROLE_TOOL):
+            name = raw.get("name")
+            if isinstance(name, str) and name.strip():
+                message["name"] = name.strip()
+        result.append(message)
 
     return result
+
+
+def _normalize_tool_calls(
+    raw: Any, *, index: int,
+) -> List[Dict[str, Any]]:
+    """保留原生 tool_calls 的结构；不合法时明确失败，不静默丢弃。"""
+    if not isinstance(raw, (list, tuple)):
+        raise LLMRequestError(
+            f"第 {index} 条消息的 tool_calls 必须是列表")
+    calls: List[Dict[str, Any]] = []
+    for call_index, item in enumerate(raw):
+        if not isinstance(item, Mapping):
+            raise LLMRequestError(
+                f"第 {index} 条消息的第 {call_index} 个 tool_call 必须是对象")
+        function = item.get("function")
+        if not isinstance(function, Mapping):
+            raise LLMRequestError(
+                f"第 {index} 条消息的第 {call_index} 个 tool_call "
+                "缺少 function 对象")
+        name = function.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise LLMRequestError(
+                f"第 {index} 条消息的第 {call_index} 个 tool_call "
+                "缺少 function.name")
+        arguments = function.get("arguments", "")
+        if not isinstance(arguments, (str, Mapping)):
+            raise LLMRequestError(
+                f"第 {index} 条消息的第 {call_index} 个 tool_call "
+                "的 function.arguments 必须是字符串或对象")
+        call = {
+            "id": str(item.get("id") or ""),
+            "type": str(item.get("type") or "function"),
+            "function": {
+                "name": name.strip(),
+                "arguments": (
+                    arguments if isinstance(arguments, str)
+                    else json.dumps(arguments, ensure_ascii=False)),
+            },
+        }
+        calls.append(call)
+    return calls
 
 
 def _normalize_content(content: Any, *, role: str, index: int) -> Any:
@@ -359,6 +427,13 @@ def estimate_messages_tokens(messages: Iterable[Message]) -> int:
     total = 0
     for message in messages:
         total += _estimate_content_tokens(message.get("content", ""))
+        tool_calls = message.get("tool_calls")
+        if tool_calls:
+            try:
+                total += estimate_tokens(
+                    json.dumps(tool_calls, ensure_ascii=False))
+            except (TypeError, ValueError):
+                pass
         total += 4   # 每条消息的结构开销
     return total
 

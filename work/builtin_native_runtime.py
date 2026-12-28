@@ -1,0 +1,607 @@
+"""Builtin Native Runtime —— 真实工作目录 + 原生 Tool Calling 的轻量执行引擎。
+
+结构：
+
+    Initializer  → 真实 workdir / 锁 / Task 生命周期 / prompt / 工具
+    Tool Loop    → 模型 ↔ 原生 tool_calls ↔ 工具结果
+    Finalizer    → WorkLifecycle 完成 / round log / 续跑信息
+
+🔒 与 Pi 的边界：
+    · Pi 继续使用 Pi 原生 Loop / 工具 / Session / 讨论；
+    · 这里不统一 Pi 的内部上下文与恢复格式；
+    · 仍共用 TaskStore / WorkLifecycle / WorkResult / Recorder / 记忆服务。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional
+
+from core.identity import format_agent_identity, format_agent_label
+from core.system_prompt import render_system_prompt, world_prompt_from_config
+from core.task import Task, TaskMode, TaskStatus
+from core.task_execution import TaskResultRef
+from work.drafts import TaskDraftStore
+from work.lifecycle import WorkLifecycle, WorkLifecycleError
+from work.native_tools import NativeToolbox
+from work.prompt import render_brief_sections
+from work.roles import WorkResult, resolve_agent_name
+from work.tool_loop import run_tool_loop
+from work.work_environment import WorkEnvironment, WorkEnvironmentError
+
+
+class BuiltinNativeRuntime:
+    """一个 SOLO Task 的原生 Builtin 执行引擎。"""
+
+    def __init__(
+        self,
+        runtime: Any,
+        task: Task,
+        *,
+        task_directory: Any,
+        brief: Optional[Dict[str, Any]] = None,
+        role_prompt: str = "",
+        workdir: Optional[Path] = None,
+        project_lock_manager: Any = None,
+        max_turns: int = 24,
+        max_tool_calls: int = 64,
+        timeout_seconds: float = 0.0,
+        should_stop: Optional[Any] = None,
+        round_sink: Optional[Any] = None,
+        event_sink: Optional[Any] = None,
+        # 兼容旧 Controller 传参
+        max_read_only_turns: int = 8,
+        cognitive_budget: int = 65536,
+        resume_context: str = "",
+    ) -> None:
+        if task.mode != TaskMode.SOLO:
+            raise ValueError(
+                f"BuiltinNativeRuntime 只接受 SOLO Task；"
+                f"{task.task_id} 是 {task.mode}")
+        self.rt = runtime
+        self.task = task
+        self.task_directory = task_directory
+        self.brief = brief or {}
+        self.role_prompt = str(role_prompt or "").strip()
+        self.workdir = Path(
+            workdir or getattr(task_directory, "workdir", "")
+        ).expanduser().resolve()
+        self.project_lock_manager = project_lock_manager
+        self.max_turns = max(1, int(max_turns or 24))
+        self.max_tool_calls = max(0, int(max_tool_calls or 0))
+        self.timeout_seconds = max(0.0, float(timeout_seconds or 0.0))
+        self.should_stop = should_stop or (lambda: False)
+        self.round_sink = round_sink
+        self.event_sink = event_sink
+        # 这些旧参数仍由 Controller 传入；新引擎不使用旧 read-only 中断。
+        self.max_read_only_turns = max(0, int(max_read_only_turns or 0))
+        self.cognitive_budget = max(1, int(cognitive_budget or 65536))
+        self.resume_context = str(resume_context or "").strip()
+        self.run_id = f"run_{uuid.uuid4().hex[:12]}"
+        self.lifecycle = WorkLifecycle(
+            runtime.tasks,
+            communication=getattr(runtime, "communication", None),
+            task_service=getattr(runtime, "task_service", None),
+        )
+        self.drafts = TaskDraftStore(
+            task_id=task.task_id,
+            workspace_of=self._workspace_of,
+        )
+        self.env: Optional[WorkEnvironment] = None
+        self._completed_summary = ""
+
+    # ------------------------------------------------------------
+    # 入口
+    # ------------------------------------------------------------
+    def run(self) -> WorkResult:
+        task = self.task
+        actor = task.contractor or task.creator
+        result = WorkResult(
+            task_id=task.task_id,
+            status=task.status,
+            iteration=task.iteration,
+        )
+        lock = None
+        try:
+            if self._stopped():
+                result.error = "任务已被停止"
+                result.status = task.status
+                return result
+            if task.status == TaskStatus.COMPLETED:
+                result.summary = task.note or "任务已经处于 COMPLETED"
+                return result
+            if task.status not in (
+                TaskStatus.CREATED, TaskStatus.ACCEPTED,
+                TaskStatus.IN_PROGRESS, TaskStatus.SUBMITTED,
+                TaskStatus.VERIFIED,
+            ):
+                result.error = (
+                    f"Task 当前是 {task.status}，不能开始 Work run")
+                result.status = task.status
+                return result
+
+            try:
+                if hasattr(self.task_directory, "ensure"):
+                    self.task_directory.ensure()
+                else:
+                    self.workdir.mkdir(parents=True, exist_ok=True)
+                self.env = WorkEnvironment(
+                    self.workdir, task_directory=self.task_directory)
+            except (OSError, ValueError, WorkEnvironmentError) as exc:
+                result.error = f"工作目录不可用：{exc}"
+                result.status = task.status
+                return result
+
+            if self.project_lock_manager is not None:
+                try:
+                    lock = self.project_lock_manager.acquire(self.workdir)
+                except Exception as exc:                      # noqa: BLE001
+                    result.error = str(exc)
+                    result.status = task.status
+                    return result
+
+            if task.status in (TaskStatus.CREATED, TaskStatus.ACCEPTED):
+                task = self.lifecycle.start(task, actor=actor)
+                self.task = task
+                result.status = task.status
+            latest = self._reload_task()
+            if latest is not None:
+                task = latest
+                self.task = task
+                result.status = task.status
+            if task.status not in (
+                TaskStatus.IN_PROGRESS, TaskStatus.SUBMITTED,
+                TaskStatus.VERIFIED,
+            ):
+                result.error = (
+                    f"Task 当前是 {task.status}，不能开始 Work run")
+                result.status = task.status
+                return result
+
+            agent = self._agent(actor)
+            if agent is None or not getattr(agent, "has_brain", False):
+                result.error = f"{actor} 没有可用的 Brain"
+                result.status = task.status
+                return result
+
+            initial_inbox = self._drain_inbox(actor)
+            system_prompt = self._system_prompt(actor)
+            messages = [{
+                "role": "user",
+                "content": self._initial_prompt(
+                    task, actor, initial_inbox=initial_inbox),
+            }]
+            toolbox = NativeToolbox(
+                self.env,
+                agent_id=actor,
+                task_id=task.task_id,
+                task=task,
+                runtime=self.rt,
+                complete_fn=self._complete_fn,
+                drafts=self.drafts,
+            )
+            generate_kwargs: Dict[str, Any] = {
+                "task_id": task.task_id,
+                "cognitive": False,
+                "phase": "work",
+                "call_purpose": "work",
+                "requested_cognitive_budget": self.cognitive_budget,
+                "cognitive_budget_cap": self.cognitive_budget,
+            }
+            experiment_run_id = getattr(self.rt, "experiment_run_id", None)
+            if experiment_run_id:
+                generate_kwargs["experiment_run_id"] = experiment_run_id
+
+            deadline = (
+                time.monotonic() + self.timeout_seconds
+                if self.timeout_seconds > 0 else None)
+            current_round: Optional[Dict[str, Any]] = None
+
+            def _emit_round(payload: Dict[str, Any]) -> None:
+                if self.round_sink is None:
+                    return
+                try:
+                    self.round_sink(payload)
+                except Exception:                             # noqa: BLE001
+                    pass
+
+            def _on_event(event: Dict[str, Any]) -> None:
+                nonlocal current_round
+                kind = str(event.get("type") or "")
+                if kind == "model":
+                    if current_round is not None:
+                        _emit_round(current_round)
+                    content = str(event.get("content") or "")
+                    current_round = {
+                        "task_id": self.task.task_id,
+                        "run_id": self.run_id,
+                        "iteration": int(
+                            getattr(self.task, "iteration", 1) or 1),
+                        "round": int(event.get("turn") or 1),
+                        "status_before": self.task.status,
+                        "status_after": self.task.status,
+                        "summary": content[:1000],
+                        "tokens": int(event.get("tokens") or 0),
+                        "latency_ms": 0.0,
+                        "segments": [{
+                            "phase": "work",
+                            "content": content,
+                            "model_reasoning": str(
+                                event.get("model_reasoning") or ""),
+                            "tool_calls": list(
+                                event.get("tool_calls") or []),
+                            "tool_calls_source": str(
+                                event.get("tool_calls_source") or "none"),
+                            "decision": None,
+                            "actions": [],
+                            "results": [],
+                            "tokens": int(event.get("tokens") or 0),
+                            "latency_ms": 0.0,
+                            "finish_reason": event.get("finish_reason"),
+                            "truncated": False,
+                        }],
+                    }
+                elif kind == "tool" and current_round is not None:
+                    segments = current_round.get("segments") or []
+                    if not segments:
+                        return
+                    segment = segments[-1]
+                    call_id = str(event.get("tool_call_id") or "")
+                    name = str(event.get("name") or "")
+                    params = dict(event.get("parameters") or {})
+                    ok = bool(event.get("ok"))
+                    error = str(event.get("error") or "")
+                    result_text = str(event.get("result") or "")
+                    segment["actions"].append({
+                        "action_id": call_id,
+                        "action_type": name,
+                        "parameters": params,
+                        "agent_id": actor,
+                    })
+                    segment["results"].append({
+                        "action_id": call_id,
+                        "action_type": name,
+                        "success": ok,
+                        "output": {"text": result_text[:4000]},
+                        "error": error or None,
+                    })
+                if self.event_sink is not None:
+                    try:
+                        self.event_sink(event)
+                    except Exception:                         # noqa: BLE001
+                        pass
+
+            def _before_call(_turn: int) -> Optional[str]:
+                return self._drain_inbox(actor)
+
+            loop = run_tool_loop(
+                agent=agent,
+                messages=messages,
+                tools=toolbox.schemas(),
+                execute_tool=toolbox.execute,
+                system_prompt=system_prompt,
+                complete_tool_names=("work_complete",),
+                max_turns=self.max_turns,
+                max_tool_calls=self.max_tool_calls,
+                should_stop=self.should_stop,
+                deadline=deadline,
+                task_id=task.task_id,
+                call_purpose="work",
+                generate_kwargs=generate_kwargs,
+                on_event=_on_event,
+                before_call=_before_call,
+            )
+            if current_round is not None:
+                final_text = str(loop.final_text or "").strip()
+                if final_text:
+                    current_round["summary"] = final_text[:1000]
+                self.task = self._reload_task() or self.task
+                current_round["status_after"] = self.task.status
+                _emit_round(current_round)
+                current_round = None
+
+            result.turns = loop.turns
+            result.tokens = loop.tokens
+            result.actions = loop.tool_calls
+            result.events = list(loop.events)
+
+            if loop.completed:
+                result.summary = loop.summary or self._completed_summary or (
+                    self.task.note or "任务完成")
+                latest = self._reload_task()
+                if latest is not None:
+                    self.task = latest
+                result.status = self.task.status
+                if self.task.status != TaskStatus.COMPLETED:
+                    result.error = "work_complete 已调用，但 Task 未完成"
+                return result
+
+            if loop.stop_reason == "final":
+                summary = str(loop.final_text or "").strip()
+                if not summary:
+                    result.error = "模型没有返回最终内容"
+                    result.status = self.task.status
+                    return result
+                completion = self._complete_fn(
+                    actor=actor,
+                    result_ref=f"task_{task.task_id}",
+                    summary=summary,
+                    result_type="artifact",
+                    metadata={"engine": "builtin_native"},
+                    feedback="",
+                )
+                if not completion.get("ok"):
+                    result.error = str(
+                        completion.get("message")
+                        or completion.get("code")
+                        or "任务完成失败")
+                    result.status = self.task.status
+                    return result
+                latest = self._reload_task()
+                if latest is not None:
+                    self.task = latest
+                result.status = self.task.status
+                result.summary = summary
+                return result
+
+            result.status = self.task.status
+            result.error = loop.error or f"Tool Loop 停止：{loop.stop_reason}"
+            if loop.stop_reason == "cancelled":
+                result.error = "任务已被停止"
+            elif loop.stop_reason == "timeout":
+                result.error = (
+                    f"Builtin 工具循环超时（{self.timeout_seconds}s）")
+            elif loop.stop_reason == "max_turns":
+                result.error = f"达到 max_turns={self.max_turns}，任务尚未完成"
+            elif loop.stop_reason == "max_tool_calls":
+                result.error = (
+                    f"达到 max_tool_calls={self.max_tool_calls}，任务尚未完成")
+            return result
+        except Exception as exc:                              # noqa: BLE001
+            result.error = f"{type(exc).__name__}: {exc}"
+            result.status = getattr(self.task, "status", result.status)
+            return result
+        finally:
+            if lock is not None:
+                try:
+                    lock.release()
+                except Exception:                             # noqa: BLE001
+                    pass
+
+    def reopen_and_run(self, *, reason: str = "") -> WorkResult:
+        actor = self.task.creator
+        self.lifecycle.reopen(self.task, actor=actor, reason=reason)
+        latest = self._reload_task()
+        if latest is not None:
+            self.task = latest
+        return self.run()
+
+    # ------------------------------------------------------------
+    # Prompt / 上下文
+    # ------------------------------------------------------------
+    def _system_prompt(self, actor: str) -> str:
+        resolved = getattr(self.rt, "resolved_config", None)
+        persona = ""
+        if resolved is not None:
+            try:
+                persona = str(
+                    getattr(resolved.agent(actor), "system_prompt", "") or "")
+            except Exception:                                 # noqa: BLE001
+                persona = ""
+        world = world_prompt_from_config(resolved)
+        platform = (
+            "你是 AIEOS 的 Work 执行 Agent，正在真实工作目录中完成一个 Task。\n"
+            "你只能使用提供的工具读取和修改工作目录、私有 workspace 与记忆。\n"
+            "任务未完成时继续调用工具；完成任务时调用 work_complete。\n"
+            "不要声称完成了实际没有完成的操作；工具结果是环境事实。"
+        )
+        return render_system_prompt(
+            world_prompt_value=world,
+            platform_rules=platform,
+            agent_prompt=persona,
+        )
+
+    def _initial_prompt(
+        self, task: Task, actor: str, *, initial_inbox: str = "",
+    ) -> str:
+        name = resolve_agent_name(self.rt, actor)
+        acceptance = task.acceptance if isinstance(
+            task.acceptance, Mapping) else {}
+        brief = self.brief or dict(acceptance.get("brief") or {})
+        criteria = self._criteria(task, acceptance)
+        parts: List[str] = [
+            format_agent_identity(name, actor),
+            f"Task：{task.task_id}（第 {task.iteration} 次迭代）",
+            f"工作目录：{self.workdir}",
+        ]
+        if self.role_prompt:
+            parts.append("========== 角色 ==========\n" + self.role_prompt)
+        parts.append("========== 任务 ==========\n" + str(task.description or ""))
+        parts.append(
+            "========== Brief ==========\n" + render_brief_sections(brief))
+        if criteria:
+            parts.append(
+                "========== 完成标准 ==========\n"
+                + "\n".join(f"- {item}" for item in criteria))
+        else:
+            parts.append("========== 完成标准 ==========\n（以任务描述为准）")
+        memory = self._memory_facts(actor, task.task_id)
+        if memory:
+            parts.append("========== 记忆摘要 ==========\n" + memory)
+        drafts = self._draft_facts(actor)
+        if drafts:
+            parts.append("========== 草稿 ==========\n" + drafts)
+        if self.env is not None:
+            parts.append(
+                "========== 工作目录事实 ==========\n"
+                + self.env.tree(max_lines=80, max_depth=3))
+        if self.resume_context:
+            parts.append(
+                "========== 上次运行检查点（只读） ==========\n"
+                + self.resume_context)
+        if initial_inbox:
+            parts.append(initial_inbox)
+        parts.append(
+            "请直接使用工具完成工作。任务结束时调用 work_complete；"
+            "如果已有足够结果，也可以直接给出最终回复。")
+        return "\n\n".join(part for part in parts if part)
+
+    def _criteria(
+        self, task: Task, acceptance: Mapping[str, Any],
+    ) -> List[str]:
+        raw = acceptance.get("criteria") if isinstance(acceptance, Mapping) else None
+        if isinstance(raw, (list, tuple)) and raw:
+            return [str(item) for item in raw]
+        if isinstance(raw, str) and raw.strip():
+            return [raw]
+        try:
+            current = self.rt.alignment.current(task.task_id)
+            criteria = getattr(current.context, "acceptance_criteria", ())
+            return [str(item) for item in criteria]
+        except Exception:                                     # noqa: BLE001
+            return []
+
+    def _memory_facts(self, actor: str, task_id: str) -> str:
+        lines: List[str] = []
+        for attr, label, call in (
+            ("private_working_memory", "私有工作记忆",
+             lambda service: service.render(actor, task_id)),
+            ("private_short_term_memory", "短期记忆",
+             lambda service: service.render(actor)),
+            ("private_long_term_memory", "长期记忆",
+             lambda service: service.render_top(actor)),
+        ):
+            service = getattr(self.rt, attr, None)
+            if service is None:
+                continue
+            try:
+                text = str(call(service) or "").strip()
+            except Exception:                                 # noqa: BLE001
+                text = ""
+            if text:
+                lines.append(f"### {label}\n{text}")
+        return "\n\n".join(lines)
+
+    def _draft_facts(self, actor: str) -> str:
+        try:
+            payload = self.drafts.list(actor)
+        except Exception:                                     # noqa: BLE001
+            return ""
+        items = payload.get("drafts") if isinstance(payload, dict) else None
+        if not items:
+            return ""
+        return "\n".join(
+            f"- [{item.get('draft_id')}] {item.get('label') or '(无标签)'} "
+            f"({item.get('chars')} 字符)"
+            for item in items if isinstance(item, Mapping)
+        )
+
+    # ------------------------------------------------------------
+    # 完成 / 收件箱 / 工具回调
+    # ------------------------------------------------------------
+    def _complete_fn(
+        self,
+        *,
+        actor: str,
+        result_ref: str,
+        summary: str,
+        result_type: str,
+        metadata: Any,
+        feedback: str,
+    ) -> Dict[str, Any]:
+        try:
+            ref = TaskResultRef(
+                result_ref=result_ref,
+                result_type=result_type or "artifact",
+                summary=summary,
+                metadata=dict(metadata or {}),
+            )
+            raw = self.lifecycle.complete_solo(
+                self.task, actor=actor, result=ref, feedback=feedback)
+            if raw.get("ok"):
+                self._completed_summary = str(summary or "")
+                latest = self._reload_task()
+                if latest is not None:
+                    self.task = latest
+            return raw
+        except (WorkLifecycleError, ValueError) as exc:
+            return {
+                "ok": False,
+                "code": "solo_complete_rejected",
+                "message": str(exc),
+            }
+
+    def _drain_inbox(self, actor: str) -> str:
+        communication = getattr(self.rt, "communication", None)
+        recorder = getattr(communication, "recorder", None)
+        if recorder is None:
+            return ""
+        try:
+            rows = recorder.list_pending(actor, limit=20)
+        except Exception:                                     # noqa: BLE001
+            return ""
+        lines: List[str] = []
+        for row in rows:
+            payload = row.get("payload")
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except (TypeError, ValueError):
+                    payload = {"text": payload}
+            if not isinstance(payload, dict):
+                payload = {"text": str(payload or "")}
+            text = str(
+                payload.get("text")
+                or payload.get("message")
+                or payload.get("summary")
+                or ""
+            ).strip()
+            if not text:
+                text = json.dumps(
+                    payload, ensure_ascii=False, default=str)[:500]
+            from_agent = str(row.get("from_agent") or "")
+            from_label = format_agent_label(
+                resolve_agent_name(self.rt, from_agent), from_agent)
+            lines.append(
+                f"- 来自 {from_label or '?'} "
+                f"· {row.get('message_type') or '?'}: {text}")
+            try:
+                recorder.mark_processed_id(
+                    str(row.get("message_id") or ""), actor)
+            except Exception:                                 # noqa: BLE001
+                pass
+        if not lines:
+            return ""
+        return "========== Agent 收件箱 ==========\n" + "\n".join(lines)
+
+    # ------------------------------------------------------------
+    # 基础 helper
+    # ------------------------------------------------------------
+    def _agent(self, actor: str) -> Any:
+        try:
+            return self.rt.economy.agent(actor)
+        except Exception:                                     # noqa: BLE001
+            return None
+
+    def _workspace_of(self, agent_id: str) -> Any:
+        agent = self._agent(agent_id)
+        return getattr(agent, "workspace", None)
+
+    def _reload_task(self) -> Optional[Task]:
+        try:
+            task = self.rt.tasks.get(self.task.task_id)
+        except Exception:                                     # noqa: BLE001
+            return None
+        return task if task is not None else None
+
+    def _stopped(self) -> bool:
+        try:
+            return bool(self.should_stop())
+        except Exception:                                     # noqa: BLE001
+            return False
+
+
+__all__ = ["BuiltinNativeRuntime"]

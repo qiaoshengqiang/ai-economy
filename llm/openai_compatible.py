@@ -798,6 +798,9 @@ class OpenAICompatibleProvider(LLMProvider):
             raise InvalidResponseError("choices[0].message 缺失或不是对象")
 
         content = message.get("content")
+        raw_tool_calls = message.get("tool_calls")
+        has_tool_calls = (
+            isinstance(raw_tool_calls, list) and bool(raw_tool_calls))
         if content is None:
             # 🔒 字段**缺失 / 为 null** 与「空字符串」是两件不同的事：
             #
@@ -810,12 +813,17 @@ class OpenAICompatibleProvider(LLMProvider):
             #
             #    ⚠️ 特别注意：这里**不看** `reasoning_content`。
             #       有推理字段**不能**让一个缺失的 content 变成合法。
-            raise InvalidResponseError(
-                "choices[0].message.content 缺失（或为 null）。\n"
-                f"message 里实际有的字段：{sorted(message.keys())}\n"
-                "注意：`reasoning_content` **不能**代替 content —— "
-                "推理与最终答复语义不同。"
-            )
+            #
+            #    ✅ 原生 Tool Calling 例外：assistant 带 tool_calls 时，
+            #       content 为 null 是合法协议形状（正文为空，调用工具）。
+            if not has_tool_calls:
+                raise InvalidResponseError(
+                    "choices[0].message.content 缺失（或为 null）。\n"
+                    f"message 里实际有的字段：{sorted(message.keys())}\n"
+                    "注意：`reasoning_content` **不能**代替 content —— "
+                    "推理与最终答复语义不同。"
+                )
+            content = ""
 
         # --- 推理内容（诊断用，**永远不是** content）---
         #

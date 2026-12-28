@@ -1,0 +1,328 @@
+"""BuiltinNativeRuntime：真实 workdir + 原生 Tool Loop 的最小闭环。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from core.task import Task, TaskMode, TaskStatus
+from core.task_store import TaskStore
+from storage.database import create_memory_database
+from work.builtin_native_runtime import BuiltinNativeRuntime
+from work.native_tools import NativeToolbox
+from work.project_lock import ProjectLockManager
+from work.task_directory import TaskDirectoryManager
+from work.work_environment import WorkEnvironment
+
+
+class _ScriptAgent:
+    name = "小博"
+    has_brain = True
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.last_usage = {"cost_ai": 0.05}
+
+    def generate(self, messages=None, **kwargs):
+        self.calls.append({"messages": list(messages or []), **kwargs})
+        return self.responses[min(
+            len(self.calls) - 1, len(self.responses) - 1)]
+
+
+def _response(content="", tool_calls=None, tokens=10):
+    return SimpleNamespace(
+        content=content,
+        tool_calls=list(tool_calls or []),
+        tool_calls_source="api" if tool_calls else "none",
+        total_tokens=tokens,
+        finish_reason="tool_calls" if tool_calls else "stop",
+        reasoning="",
+    )
+
+
+def _tool_call(call_id, name, arguments):
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {
+            "name": name,
+            "arguments": json.dumps(arguments, ensure_ascii=False),
+        },
+    }
+
+
+def _setup(tmp_path, responses):
+    db = create_memory_database()
+    store = TaskStore(db)
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    task = Task.create(
+        task_id="task_native_1",
+        creator="agent_b",
+        description="在真实目录写一个文件",
+        participants=["agent_b"],
+        acceptance={
+            "criteria": ["创建 hello.txt"],
+            "workdir": str(workdir),
+            "brief": {
+                "goal": "写文件",
+                "human_text": "写 hello.txt",
+                "task_text": "写 hello.txt",
+                "front_notes": "",
+            },
+        },
+        mode=TaskMode.SOLO,
+    )
+    task.claim_producer("agent_b")
+    store.save(task)
+    agent = _ScriptAgent(responses)
+    runtime = SimpleNamespace(
+        tasks=store,
+        economy=SimpleNamespace(agent=lambda aid: (
+            agent if aid == "agent_b" else None)),
+        communication=None,
+        resolved_config=None,
+    )
+    task_directory = TaskDirectoryManager(
+        tmp_path / "tasks").for_task(task.task_id, workdir=workdir)
+    return runtime, task, task_directory, agent, workdir, store
+
+
+def test_native_runtime_writes_real_file_and_completes_via_tool(tmp_path):
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path,
+        [
+            _response("", [_tool_call(
+                "call_1", "workspace_write",
+                {"path": "hello.txt", "content": "hi"})], tokens=12),
+            _response("", [_tool_call(
+                "call_done", "work_complete",
+                {"result_ref": "hello", "summary": "写好了"})], tokens=8),
+        ],
+    )
+    rounds = []
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        project_lock_manager=ProjectLockManager(tmp_path / "locks"),
+        max_turns=4,
+        max_tool_calls=4,
+        round_sink=rounds.append,
+    )
+
+    result = runner.run()
+
+    assert result.ok is True, result.error
+    assert result.status == TaskStatus.COMPLETED
+    assert result.turns == 2
+    assert result.summary == "写好了"
+    assert (workdir / "hello.txt").read_text("utf-8") == "hi"
+    saved = store.get(task.task_id)
+    assert saved.status == TaskStatus.COMPLETED
+    assert saved.contractor == "agent_b"
+    # 第一次调用带 tools；第二次调用回传了原生 tool 消息
+    assert agent.calls[0]["tools"]
+    names = {
+        item["function"]["name"] for item in agent.calls[0]["tools"]}
+    assert {"workspace_write", "workspace_read", "work_complete"} <= names
+    second_messages = agent.calls[1]["messages"]
+    assert second_messages[-1]["role"] == "tool"
+    assert second_messages[-1]["tool_call_id"] == "call_1"
+    assert "hello.txt" in second_messages[-1]["content"]
+    assert len(rounds) == 2
+    assert rounds[0]["segments"][0]["actions"][0]["action_type"] == "workspace_write"
+    assert rounds[0]["segments"][0]["results"][0]["success"] is True
+
+
+def test_native_runtime_auto_completes_on_final_reply(tmp_path):
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path,
+        [
+            _response("", [_tool_call(
+                "call_1", "workspace_write",
+                {"path": "a.txt", "content": "hello world"})]),
+            _response("", [_tool_call(
+                "call_2", "workspace_edit",
+                {"path": "a.txt", "old_string": "world",
+                 "new_string": "AIEOS"})]),
+            _response("已完成，文件在 a.txt"),
+        ],
+    )
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        max_turns=5,
+    )
+
+    result = runner.run()
+
+    assert result.ok is True, result.error
+    assert result.status == TaskStatus.COMPLETED
+    assert result.summary == "已完成，文件在 a.txt"
+    assert (workdir / "a.txt").read_text("utf-8") == "hello AIEOS"
+    assert store.get(task.task_id).status == TaskStatus.COMPLETED
+
+
+def test_native_runtime_respects_cancellation_and_releases_lock(tmp_path):
+    runtime, task, task_directory, _agent, _workdir, _store = _setup(
+        tmp_path, [_response("done")])
+    locks = ProjectLockManager(tmp_path / "locks")
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        project_lock_manager=locks,
+        should_stop=lambda: True,
+    )
+
+    result = runner.run()
+
+    assert result.ok is False
+    assert result.error == "任务已被停止"
+    # 锁没有被占用：能再次 acquire
+    lock = locks.acquire(task_directory.workdir)
+    lock.release()
+
+
+def test_native_toolbox_workspace_tools_and_path_errors(tmp_path):
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    env = WorkEnvironment(workdir)
+    complete_calls = []
+    toolbox = NativeToolbox(
+        env,
+        agent_id="agent_b",
+        task_id="task_x",
+        complete_fn=lambda **kwargs: (
+            complete_calls.append(kwargs) or {
+                "ok": True, "status": TaskStatus.COMPLETED}),
+    )
+
+    assert toolbox.execute("workspace_write", {
+        "path": "a.txt", "content": "hello"})["ok"] is True
+    assert toolbox.execute("workspace_read", {
+        "path": "a.txt"})["content"] == "hello"
+    assert toolbox.execute("workspace_search", {
+        "query": "hello"})["matches"][0]["path"] == "a.txt"
+    assert toolbox.execute("workspace_list", {})["ok"] is True
+
+    escaped = toolbox.execute("workspace_read", {"path": "../x.txt"})
+    assert escaped["ok"] is False
+    assert escaped["code"] == "bad_path"
+
+    unknown = toolbox.execute("no_such_tool", {})
+    assert unknown["ok"] is False
+    assert unknown["code"] == "unknown_tool"
+
+    done = toolbox.execute("work_complete", {
+        "result_ref": "r1", "summary": "done"})
+    assert done["ok"] is True
+    assert complete_calls[0]["result_ref"] == "r1"
+
+
+def test_native_toolbox_draft_tools_promote_to_real_workdir(tmp_path):
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    env = WorkEnvironment(workdir)
+    from work.drafts import TaskDraftStore
+
+    drafts = TaskDraftStore(
+        task_id="task_x", workspace_of=lambda _aid: None)
+    toolbox = NativeToolbox(
+        env,
+        agent_id="agent_b",
+        task_id="task_x",
+        drafts=drafts,
+    )
+    names = {item["function"]["name"] for item in toolbox.schemas()}
+    assert {
+        "draft_write", "draft_append", "draft_read", "draft_list",
+        "draft_delete", "workspace_promote_drafts",
+    } <= names
+
+    written = toolbox.execute("draft_write", {
+        "content": "line1\n", "label": "note"})
+    assert written["ok"] is True
+    draft_id = written["draft_id"]
+    assert not (workdir / "out.txt").exists()
+
+    appended = toolbox.execute("draft_append", {
+        "draft_id": draft_id, "content": "line2\n"})
+    assert appended["ok"] is True
+    read = toolbox.execute("draft_read", {"draft_id": draft_id})
+    assert "line1" in read["content"] and "line2" in read["content"]
+    assert toolbox.execute("draft_list", {})["count"] == 1
+
+    promoted = toolbox.execute("workspace_promote_drafts", {
+        "items": [{
+            "draft_id": draft_id,
+            "path": "out.txt",
+            "write_mode": "create",
+        }]})
+    assert promoted["ok"] is True
+    assert (workdir / "out.txt").read_text("utf-8") == "line1\nline2\n"
+
+    escaped = toolbox.execute("workspace_promote_drafts", {
+        "items": [{
+            "draft_id": draft_id,
+            "path": "../escape.txt",
+            "write_mode": "create",
+        }]})
+    assert escaped["ok"] is False
+    assert escaped["results"][0]["code"] == "bad_path"
+
+    assert toolbox.execute("draft_delete", {
+        "draft_id": draft_id})["ok"] is True
+    assert toolbox.execute("draft_list", {})["count"] == 0
+
+
+def test_native_toolbox_run_tool_executes_in_real_workdir(tmp_path):
+    from tool_runtime import ToolLibrary, ToolRunner
+
+    root = Path(__file__).resolve().parent.parent
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    (workdir / "hello.py").write_text(
+        "from pathlib import Path\n"
+        "print(Path.cwd())\n"
+        "print('hello-real-workdir')\n"
+        "(Path.cwd() / 'created.txt').write_text('ok')\n",
+        encoding="utf-8",
+    )
+    runner = ToolRunner(
+        ToolLibrary.from_directory(root),
+        run_root=tmp_path / "tool_runs",
+    )
+    env = WorkEnvironment(workdir)
+    runtime = SimpleNamespace(tool_runner=runner)
+    toolbox = NativeToolbox(
+        env,
+        agent_id="agent_b",
+        task_id="task_x",
+        runtime=runtime,
+    )
+    names = {item["function"]["name"] for item in toolbox.schemas()}
+    assert {"run_tool", "tool_help"} <= names
+
+    result = toolbox.execute("run_tool", {
+        "tool": "python",
+        "args": ["hello.py"],
+        "source": "task",
+    })
+    assert result["ok"] is True, result
+    assert "hello-real-workdir" in str(result.get("stdout") or "")
+    assert (workdir / "created.txt").read_text("utf-8") == "ok"
+    # bootstrap 文件不得写进真实工作目录
+    assert not (workdir / "requirements.txt").exists()
+    assert not (workdir / "package.json").exists()
+
+    help_result = toolbox.execute("tool_help", {"tool": "python"})
+    assert help_result["ok"] is True
+
+    bad = toolbox.execute("run_tool", {
+        "tool": "..",
+        "args": [],
+        "source": "task",
+    })
+    assert bad["ok"] is False

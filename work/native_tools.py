@@ -1,0 +1,862 @@
+"""Builtin 原生 Tool Calling 工具集。
+
+工具执行器直接作用于真实 workdir（`WorkEnvironment`），并复用现有
+私有 workspace / memory / ToolRunner 服务。工具 schema 使用 OpenAI
+function calling 形状；原生 Tool Loop 负责协议循环，本模块只负责
+单次工具执行。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, List, Mapping, Optional
+
+from services.private_workspace import (
+    delete_private,
+    list_private,
+    read_private,
+    write_private,
+)
+from work.work_environment import WorkEnvironment
+
+
+def _tool_schema(
+    name: str,
+    description: str,
+    properties: Dict[str, Any],
+    required: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": list(required or []),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _mapping(value: Any) -> Dict[str, Any]:
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+class NativeToolbox:
+    """真实工作目录 + 私有空间 + 记忆 + ToolRunner 的原生工具集合。"""
+
+    def __init__(
+        self,
+        env: WorkEnvironment,
+        *,
+        agent_id: str,
+        task_id: str,
+        task: Any = None,
+        runtime: Any = None,
+        complete_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+        drafts: Any = None,
+    ) -> None:
+        self.env = env
+        self.agent_id = str(agent_id)
+        self.task_id = str(task_id)
+        self.task = task
+        self.runtime = runtime
+        self.complete_fn = complete_fn
+        self.drafts = drafts
+        self._schemas: List[Dict[str, Any]] = []
+        self._build_schemas()
+
+    # ------------------------------------------------------------
+    # Schema
+    # ------------------------------------------------------------
+    def _build_schemas(self) -> None:
+        schemas: List[Dict[str, Any]] = [
+            _tool_schema(
+                "workspace_read",
+                "读取工作目录中的文本文件（按行）",
+                {
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "max_lines": {"type": "integer", "minimum": 1},
+                },
+                ["path"],
+            ),
+            _tool_schema(
+                "workspace_write",
+                "在工作目录创建/覆盖/追加文件",
+                {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                    "write_mode": {
+                        "type": "string",
+                        "enum": ["create", "replace", "append"],
+                    },
+                },
+                ["path", "content"],
+            ),
+            _tool_schema(
+                "workspace_edit",
+                "替换工作目录文件中一个唯一片段",
+                {
+                    "path": {"type": "string"},
+                    "old_string": {"type": "string"},
+                    "new_string": {"type": "string"},
+                    "replace_all": {"type": "boolean"},
+                },
+                ["path", "old_string", "new_string"],
+            ),
+            _tool_schema(
+                "workspace_search",
+                "在工作目录中搜索文本",
+                {
+                    "query": {"type": "string"},
+                    "path": {"type": "string"},
+                    "glob": {"type": "string"},
+                    "max_results": {"type": "integer", "minimum": 1},
+                    "case_sensitive": {"type": "boolean"},
+                    "context_lines": {"type": "integer", "minimum": 0},
+                },
+                ["query"],
+            ),
+            _tool_schema(
+                "workspace_list",
+                "列出工作目录文件与目录",
+                {
+                    "path": {"type": "string"},
+                    "max_entries": {"type": "integer", "minimum": 1},
+                },
+            ),
+            _tool_schema(
+                "work_complete",
+                "声明任务完成并提交结果引用与总结",
+                {
+                    "result_ref": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "result_type": {"type": "string"},
+                    "metadata": {"type": "object"},
+                    "feedback": {"type": "string"},
+                },
+                ["result_ref", "summary"],
+            ),
+            _tool_schema(
+                "private_read",
+                "读取本 Agent 私有 workspace 中的文件",
+                {"path": {"type": "string"}},
+                ["path"],
+            ),
+            _tool_schema(
+                "private_write",
+                "写入本 Agent 私有 workspace 中的文件",
+                {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                ["path", "content"],
+            ),
+            _tool_schema(
+                "private_list",
+                "列出本 Agent 私有 workspace 文件",
+                {},
+            ),
+            _tool_schema(
+                "private_delete",
+                "删除本 Agent 私有 workspace 中的文件",
+                {"path": {"type": "string"}},
+                ["path"],
+            ),
+        ]
+        if self.drafts is not None:
+            schemas.extend([
+                _tool_schema(
+                    "draft_write",
+                    "在私有草稿区创建一份草稿（不写入项目目录）",
+                    {
+                        "content": {"type": "string"},
+                        "label": {"type": "string"},
+                    },
+                    ["content"],
+                ),
+                _tool_schema(
+                    "draft_append",
+                    "向已有草稿追加内容",
+                    {
+                        "draft_id": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    ["draft_id", "content"],
+                ),
+                _tool_schema(
+                    "draft_read",
+                    "按字符范围读取草稿",
+                    {
+                        "draft_id": {"type": "string"},
+                        "start_char": {"type": "integer", "minimum": 0},
+                        "max_chars": {"type": "integer", "minimum": 1},
+                    },
+                    ["draft_id"],
+                ),
+                _tool_schema(
+                    "draft_list",
+                    "列出本任务已有的草稿",
+                    {},
+                ),
+                _tool_schema(
+                    "draft_delete",
+                    "删除一份草稿",
+                    {"draft_id": {"type": "string"}},
+                    ["draft_id"],
+                ),
+                _tool_schema(
+                    "workspace_promote_drafts",
+                    "把草稿显式写入真实工作目录（支持批量）",
+                    {
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "draft_id": {"type": "string"},
+                                    "path": {"type": "string"},
+                                    "write_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                            "create", "replace", "append",
+                                        ],
+                                    },
+                                },
+                                "required": [
+                                    "draft_id", "path", "write_mode",
+                                ],
+                            },
+                        },
+                    },
+                    ["items"],
+                ),
+            ])
+        runner = getattr(self.runtime, "tool_runner", None)
+        if callable(getattr(runner, "run_in_workdir", None)):
+            schemas.append(_tool_schema(
+                "run_tool",
+                "在真实工作目录中运行公共工具库里的一个工具",
+                {
+                    "tool": {"type": "string"},
+                    "args": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["task", "private"],
+                    },
+                    "path": {"type": "string"},
+                    "timeout_seconds": {"type": "integer"},
+                },
+                ["tool"],
+            ))
+            schemas.append(_tool_schema(
+                "tool_help",
+                "读取公共工具库的工具文档",
+                {"tool": {"type": "string"}},
+            ))
+        if self.runtime is not None:
+            if getattr(self.runtime, "private_working_memory", None) is not None:
+                schemas.extend([
+                    _tool_schema(
+                        "private_working_memory_read",
+                        "读取本任务的私有工作记忆",
+                        {},
+                    ),
+                    _tool_schema(
+                        "private_working_memory_update",
+                        "更新本任务的私有工作记忆节点（CAS revision）",
+                        {
+                            "expected_revision": {"type": "integer"},
+                            "nodes": {"type": "object"},
+                            "remove_nodes": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                        },
+                        ["expected_revision"],
+                    ),
+                ])
+            if getattr(self.runtime, "private_short_term_memory", None) is not None:
+                schemas.extend([
+                    _tool_schema(
+                        "short_term_memory_read",
+                        "读取本 Agent 的短期记忆",
+                        {},
+                    ),
+                    _tool_schema(
+                        "short_term_memory_add",
+                        "向本 Agent 的短期记忆追加一条记忆",
+                        {
+                            "summary": {"type": "string"},
+                            "architecture": {"type": "string"},
+                            "notable": {"type": "string"},
+                            "importance": {"type": "integer"},
+                        },
+                        ["summary"],
+                    ),
+                    _tool_schema(
+                        "short_term_memory_update",
+                        "修正或删除一条短期记忆",
+                        {
+                            "expected_revision": {"type": "integer"},
+                            "entry_id": {"type": "string"},
+                            "summary": {"type": "string"},
+                            "architecture": {"type": "string"},
+                            "notable": {"type": "string"},
+                            "importance": {"type": "integer"},
+                            "remove": {"type": "boolean"},
+                        },
+                        ["expected_revision", "entry_id"],
+                    ),
+                    _tool_schema(
+                        "short_term_memory_reinforce",
+                        "强化一条被证明有用的短期记忆",
+                        {
+                            "expected_revision": {"type": "integer"},
+                            "entry_id": {"type": "string"},
+                            "reason": {"type": "string"},
+                        },
+                        ["expected_revision", "entry_id"],
+                    ),
+                ])
+            if getattr(self.runtime, "private_long_term_memory", None) is not None:
+                schemas.extend([
+                    _tool_schema(
+                        "long_term_memory_search",
+                        "搜索本 Agent 的长期记忆",
+                        {"query": {"type": "string"}},
+                    ),
+                    _tool_schema(
+                        "long_term_memory_read",
+                        "读取一条长期记忆",
+                        {"entry_id": {"type": "string"}},
+                        ["entry_id"],
+                    ),
+                    _tool_schema(
+                        "long_term_memory_consolidate",
+                        "把选中的短期记忆抽象成长期记忆并归档",
+                        {
+                            "expected_revision": {"type": "integer"},
+                            "summary": {"type": "string"},
+                            "tasks": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                            "events": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                            "short_term_entry_ids": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                        },
+                        ["expected_revision", "summary"],
+                    ),
+                ])
+        self._schemas = schemas
+
+    def schemas(self) -> List[Dict[str, Any]]:
+        return [dict(item) for item in self._schemas]
+
+    # ------------------------------------------------------------
+    # 执行
+    # ------------------------------------------------------------
+    def execute(self, name: str, arguments: Any) -> Dict[str, Any]:
+        args = _mapping(arguments)
+        handler = getattr(self, f"_tool_{name}", None)
+        if handler is None:
+            return {
+                "ok": False,
+                "code": "unknown_tool",
+                "message": f"未知工具：{name}",
+            }
+        try:
+            return handler(args)
+        except Exception as exc:                              # noqa: BLE001
+            return {
+                "ok": False,
+                "code": "tool_error",
+                "message": f"{type(exc).__name__}: {exc}",
+            }
+
+    # ------------------------------------------------------------
+    # Workspace 工具
+    # ------------------------------------------------------------
+    def _tool_workspace_read(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return self.env.read_text(
+            args.get("path"),
+            start_line=int(args.get("start_line") or 1),
+            max_lines=int(args.get("max_lines") or 200),
+        )
+
+    def _tool_workspace_write(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return self.env.write_text(
+            args.get("path"),
+            args.get("content"),
+            mode=str(args.get("write_mode") or "create"),
+        )
+
+    def _tool_workspace_edit(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return self.env.edit_text(
+            args.get("path"),
+            args.get("old_string"),
+            args.get("new_string"),
+            replace_all=bool(args.get("replace_all", False)),
+        )
+
+    def _tool_workspace_search(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return self.env.search_text(
+            args.get("query"),
+            path=args.get("path") or "",
+            glob=args.get("glob") or "",
+            max_results=int(args.get("max_results") or 20),
+            case_sensitive=bool(args.get("case_sensitive", True)),
+            context_lines=int(args.get("context_lines") or 0),
+        )
+
+    def _tool_workspace_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return self.env.list_files(
+            args.get("path") or "",
+            max_entries=int(args.get("max_entries") or 200),
+        )
+
+    def _tool_work_complete(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if self.complete_fn is None:
+            return {
+                "ok": False,
+                "code": "complete_unavailable",
+                "message": "当前 Runtime 未接完成回调",
+            }
+        result_ref = str(args.get("result_ref") or "").strip()
+        if not result_ref:
+            return {
+                "ok": False,
+                "code": "missing_result_ref",
+                "message": "work_complete 需要 result_ref",
+            }
+        raw = self.complete_fn(
+            actor=self.agent_id,
+            result_ref=result_ref,
+            summary=str(args.get("summary") or ""),
+            result_type=str(args.get("result_type") or "artifact"),
+            metadata=args.get("metadata") or {},
+            feedback=str(args.get("feedback") or ""),
+        )
+        return raw if isinstance(raw, dict) else {
+            "ok": False,
+            "code": "complete_failed",
+            "message": "complete_fn 返回了非对象",
+        }
+
+    # ------------------------------------------------------------
+    # 草稿
+    # ------------------------------------------------------------
+    def _drafts(self) -> Any:
+        return self.drafts
+
+    def _tool_draft_write(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        store = self._drafts()
+        if store is None:
+            return {"ok": False, "code": "drafts_unavailable",
+                    "message": "当前 Runtime 没有草稿区"}
+        content = args.get("content")
+        if not isinstance(content, str):
+            return {"ok": False, "code": "bad_content",
+                    "message": "content 必须是字符串"}
+        return store.write(
+            self.agent_id, content,
+            label=str(args.get("label") or ""))
+
+    def _tool_draft_append(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        store = self._drafts()
+        if store is None:
+            return {"ok": False, "code": "drafts_unavailable",
+                    "message": "当前 Runtime 没有草稿区"}
+        draft_id = str(args.get("draft_id") or "").strip()
+        if not draft_id:
+            return {"ok": False, "code": "missing_draft_id",
+                    "message": "draft_append 需要 draft_id"}
+        content = args.get("content")
+        if not isinstance(content, str):
+            return {"ok": False, "code": "bad_content",
+                    "message": "content 必须是字符串"}
+        return store.append(self.agent_id, draft_id, content)
+
+    def _tool_draft_read(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        store = self._drafts()
+        if store is None:
+            return {"ok": False, "code": "drafts_unavailable",
+                    "message": "当前 Runtime 没有草稿区"}
+        draft_id = str(args.get("draft_id") or "").strip()
+        if not draft_id:
+            return {"ok": False, "code": "missing_draft_id",
+                    "message": "draft_read 需要 draft_id"}
+        kwargs: Dict[str, Any] = {}
+        if args.get("start_char") is not None:
+            kwargs["start_char"] = int(args["start_char"])
+        if args.get("max_chars") is not None:
+            kwargs["max_chars"] = int(args["max_chars"])
+        return store.read(self.agent_id, draft_id, **kwargs)
+
+    def _tool_draft_list(self, _args: Dict[str, Any]) -> Dict[str, Any]:
+        store = self._drafts()
+        if store is None:
+            return {"ok": False, "code": "drafts_unavailable",
+                    "message": "当前 Runtime 没有草稿区"}
+        return store.list(self.agent_id)
+
+    def _tool_draft_delete(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        store = self._drafts()
+        if store is None:
+            return {"ok": False, "code": "drafts_unavailable",
+                    "message": "当前 Runtime 没有草稿区"}
+        return store.delete(self.agent_id, args.get("draft_id"))
+
+    def _tool_workspace_promote_drafts(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        store = self._drafts()
+        if store is None:
+            return {"ok": False, "code": "drafts_unavailable",
+                    "message": "当前 Runtime 没有草稿区"}
+        items = args.get("items")
+        if not isinstance(items, list) or not items:
+            return {"ok": False, "code": "empty_items",
+                    "message": "workspace_promote_drafts 需要非空 items 列表"}
+        results: List[Dict[str, Any]] = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                results.append({
+                    "index": index, "ok": False,
+                    "code": "invalid_item",
+                    "message": "item 必须是对象",
+                })
+                continue
+            draft_id = str(item.get("draft_id") or "").strip()
+            path = str(item.get("path") or "").strip()
+            mode = str(item.get("write_mode") or "create").strip().lower()
+            if not draft_id or not path:
+                results.append({
+                    "index": index, "draft_id": draft_id, "path": path,
+                    "ok": False, "code": "invalid_item",
+                    "message": "需要 draft_id 与 path",
+                })
+                continue
+            draft = store.get(self.agent_id, draft_id)
+            if draft is None:
+                results.append({
+                    "index": index, "draft_id": draft_id, "path": path,
+                    "ok": False, "code": "draft_not_found",
+                    "message": f"没有草稿 {draft_id!r}",
+                })
+                continue
+            raw = self.env.write_text(path, draft.content, mode=mode)
+            entry = {
+                "index": index,
+                "draft_id": draft_id,
+                "path": path,
+                "write_mode": mode,
+                "ok": bool(raw.get("ok")),
+                "code": raw.get("code"),
+                "message": raw.get("message") or "",
+            }
+            for key in ("mode", "chars"):
+                if key in raw:
+                    entry[key] = raw[key]
+            results.append(entry)
+        ok_count = sum(1 for item in results if item.get("ok"))
+        failures = [
+            f"{item.get('path')}: {item.get('message') or item.get('code')}"
+            for item in results if not item.get("ok")
+        ]
+        summary = f"{ok_count}/{len(results)} 个文件 promotion 成功"
+        if failures:
+            summary += "；失败：" + " | ".join(failures[:5])
+        return {
+            "ok": ok_count == len(results),
+            "summary": summary,
+            "results": results,
+        }
+
+    # ------------------------------------------------------------
+    # 私有 workspace
+    # ------------------------------------------------------------
+    def _workspace(self) -> Any:
+        runtime = self.runtime
+        if runtime is None:
+            return None
+        economy = getattr(runtime, "economy", None)
+        if economy is None:
+            return None
+        try:
+            agent = economy.agent(self.agent_id)
+        except Exception:                                     # noqa: BLE001
+            return None
+        return getattr(agent, "workspace", None)
+
+    def _tool_private_read(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        ws = self._workspace()
+        if ws is None:
+            return {"ok": False, "code": "no_private_workspace",
+                    "message": "这个 Agent 没有私有空间"}
+        return read_private(ws, args.get("path"))
+
+    def _tool_private_write(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        ws = self._workspace()
+        if ws is None:
+            return {"ok": False, "code": "no_private_workspace",
+                    "message": "这个 Agent 没有私有空间"}
+        return write_private(ws, args.get("path"), args.get("content"))
+
+    def _tool_private_list(self, _args: Dict[str, Any]) -> Dict[str, Any]:
+        ws = self._workspace()
+        if ws is None:
+            return {"ok": False, "code": "no_private_workspace",
+                    "message": "这个 Agent 没有私有空间"}
+        return list_private(ws)
+
+    def _tool_private_delete(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        ws = self._workspace()
+        if ws is None:
+            return {"ok": False, "code": "no_private_workspace",
+                    "message": "这个 Agent 没有私有空间"}
+        return delete_private(ws, args.get("path"))
+
+    # ------------------------------------------------------------
+    # ToolRunner
+    # ------------------------------------------------------------
+    def _runner(self) -> Any:
+        return getattr(self.runtime, "tool_runner", None)
+
+    def _tool_run_tool(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        runner = self._runner()
+        if runner is None:
+            return {"ok": False, "code": "no_tool_runtime",
+                    "message": "当前 Runtime 没有 Tool Runtime"}
+        tool = str(args.get("tool") or "").strip()
+        if not tool:
+            return {"ok": False, "code": "bad_tool", "message": "tool 不能为空"}
+        raw_args = args.get("args")
+        if raw_args is not None and not isinstance(raw_args, (list, tuple)):
+            return {"ok": False, "code": "bad_args",
+                    "message": "args 必须是字符串列表"}
+        clean_args = list(raw_args or [])
+        source = str(args.get("source") or "task").strip().lower()
+        timeout = args.get("timeout_seconds", 60)
+        try:
+            if source == "private":
+                ws = self._workspace()
+                if ws is None:
+                    return {"ok": False, "code": "no_private_workspace",
+                            "message": "这个 Agent 没有私有空间"}
+                result = runner.run_from_private(
+                    ws, tool=tool, args=clean_args,
+                    source_path=str(args.get("path") or ""),
+                    timeout_seconds=timeout)
+            elif source == "task":
+                result = runner.run_in_workdir(
+                    self.env.workdir, tool=tool, args=clean_args,
+                    timeout_seconds=timeout)
+            else:
+                return {"ok": False, "code": "bad_source",
+                        "message": "source 只能是 task / private"}
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "code": "executor_error",
+                    "message": f"{type(exc).__name__}: {exc}"}
+        if hasattr(result, "to_agent_dict"):
+            return result.to_agent_dict()
+        if isinstance(result, dict):
+            return result
+        return {"ok": False, "code": "invalid_result",
+                "message": "ToolRunner 返回了非对象"}
+
+    def _tool_tool_help(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        runner = self._runner()
+        guide = getattr(runner, "guide", None) if runner is not None else None
+        if not callable(guide):
+            return {"ok": False, "code": "no_tool_runtime",
+                    "message": "当前 Runtime 没有 Tool Runtime"}
+        return guide(str(args.get("tool") or ""))
+
+    # ------------------------------------------------------------
+    # 记忆
+    # ------------------------------------------------------------
+    def _tool_private_working_memory_read(
+        self, _args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_working_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有私有工作记忆"}
+        memory = service.read(self.agent_id, self.task_id)
+        return {"ok": True, "memory": memory.to_dict()}
+
+    def _tool_private_working_memory_update(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_working_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有私有工作记忆"}
+        if args.get("expected_revision") is None:
+            return {"ok": False, "code": "missing_expected_revision",
+                    "message": "需要 expected_revision"}
+        memory = service.update(
+            self.agent_id,
+            self.task_id,
+            expected_revision=int(args["expected_revision"]),
+            nodes=args.get("nodes"),
+            remove_nodes=[
+                str(item) for item in (args.get("remove_nodes") or [])
+            ],
+        )
+        return {"ok": True, "memory": memory.to_dict()}
+
+    def _tool_short_term_memory_read(
+        self, _args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_short_term_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有短期记忆"}
+        memory = service.read(self.agent_id)
+        return {"ok": True, "memory": memory.to_dict()}
+
+    def _tool_short_term_memory_add(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_short_term_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有短期记忆"}
+        summary = str(args.get("summary") or "").strip()
+        if not summary:
+            return {"ok": False, "code": "missing_summary",
+                    "message": "summary 不能为空"}
+        entry = service.add(
+            self.agent_id,
+            summary=summary,
+            architecture=str(args.get("architecture") or ""),
+            notable=str(args.get("notable") or ""),
+            importance=int(args.get("importance") or 3),
+        )
+        return {"ok": True, "entry": entry.to_dict()}
+
+    def _tool_short_term_memory_update(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_short_term_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有短期记忆"}
+        if args.get("expected_revision") is None:
+            return {"ok": False, "code": "missing_expected_revision",
+                    "message": "需要 expected_revision"}
+        entry_id = str(args.get("entry_id") or "").strip()
+        if not entry_id:
+            return {"ok": False, "code": "missing_entry_id",
+                    "message": "需要 entry_id"}
+        memory = service.update(
+            self.agent_id,
+            expected_revision=int(args["expected_revision"]),
+            entry_id=entry_id,
+            summary=args.get("summary"),
+            architecture=args.get("architecture"),
+            notable=args.get("notable"),
+            importance=args.get("importance"),
+            remove=bool(args.get("remove", False)),
+        )
+        return {"ok": True, "memory": memory.to_dict()}
+
+    def _tool_short_term_memory_reinforce(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_short_term_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有短期记忆"}
+        if args.get("expected_revision") is None:
+            return {"ok": False, "code": "missing_expected_revision",
+                    "message": "需要 expected_revision"}
+        entry_id = str(args.get("entry_id") or "").strip()
+        if not entry_id:
+            return {"ok": False, "code": "missing_entry_id",
+                    "message": "需要 entry_id"}
+        memory = service.reinforce(
+            self.agent_id,
+            expected_revision=int(args["expected_revision"]),
+            entry_id=entry_id,
+            reason=str(args.get("reason") or ""),
+        )
+        return {"ok": True, "memory": memory.to_dict()}
+
+    def _tool_long_term_memory_search(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_long_term_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有长期记忆"}
+        entries = service.search(
+            self.agent_id, str(args.get("query") or ""))
+        return {
+            "ok": True,
+            "entries": [entry.to_dict() for entry in entries],
+        }
+
+    def _tool_long_term_memory_read(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_long_term_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有长期记忆"}
+        entry_id = str(args.get("entry_id") or "").strip()
+        if not entry_id:
+            return {"ok": False, "code": "missing_entry_id",
+                    "message": "需要 entry_id"}
+        try:
+            result = service.read(
+                self.agent_id, entry_id, task_id=self.task_id)
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "code": "not_found", "message": str(exc)}
+        return {"ok": True, **result}
+
+    def _tool_long_term_memory_consolidate(
+        self, args: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        service = getattr(self.runtime, "private_long_term_memory", None)
+        if service is None:
+            return {"ok": False, "code": "memory_unavailable",
+                    "message": "当前 Runtime 没有长期记忆"}
+        if args.get("expected_revision") is None:
+            return {"ok": False, "code": "missing_expected_revision",
+                    "message": "需要 expected_revision"}
+        summary = str(args.get("summary") or "").strip()
+        if not summary:
+            return {"ok": False, "code": "missing_summary",
+                    "message": "summary 不能为空"}
+        entry, remaining = service.consolidate(
+            self.agent_id,
+            task_id=self.task_id,
+            expected_revision=int(args["expected_revision"]),
+            summary=summary,
+            tasks=args.get("tasks"),
+            events=args.get("events"),
+            short_term_entry_ids=args.get("short_term_entry_ids"),
+        )
+        return {
+            "ok": True,
+            "entry": entry.to_dict(),
+            "remaining": remaining.to_dict(),
+        }
+
+
+__all__ = ["NativeToolbox"]

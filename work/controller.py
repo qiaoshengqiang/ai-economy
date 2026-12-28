@@ -104,7 +104,9 @@ from work.worker_roles import (
 from work.plan import WorkPlan, parse_work_plan
 from work.prompt import WORK_SYSTEM_PROMPT, build_lead_plan_prompt
 from work.roles import WorkContext, WorkRole, resolve_agent_name
-from work.runtime import BuiltinWorkRuntime
+from work.builtin_native_runtime import (
+    BuiltinNativeRuntime as BuiltinWorkRuntime,
+)
 from work.team_runtime import TeamWorkRuntime
 
 
@@ -2123,8 +2125,25 @@ class AIEOSController:
                     should_stop=lambda: job.cancelled,
                 )
             else:
+                requested_workdir = str(
+                    getattr(job, "workdir", "") or "").strip()
+                if requested_workdir:
+                    try:
+                        workdir = self._validate_workdir(requested_workdir)
+                    except ValueError as exc:
+                        self._fail(job, str(exc))
+                        return
+                    acceptance = dict(
+                        getattr(task, "acceptance", None) or {})
+                    acceptance["workdir"] = workdir
+                    task.acceptance = acceptance
+                    self.rt.tasks.save(task)
+                task_directory = self._task_directory(task)
                 runner = BuiltinWorkRuntime(
                     self.rt, task,
+                    task_directory=task_directory,
+                    workdir=Path(task_directory.workdir),
+                    project_lock_manager=self.project_locks,
                     brief=decision.brief.to_dict(),
                     max_turns=self.max_builtin_turns,
                     max_read_only_turns=self.max_read_only_turns,
@@ -3993,10 +4012,6 @@ class AIEOSController:
             self._fail(job, str(exc))
             return worker, []
 
-        if getattr(job, "workdir", "") and not self._pi_enabled(worker):
-            self._fail(job, "项目目录模式只支持 Pi Work")
-            return worker, []
-
         handoff = HandoffRuntime(
             getattr(self.rt, "communication", None),
             front_agent=self.front_agent,
@@ -4042,8 +4057,12 @@ class AIEOSController:
                 role_prompt=role_prompt,
                 role=role)
         else:
+            task_directory = self._task_directory(task)
             runner = BuiltinWorkRuntime(
                 self.rt, task,
+                task_directory=task_directory,
+                workdir=Path(task_directory.workdir),
+                project_lock_manager=self.project_locks,
                 brief=decision.brief.to_dict(),
                 max_turns=self.max_builtin_turns,
                 max_read_only_turns=self.max_read_only_turns,
@@ -4119,28 +4138,59 @@ class AIEOSController:
         worker: str,
         decision: Any,
     ) -> Dict[str, Any]:
-        """内置引擎的 SOLO Task：逻辑 Workspace。"""
-        run = SimpleNamespace(
-            run_id=f"aieos_{job.job_id}",
-            root_task_id=None,
-            budget_aic=10.0,
-            workspace_id="",
-            workspace_plan=None,
-            status="INIT",
-        )
-        creation = TaskCreationService(
-            self.rt, run, max_agents=self.max_agents_per_team)
+        """内置引擎的 SOLO Task：真实工作目录（与 Pi 共用 workdir 契约）。"""
+        try:
+            workdir = self._validate_workdir(
+                str(getattr(job, "workdir", "") or ""))
+        except ValueError as exc:
+            return {
+                "ok": False, "code": "invalid_workdir",
+                "message": str(exc),
+            }
+        busy = self._open_project_task(workdir)
+        if busy is not None:
+            return {
+                "ok": False, "code": "project_busy",
+                "message": (
+                    f"这个工作目录还有未完成的任务：{busy.task_id}；"
+                    "请先完成或停止它"),
+            }
+        job.workdir = workdir
         criteria = [_task_text_from_brief(decision.brief)]
-        return creation.create(
-            creator=worker,
-            description=_description_from_brief(decision.brief),
-            participants=[worker],
-            acceptance_criteria=criteria,
-            producer=worker,
-            acceptance_assignee=None,
-            workspace_plan=None,
-            mode=TaskMode.SOLO,
-        )
+        acceptance = {
+            "criteria": list(criteria),
+            "brief": (
+                decision.brief.to_dict()
+                if getattr(decision, "brief", None) is not None else {}),
+            "role": str(getattr(decision, "role", "") or "generalist"),
+            "work_profile": str(
+                getattr(decision, "work_profile", "") or "standard"),
+            "work_mode": "autonomous",
+            "front_mode": str(self.front_mode),
+            "workdir": workdir,
+        }
+        try:
+            task = Task.create(
+                creator=worker,
+                description=_description_from_brief(decision.brief),
+                participants=[worker],
+                acceptance=acceptance,
+                note=f"demand_run:aieos_{job.job_id}",
+                mode=TaskMode.SOLO,
+            )
+            task.claim_producer(worker)
+            self.rt.tasks.save(task)
+        except Exception as exc:                              # noqa: BLE001
+            return {
+                "ok": False, "code": "task_create_failed",
+                "message": f"{type(exc).__name__}: {exc}",
+            }
+        return {
+            "ok": True,
+            "task_id": task.task_id,
+            "workspace_id": "",
+            "description": task.description,
+        }
 
     def _create_solo_task_pi(
         self,
@@ -4586,8 +4636,12 @@ class AIEOSController:
                     role_prompt=role_prompt,
                     role=role)
             else:
+                task_directory = self._task_directory(task)
                 runner = BuiltinWorkRuntime(
                     self.rt, task,
+                    task_directory=task_directory,
+                    workdir=Path(task_directory.workdir),
+                    project_lock_manager=self.project_locks,
                     brief=brief_dict,
                     max_turns=self.max_builtin_turns,
                     max_read_only_turns=self.max_read_only_turns,
