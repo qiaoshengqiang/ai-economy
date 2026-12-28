@@ -56,6 +56,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.brain import Brain, BrainSettings                      # noqa: E402
+from core.system_prompt import world_prompt_from_config             # noqa: E402
 from communication.agent_runtime import AgentRuntime, RuntimeState  # noqa: E402
 from core.config import load_global_config                     # noqa: E402
 from core.config_resolver import (                              # noqa: E402
@@ -1135,7 +1136,10 @@ def build_runtime(
         resolved_agent = resolved.agent(agent_id)
         brain = Brain(
             router=router,
-            settings=BrainSettings.from_resolved_agent(resolved_agent),
+            settings=BrainSettings.from_resolved_agent(
+                resolved_agent,
+                world_prompt=world_prompt_from_config(resolved),
+            ),
             recorder=recorder,
             # 🔒 交给 Brain 的是「**怎么解析**凭据」，而**不是** key 本身。
             credential_resolver=credential_resolver,

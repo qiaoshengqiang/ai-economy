@@ -82,6 +82,8 @@ def _runtime(
     alarms=None,
     known=("agent_e", "agent_a", "agent_b"),
     tools=None,
+    agent_thinking_fn=None,
+    unavailable_reason_fn=None,
 ):
     agent = (
         _SequenceAgent(content) if isinstance(content, (list, tuple))
@@ -98,8 +100,10 @@ def _runtime(
         send_fn=send_fn,
         alarm_service=alarms,
         agent_exists_fn=lambda aid: aid in known,
-        agent_unavailable_reason_fn=lambda _aid: "",
+        agent_unavailable_reason_fn=(
+            unavailable_reason_fn or (lambda _aid: "")),
         system_prompt_fn=lambda _aid: "你是小伊。",
+        agent_thinking_fn=agent_thinking_fn,
         tools=tools,
     )
     return runtime, agent, sent, alarms
@@ -141,6 +145,9 @@ def test_json_reply_goes_back_to_sender():
     assert sent[0]["payload"]["life"] is True
     assert agent.calls[0]["call_purpose"] == "life"
     assert agent.calls[0]["cognitive"] is False
+    assert result.trace[-1]["kind"] == "action"
+    assert result.trace[-1]["type"] == "reply"
+    assert result.trace[-1]["ok"] is True
 
 
 def test_plain_text_falls_back_to_reply_without_actions():
@@ -230,8 +237,76 @@ def test_multiple_senders_do_not_get_an_accidental_reply():
         _message(message_id="msg_2", from_agent="agent_b"),
     ), LifePolicy(enabled=True))
 
-    assert result.outcome == "failed"
-    assert any("reply_target_missing" in e for e in result.errors)
+    assert result.outcome == "no_op"
+    assert result.errors == []
+    assert "reply_not_sent:multiple_senders" in result.warnings
+    assert result.summary == "no_op"
+    assert result.reply == "你们好"
+    assert sent == []
+
+
+def test_system_life_cycle_reply_is_note_not_error():
+    content = json.dumps({"reply": "巡检未见待办。", "actions": []})
+    runtime, _agent, sent, _ = _runtime(content)
+
+    result = runtime.run(_stimulus(
+        kind="alarm",
+        reason="生活层周期唤醒",
+        instruction="当前状态：生活层周期唤醒",
+        created_by="system",
+    ), LifePolicy(enabled=True))
+
+    assert result.outcome == "no_op"
+    assert result.errors == []
+    assert result.warnings == []
+    assert result.reply == "巡检未见待办。"
+    assert result.summary == "no_op"
+    assert sent == []
+
+
+def test_self_alarm_reply_is_note_not_error():
+    content = json.dumps({"reply": "记下来了。", "actions": []})
+    runtime, _agent, sent, _ = _runtime(content)
+
+    result = runtime.run(_stimulus(
+        kind="alarm",
+        reason="自己的提醒",
+        instruction="查看进度",
+        created_by="agent_e",
+    ), LifePolicy(enabled=True))
+
+    assert result.outcome == "no_op"
+    assert result.errors == []
+    assert sent == []
+
+
+def test_discussion_reply_note_is_not_an_error_when_post_succeeds():
+    posts = []
+
+    def discussion_post(agent_id, thread_id, content, mentions):
+        posts.append((agent_id, thread_id, content, mentions))
+        return {"ok": True, "post": {"post_id": "post_1", "seq": 1}}
+
+    tools = LifeTools(discussion_post=discussion_post)
+    content = json.dumps({
+        "reply": "已回帖。",
+        "actions": [{
+            "type": "discussion_post", "thread_id": "disc_1",
+            "content": "我的观点", "mentions": [],
+        }],
+    })
+    runtime, _agent, sent, _ = _runtime(content, tools=tools)
+
+    result = runtime.run(_stimulus(
+        kind="discussion",
+        context={"thread_id": "disc_1"},
+    ), LifePolicy(enabled=True))
+
+    assert result.outcome == "replied"
+    assert result.errors == []
+    assert result.summary == "life_actions:discussion_post"
+    assert result.reply == "已回帖。"
+    assert posts == [("agent_e", "disc_1", "我的观点", [])]
     assert sent == []
 
 
@@ -286,9 +361,78 @@ def test_default_policy_includes_new_life_actions():
         "private_write", "private_delete", "short_term_memory_read",
         "short_term_memory_add", "short_term_memory_update",
         "long_term_memory_search", "long_term_memory_read",
-        "long_term_memory_consolidate",
+        "long_term_memory_consolidate", "transfer",
     ):
         assert policy.allows(action)
+
+
+def test_policy_allows_life_transfer_but_no_mint_or_top_up_action():
+    policy = LifePolicy()
+    assert policy.allows("transfer")
+    for forbidden in ("top_up", "mint", "recharge", "set_balance"):
+        assert not policy.allows(forbidden)
+
+
+def test_life_policy_thinking_mode_defaults_and_normalizes():
+    policy = LifePolicy.from_raw(None)
+    assert policy.thinking_mode == "off"
+    assert policy.to_dict()["thinking_mode"] == "off"
+    assert LifePolicy.from_raw({"thinking_mode": "follow"}).thinking_mode == "follow"
+    assert LifePolicy.from_raw({"thinking_mode": "invalid"}).thinking_mode == "off"
+
+
+def test_life_thinking_default_off_disables_thinking():
+    runtime, agent, _sent, _ = _runtime(
+        json.dumps({"reply": "", "actions": []}))
+
+    runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    call = agent.calls[0]
+    assert call["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in call
+
+
+def test_life_thinking_follow_uses_ui_agent_thinking():
+    runtime, agent, _sent, _ = _runtime(
+        json.dumps({"reply": "", "actions": []}),
+        agent_thinking_fn=lambda _aid: "high",
+    )
+
+    result = runtime.run(
+        _stimulus(_message()),
+        LifePolicy(enabled=True, thinking_mode="follow"),
+    )
+
+    call = agent.calls[0]
+    assert call["thinking"] == {"type": "enabled"}
+    assert call["reasoning_effort"] == "high"
+    assert result.trace[0]["thinking"] == {"type": "enabled"}
+    assert result.trace[0]["reasoning_effort"] == "high"
+
+
+def test_life_thinking_follow_ui_off_and_auto():
+    runtime, agent, _sent, _ = _runtime(
+        json.dumps({"reply": "", "actions": []}),
+        agent_thinking_fn=lambda _aid: "off",
+    )
+    runtime.run(
+        _stimulus(_message()),
+        LifePolicy(enabled=True, thinking_mode="follow"),
+    )
+    assert agent.calls[0]["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in agent.calls[0]
+
+    runtime_auto, agent_auto, _sent, _ = _runtime(
+        json.dumps({"reply": "", "actions": []}),
+        agent_thinking_fn=lambda _aid: "auto",
+    )
+    runtime_auto.run(
+        _stimulus(_message()),
+        LifePolicy(enabled=True, thinking_mode="follow"),
+    )
+    # UI 的 Auto = 不显式覆盖，走 provider/模型默认。
+    assert "thinking" not in agent_auto.calls[0]
+    assert "reasoning_effort" not in agent_auto.calls[0]
 
 
 def test_prompt_injects_private_memory_and_recent_tasks():
@@ -503,3 +647,402 @@ def test_truncated_without_reply_gives_clear_error():
     assert result.reply != '{"actions":['
     assert "output_truncated" in result.errors
     assert "Life 回答被截断" in sent[0]["text"]
+
+
+def test_wake_run_llm_calls_capped_at_50():
+    tools = LifeTools(
+        recent_tasks=lambda _aid, _limit: [{"task_id": "task_1"}])
+    content = json.dumps({"reply": "", "actions": [{"type": "task_list"}]})
+    runtime, agent, sent, _ = _runtime(content, tools=tools)
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    assert len(agent.calls) == 50
+    assert result.llm_calls == 50
+    assert result.stop_reason == "llm_call_limit"
+    assert result.outcome == "failed"
+    assert result.summary == "llm_call_limit"
+    assert any("llm_call_limit" in e for e in result.errors)
+    assert sent == []
+
+
+def test_discussion_wake_set_and_post_actions_use_tools():
+    posts = []
+    wakes = []
+    created = []
+
+    def discussion_post(agent_id, thread_id, content, mentions):
+        posts.append((agent_id, thread_id, content, mentions))
+        return {"ok": True, "post": {"post_id": "post_1", "seq": 1}}
+
+    def discussion_create(agent_id, title):
+        created.append((agent_id, title))
+        return {"ok": True, "thread": {"thread_id": "life_1",
+                                       "title": title, "board": "life"}}
+
+    def discussion_wake_set(agent_id, thread_id, delay_seconds, reason):
+        wakes.append((agent_id, thread_id, delay_seconds, reason))
+        return {"ok": True, "thread_id": thread_id, "delay_seconds": delay_seconds}
+
+    tools = LifeTools(
+        discussion_post=discussion_post,
+        discussion_create=discussion_create,
+        discussion_wake_set=discussion_wake_set,
+    )
+    content = json.dumps({"reply": "", "actions": [
+        {"type": "discussion_post", "thread_id": "disc_1",
+         "content": "你好", "mentions": ["agent_a"]},
+        {"type": "discussion_wake_set", "thread_id": "disc_1",
+         "delay_seconds": 60, "reason": "过会再看"},
+        {"type": "discussion_create", "title": "我的生活主题"},
+    ]})
+    runtime, agent, sent, _ = _runtime(content, tools=tools)
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    assert result.outcome == "replied"
+    assert posts == [("agent_e", "disc_1", "你好", ["agent_a"])]
+    assert wakes == [("agent_e", "disc_1", 60, "过会再看")]
+    assert created == [("agent_e", "我的生活主题")]
+    assert all(item["ok"] for item in result.actions[:3])
+    assert len(agent.calls) == 1
+
+
+def test_life_turn_trace_records_llm_reads_and_actions():
+    tasks = [{
+        "task_id": "task_1",
+        "status": "COMPLETED",
+        "iteration": 1,
+        "updated_at": "2026-11-18T00:00:00Z",
+        "description": "写 hello world",
+        "last_error": "",
+    }]
+    posts = []
+
+    def discussion_post(agent_id, thread_id, content, mentions):
+        posts.append((agent_id, thread_id, content, mentions))
+        return {"ok": True, "post": {"post_id": "post_1", "seq": 2}}
+
+    tools = LifeTools(
+        recent_tasks=lambda _aid, _limit: tasks,
+        discussion_post=discussion_post,
+    )
+    content = [
+        json.dumps({"reply": "", "actions": [{"type": "task_list"}]}),
+        json.dumps({
+            "reply": "已处理",
+            "actions": [{
+                "type": "discussion_post", "thread_id": "disc_1",
+                "content": "日志内容", "mentions": ["agent_a"],
+            }],
+        }),
+    ]
+    runtime, agent, _sent, _ = _runtime(content, tools=tools)
+
+    result = runtime.run(_stimulus(
+        kind="discussion", context={"thread_id": "disc_1"},
+    ), LifePolicy(enabled=True))
+
+    assert result.outcome == "replied"
+    assert [event["kind"] for event in result.trace] == [
+        "llm", "read", "llm", "action"]
+    assert [event["seq"] for event in result.trace] == [1, 2, 3, 4]
+    assert result.trace[0]["model"] == "fake-model"
+    assert result.trace[0]["provider"] == "fake-provider"
+    assert result.trace[0]["parsed"] is True
+    assert "task_list" in result.trace[0]["content"]
+    assert result.trace[0]["tokens"] == 42
+    assert result.trace[1]["type"] == "task_list"
+    assert result.trace[1]["ok"] is True
+    assert result.trace[1]["params"] == {}
+    assert result.trace[3]["type"] == "discussion_post"
+    assert result.trace[3]["params"]["thread_id"] == "disc_1"
+    assert result.trace[3]["ok"] is True
+    # 新字段进入 detail_json；trace 仍不含 base64/内部临时字段
+    detail = result.to_detail()
+    assert detail["trace"] == result.trace
+    assert "life_actions:discussion_post" == result.summary
+    assert len(agent.calls) == 2
+
+
+def test_life_turn_trace_keeps_empty_output_usage_and_reasoning():
+    class _EmptyReasoningAgent(_FakeAgent):
+        def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            self.last_usage = {
+                "total_tokens": 12,
+                "input_tokens": 7,
+                "output_tokens": 5,
+                "cost_ai": 0.25,
+                "call_id": "call_reason",
+            }
+            return SimpleNamespace(
+                content="",
+                reasoning="模型内部思考",
+                total_tokens=12,
+                input_tokens=7,
+                output_tokens=5,
+                model="fake-model",
+                provider="fake-provider",
+                finish_reason="stop",
+            )
+
+    agent = _EmptyReasoningAgent("")
+    runtime = LifeTurnRuntime(
+        agent_lookup=lambda _aid: agent,
+        send_fn=lambda **kwargs: {"ok": True},
+        agent_exists_fn=lambda _aid: True,
+        tools=LifeTools(),
+    )
+
+    result = runtime.run(
+        _stimulus(kind="alarm", created_by="system"),
+        LifePolicy(enabled=True),
+    )
+
+    assert result.outcome == "failed"
+    assert "Life Turn 没有产出" in result.errors
+    # 空产出仍保留实际消耗与 trace。
+    assert result.tokens == 12
+    assert result.cost_ai == 0.25
+    assert len(result.trace) == 1
+    event = result.trace[0]
+    assert event["kind"] == "llm"
+    assert event["content"] == ""
+    assert event["reasoning"] == "模型内部思考"
+    assert event["input_tokens"] == 7
+    assert event["output_tokens"] == 5
+    assert event["tokens"] == 12
+    assert event["cost_ai"] == 0.25
+    assert event["call_id"] == "call_reason"
+    assert event["error"] == "Life Turn 没有产出"
+
+
+def test_wake_run_cancelled_after_model_call_skips_actions_and_ack():
+    state = {"cancelled": False}
+    posts = []
+    acked = []
+
+    class _CancelAgent(_FakeAgent):
+        def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            state["cancelled"] = True
+            return SimpleNamespace(
+                content=json.dumps({"actions": [{
+                    "type": "discussion_post",
+                    "thread_id": "disc_1",
+                    "content": "不应发出的帖子",
+                }]}),
+                total_tokens=42, model="fake", provider="fake",
+                finish_reason=None,
+            )
+
+    agent = _CancelAgent("")
+    runtime = LifeTurnRuntime(
+        agent_lookup=lambda aid: agent if aid == "agent_e" else None,
+        send_fn=lambda **kwargs: {"ok": True},
+        tools=LifeTools(
+            discussion_context=lambda _aid: {
+                "ok": True, "text": "讨论上下文",
+                "ack": [{"thread_id": "disc_1", "seq": 1, "epoch": 1}],
+            },
+            discussion_ack=lambda aid, updates: acked.append((aid, updates)),
+            discussion_post=lambda *args: (
+                posts.append(args) or {"ok": True}),
+        ),
+        cancel_check_fn=lambda _aid, _stim, _threads: (
+            "discussion_paused" if state["cancelled"] else ""),
+    )
+    stimulus = _stimulus(
+        kind="discussion", context={"thread_id": "disc_1"})
+    result = runtime.run(stimulus, LifePolicy(enabled=True))
+
+    assert result.outcome == "cancelled"
+    assert result.stop_reason == "cancelled"
+    assert result.errors == []
+    assert result.llm_calls == 1
+    assert posts == []
+    assert acked == []
+
+
+# ============================================================
+# Life 层转账
+# ============================================================
+def test_life_prompt_injects_balance_and_transfer_action_doc():
+    tools = LifeTools(
+        balance_of=lambda _aid: {
+            "ok": True, "balance": 71.1197, "currency": "AIC"},
+        transfer=lambda *_args: {"ok": True},
+    )
+    runtime, _agent, _sent, _ = _runtime(
+        json.dumps({"reply": "", "actions": []}), tools=tools)
+
+    prompt = runtime._prompt(_stimulus(_message()), LifePolicy(enabled=True))
+
+    assert "当前余额：71.1197 AIC" in prompt
+    assert '"type":"transfer"' in prompt
+    assert "没有充值/铸币动作" in prompt
+
+
+def test_transfer_action_uses_current_agent_and_records_trace():
+    calls = []
+    balances = {"agent_e": 100.0}
+
+    def balance_of(agent_id):
+        return {
+            "ok": True, "balance": balances[agent_id], "currency": "AIC"}
+
+    def transfer_agent(agent_id, to_agent, amount, reason):
+        calls.append((agent_id, to_agent, amount, reason))
+        balances[agent_id] = round(balances[agent_id] - amount, 4)
+        return {
+            "ok": True, "tx_id": "tx_123",
+            "balance": balances[agent_id], "currency": "AIC",
+        }
+
+    tools = LifeTools(
+        balance_of=balance_of, transfer=transfer_agent)
+    content = json.dumps({
+        "reply": "",
+        "actions": [{
+            "type": "transfer",
+            "to": "agent_b",
+            "from": "agent_a",
+            "amount": 12.5,
+            "reason": "上次帮忙的回礼",
+        }],
+    })
+    runtime, _agent, _sent, _ = _runtime(content, tools=tools)
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    # 付款方固定为当前被唤醒的 Agent，模型传入的 from 被忽略。
+    assert calls == [
+        ("agent_e", "agent_b", 12.5, "上次帮忙的回礼")]
+    action = result.actions[0]
+    assert action["ok"] is True
+    assert action["tx_id"] == "tx_123"
+    assert action["balance"] == 87.5
+    trace = [item for item in result.trace if item.get("kind") == "action"]
+    assert trace[0]["type"] == "transfer"
+    assert trace[0]["ok"] is True
+    assert trace[0]["output"]["tx_id"] == "tx_123"
+    assert trace[0]["output"]["balance"] == 87.5
+
+
+def _transfer_runtime(
+    actions,
+    *,
+    balance=100.0,
+    transfer_fn=None,
+    unavailable_reason_fn=None,
+):
+    calls = []
+
+    def balance_of(_agent_id):
+        value = balance() if callable(balance) else balance
+        return {"ok": True, "balance": value, "currency": "AIC"}
+
+    def transfer_agent(agent_id, to_agent, amount, reason):
+        calls.append((agent_id, to_agent, amount, reason))
+        if transfer_fn is not None:
+            return transfer_fn(agent_id, to_agent, amount, reason)
+        return {
+            "ok": True, "tx_id": "tx_1", "balance": 90.0, "currency": "AIC"}
+
+    tools = LifeTools(balance_of=balance_of, transfer=transfer_agent)
+    content = json.dumps({"reply": "", "actions": actions})
+    runtime, _agent, _sent, _ = _runtime(
+        content, tools=tools, unavailable_reason_fn=unavailable_reason_fn)
+    return runtime, calls
+
+
+def test_transfer_rejects_non_positive_balance_without_calling_tool():
+    runtime, calls = _transfer_runtime(
+        [{"type": "transfer", "to": "agent_b", "amount": 1}],
+        balance=0.0,
+    )
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    assert result.actions[0]["ok"] is False
+    assert result.actions[0]["error"] == "insufficient_funds"
+    assert calls == []
+
+
+def test_transfer_rejects_amount_above_balance_without_calling_tool():
+    runtime, calls = _transfer_runtime(
+        [{"type": "transfer", "to": "agent_b", "amount": 10.01}],
+        balance=10.0,
+    )
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    assert result.actions[0]["ok"] is False
+    assert result.actions[0]["error"] == "insufficient_funds"
+    assert calls == []
+
+
+def test_transfer_rejects_invalid_amounts():
+    runtime, calls = _transfer_runtime([
+        {"type": "transfer", "to": "agent_b", "amount": 0},
+        {"type": "transfer", "to": "agent_b", "amount": -5},
+        {"type": "transfer", "to": "agent_b", "amount": "abc"},
+    ])
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    assert [item["error"] for item in result.actions] == [
+        "invalid_amount", "invalid_amount", "invalid_amount"]
+    assert calls == []
+
+
+def test_transfer_rejects_self_unknown_and_unavailable_recipient():
+    runtime, calls = _transfer_runtime(
+        [
+            {"type": "transfer", "to": "agent_e", "amount": 1},
+            {"type": "transfer", "to": "agent_z", "amount": 1},
+            {"type": "transfer", "to": "agent_b", "amount": 1},
+        ],
+        unavailable_reason_fn=lambda aid: (
+            "Agent agent_b 已停用或归档" if aid == "agent_b" else ""),
+    )
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    assert [item["error"] for item in result.actions] == [
+        "self_recipient",
+        "unknown_recipient",
+        "Agent agent_b 已停用或归档",
+    ]
+    assert calls == []
+
+
+def test_transfer_tool_failure_is_reported():
+    runtime, calls = _transfer_runtime(
+        [{"type": "transfer", "to": "agent_b", "amount": 5}],
+        transfer_fn=lambda *_args: {
+            "ok": False,
+            "error": "InsufficientFundsError: 余额不足",
+        },
+    )
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    assert result.actions[0]["ok"] is False
+    assert "InsufficientFundsError" in result.actions[0]["error"]
+    assert len(calls) == 1
+
+
+def test_transfer_action_respects_policy_allowlist():
+    runtime, calls = _transfer_runtime(
+        [{"type": "transfer", "to": "agent_b", "amount": 1}])
+
+    result = runtime.run(
+        _stimulus(_message()),
+        LifePolicy(enabled=True, allowed_actions=("message_send",)),
+    )
+
+    assert result.actions[0]["ok"] is False
+    assert result.actions[0]["error"] == "not_allowed"
+    assert calls == []

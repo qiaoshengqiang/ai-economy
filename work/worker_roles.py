@@ -242,6 +242,31 @@ def requirements_for(role: WorkerRole, phase: str = "") -> List[str]:
     return requirements
 
 
+def render_discussion_role_prompt(role: WorkerRole) -> str:
+    """讨论模式角色提示词：不再按阶段，合并为角色的专业视角与关注点。"""
+    lines = [
+        "========== 讨论角色 ==========",
+        f"role_id: {role.role_id}",
+        f"role_name: {role.name}",
+        f"role_description: {role.description}",
+    ]
+    if role.system_prompt:
+        lines.append("角色工作方式：")
+        lines.append(role.system_prompt)
+    focus: List[str] = []
+    for requirements in role.phase_requirements.values():
+        for item in requirements:
+            if item and item not in focus:
+                focus.append(item)
+    if focus:
+        lines.append("角色关注点（讨论时参考）：")
+        lines.extend(f"- {item}" for item in focus)
+    if role.summary_sections:
+        lines.append("角色额外总结项：")
+        lines.extend(f"- {item}" for item in role.summary_sections)
+    return "\n".join(lines)
+
+
 def render_role_prompt(role: WorkerRole, phase: str = "") -> str:
     """渲染角色；有 phase 时只渲染该阶段要求，避免变成第二套流程。"""
     lines = [
@@ -559,5 +584,5 @@ class WorkerRoleStore:
 __all__ = [
     "WorkerRole", "WorkerRoleError", "WorkerRoleStore", "ROLES", "DEFAULT_ROLE",
     "role_catalog", "resolve_role", "render_role_prompt",
-    "requirements_for",
+    "render_discussion_role_prompt", "requirements_for",
 ]

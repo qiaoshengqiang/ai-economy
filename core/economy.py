@@ -37,6 +37,7 @@ LLM 只能【提出意图】，永远不能【直接改账】。
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -50,7 +51,9 @@ from core.config import (
     require_positive_int,
 )
 from core.identity import AgentIdentity, utc_now_iso
-from core.ledger import Ledger, Transaction, TX_LLM_COST, SYSTEM_TREASURY
+from core.ledger import (
+    Ledger, Transaction, TX_LLM_COST, TX_TOP_UP, SYSTEM_TREASURY,
+)
 from core.logging_setup import get_logger
 from core.paths import ensure_runtime_dirs
 from core.wallet import Wallet, WalletRepository
@@ -591,6 +594,53 @@ class Economy:
             tx.tx_id,
         )
 
+        return tx
+
+    def top_up(
+        self,
+        agent_id: str,
+        amount: float,
+        reason: str = "manual_topup",
+    ) -> Transaction:
+        """人类 / 系统给已有 Agent 充值 AIC。
+
+        🔒 这是**系统级**入口，不是 Agent 可调用的动作：
+           Agent 不能自己铸币，只能通过 `Economy.transfer()` 互相转账。
+        充值记录写入不可变账本（`TOP_UP`），不直接改任何余额字段。
+        """
+        agent = self.agent(agent_id)
+
+        try:
+            value = float(amount)
+        except (TypeError, ValueError):
+            raise EconomyError(f"充值金额必须是数字，收到：{amount!r}")
+
+        if value != value:  # NaN
+            raise EconomyError("充值金额不能是 NaN")
+        if not math.isfinite(value):
+            raise EconomyError(f"充值金额必须是有限数字，收到：{amount!r}")
+        if value <= 0:
+            raise EconomyError(f"充值金额必须大于 0，收到 {value}")
+        value = round(value, self.amount_precision)
+        if value <= 0:
+            raise EconomyError(f"充值金额必须大于 0，收到 {amount!r}")
+
+        tx = self.ledger.record(
+            TX_TOP_UP,
+            value,
+            from_agent=None,
+            to_agent=agent.agent_id,
+            reason=str(reason or "manual_topup"),
+        )
+        agent.update_status()
+        logger.info(
+            "充值 %s +%.4g %s（%s，交易号 %s）",
+            agent.agent_id,
+            value,
+            self.currency,
+            tx.reason,
+            tx.tx_id,
+        )
         return tx
 
     # ------------------------------------------------------------

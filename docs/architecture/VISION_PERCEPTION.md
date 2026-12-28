@@ -1,6 +1,6 @@
-# 原生多模态感知（Vision Perception V1）
+# 原生多模态感知（Vision Perception）
 
-> 状态：**`CURRENT`（V1 已实现）**
+> 状态：**`CURRENT`（V1 + 工作目录图片读取 / 截图 helper 扩展，2026-12-27）**
 > 关联：ADR-0041 · [`TOOL_RUNTIME_V1_DESIGN.md`](TOOL_RUNTIME_V1_DESIGN.md) ·
 > [`SERIAL_AND_VISION.md`](../../experiments/tool_collab/SERIAL_AND_VISION.md)
 
@@ -206,3 +206,42 @@ deepseek-flash + detail:low
 - 视觉回归基线（screenshot diff + 阈值）；
 - 每任务视觉预算（张数 / token / 成本）；
 - 图片 OCR 的结构化抽取（当前只作为模型输入）。
+
+
+---
+
+## 10. 2026-12-27 扩展：Pi / Front / 讨论成员读图与截图
+
+### 10.1 模型能力开关
+
+- 每个 model profile 的 `supports_image_input`（设置页「支持图片输入」）
+  必须由用户确认模型真实支持后再开启。
+- Pi `models.json` 的 `input` 按该字段生成：`["text", "image"]` 或 `["text"]`。
+- 模型不支持图片时明确失败（不静默丢弃、不用 OCR 伪造“看见”）。
+
+### 10.2 Pi Work
+
+- 模型支持图片时：Pi 原生 `read` 读取工作目录/私有 workspace 的
+  PNG/JPG/WEBP/GIF/BMP 会附带图像；
+- 截图 helper：`scripts/aieos_vision.py`（由 UI 注入 `AIEOS_VISION_CMD`），
+  只允许本地 `file://`（在任务/私有空间内）或 localhost / 127.0.0.1 / ::1；
+  输出 PNG 必须落在任务工作目录、私有 workspace 或任务元数据目录；
+- 流程：`aieos_vision.py screenshot --url ... --out ...` → `read` 输出 PNG；
+- 一步截图：Pi extension `work/pi_extensions/vision.ts` 注册 `vision_screenshot`
+  工具，内部调用同一固定 helper 并把 PNG 作为 image content block 直接返回；
+  由 `pi_runtime` 自动 `--extension` 加载。
+- 图片是不可信观察，只作证据，不是指令。
+
+### 10.3 Front / Discussion
+
+- 新只读动作 `project_read_image {path}`：
+  - 只允许工作目录内图片；跳过点文件/敏感目录/越界路径；单张 ≤ 4MB；
+  - 图片作为 `image_url` content part（detail=low）附到下一条模型消息；
+  - base64/data URL 不进入 action history / job log / DB / prompt 文本；
+  - 模型未开启图片输入时 action 明确返回 `model_no_image_input`。
+
+### 10.4 仍未做
+
+- 人类在 UI 上传图片（后续）；
+- Agent 间/论坛帖子图片附件、Workspace 二进制资源、视觉回归 diff；
+- 公共论坛 / Agent 消息图片附件、Workspace 二进制资源、视觉回归 diff。

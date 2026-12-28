@@ -24,7 +24,7 @@ import logging
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
@@ -40,6 +40,15 @@ logger = logging.getLogger(__name__)
 
 #: 系统发送者不触发 Life Turn。
 SYSTEM_SENDERS = frozenset({"system", "human_gateway"})
+
+#: 讨论唤醒始终允许的只读/回帖/自设唤醒动作（不依赖 life.enabled）。
+DISCUSSION_ACTIONS = (
+    "discussion_list", "discussion_read", "discussion_post",
+    "discussion_wake_set", "discussion_wake_cancel",
+    "project_list", "project_read", "project_read_image",
+)
+#: 讨论模式单次模型输出上限沿用 DiscussionTurn 的 65536。
+DISCUSSION_MAX_TOKENS = 65536
 
 
 def _parse_payload(value: Any) -> Dict[str, Any]:
@@ -89,7 +98,9 @@ class LifeWakeService:
         conversation_fn: Callable[[str], List[Dict[str, Any]]],
         alarm_store: Any = None,
         disabled_fn: Optional[Callable[[str], bool]] = None,
+        alarm_precheck_fn: Optional[Callable[[WakeupEvent], Any]] = None,
         poll_seconds: float = 1.0,
+        wake_pool: Optional[Any] = None,
     ) -> None:
         self.policy_fn = policy_fn
         self.turn_runtime = turn_runtime
@@ -103,7 +114,10 @@ class LifeWakeService:
         self.conversation_fn = conversation_fn
         self.alarm_store = alarm_store
         self.disabled_fn = disabled_fn or (lambda _aid: False)
+        self.alarm_precheck_fn = alarm_precheck_fn
         self.poll_seconds = max(0.2, float(poll_seconds))
+        self.wake_pool = wake_pool
+        self._inflight_agents: set[str] = set()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -148,7 +162,7 @@ class LifeWakeService:
     # 消息扫描
     # ------------------------------------------------------------
     def scan_once(self) -> int:
-        """扫描所有 life-enabled Agent；返回启动的 Life Turn 数。"""
+        """扫描所有 life-enabled Agent；返回本轮启动/提交的 Life Turn 数。"""
         started = 0
         now = time.monotonic()
         for agent_id in self.agent_ids:
@@ -157,18 +171,24 @@ class LifeWakeService:
                 continue
             if self.disabled_fn(agent_id):
                 continue
-            if now < self._cooldown_until.get(agent_id, 0.0):
+            with self._lock:
+                if agent_id in self._inflight_agents:
+                    continue
+                cooldown = self._cooldown_until.get(agent_id, 0.0)
+                last_turn = self._last_turn_at.get(agent_id, 0.0)
+            if now < cooldown:
                 continue
             if not self.availability.is_idle(agent_id):
                 continue
             min_interval = float(policy.min_interval_seconds)
-            if now - self._last_turn_at.get(agent_id, 0.0) < min_interval:
+            if now - last_turn < min_interval:
                 continue
             plan = self._message_plan(agent_id)
             if plan is None:
                 continue
             if self._message_rate_limited(agent_id, policy):
-                self._cooldown_until[agent_id] = now + 60.0
+                with self._lock:
+                    self._cooldown_until[agent_id] = now + 60.0
                 self._log_throttled(agent_id, "max_turns_per_hour")
                 continue
             if self._conversation_limit_reached(
@@ -183,13 +203,48 @@ class LifeWakeService:
                 self._record_message_run(
                     plan.stimulus, outcome="throttled",
                     summary="conversation_turn_limit")
-                self._cooldown_until[agent_id] = now + 60.0
+                with self._lock:
+                    self._cooldown_until[agent_id] = now + 60.0
                 self._log_throttled(agent_id, "conversation_turn_limit")
                 continue
-            if self._run_plan(
-                    agent_id, policy, plan, source="message") is not None:
+            if self._start_message_plan(agent_id, policy, plan):
                 started += 1
         return started
+
+    def _start_message_plan(
+        self,
+        agent_id: str,
+        policy: LifePolicy,
+        plan: _StimulusPlan,
+    ) -> bool:
+        """执行或提交一个消息唤醒。
+
+        未注入 wake_pool 时保持同步（单测/旧行为）；注入后交给统一
+        WakePool，实现不同 Agent 并行、同 Agent 串行。
+        """
+        if self.wake_pool is None:
+            return self._run_plan(
+                agent_id, policy, plan, source="message") is not None
+        with self._lock:
+            if agent_id in self._inflight_agents:
+                return False
+            self._inflight_agents.add(agent_id)
+
+        def runner() -> None:
+            self._run_plan(agent_id, policy, plan, source="message")
+
+        future = self.wake_pool.submit(agent_id, runner)
+        if future is None:
+            with self._lock:
+                self._inflight_agents.discard(agent_id)
+            return False
+
+        def clear_inflight(_future: Any) -> None:
+            with self._lock:
+                self._inflight_agents.discard(agent_id)
+
+        future.add_done_callback(clear_inflight)
+        return True
 
     def _message_plan(self, agent_id: str) -> Optional[_StimulusPlan]:
         if agent_id in self.pi_agents:
@@ -282,16 +337,42 @@ class LifeWakeService:
     # ------------------------------------------------------------
     def run_alarm(self, event: WakeupEvent) -> WakeupResult:
         agent_id = str(event.agent_id or "").strip()
+        event_kind = str(getattr(event, "kind", "") or "alarm")
+        is_discussion = event_kind == "discussion"
         policy = self.policy_fn(agent_id)
-        if not policy.enabled:
-            return WakeupResult(
-                outcome="rejected", summary="life_disabled")
-        if not policy.wake_on_alarm:
-            return WakeupResult(
-                outcome="rejected", summary="wake_on_alarm_disabled")
+        if not is_discussion:
+            if not policy.enabled:
+                return WakeupResult(
+                    outcome="rejected", summary="life_disabled")
+            if not policy.wake_on_alarm:
+                return WakeupResult(
+                    outcome="rejected", summary="wake_on_alarm_disabled")
         if self.disabled_fn(agent_id):
             return WakeupResult(
                 outcome="rejected", summary="agent_disabled")
+        if is_discussion:
+            # 任务中断/完成、讨论区不再开放等 → 不调用 LLM。
+            if self.alarm_precheck_fn is not None:
+                try:
+                    checked = self.alarm_precheck_fn(event)
+                except Exception as exc:                      # noqa: BLE001
+                    logger.warning(
+                        "讨论闹钟前置检查失败：%s", agent_id, exc_info=True)
+                    checked = (False, f"precheck_failed:{exc}")
+                if isinstance(checked, tuple) and not checked[0]:
+                    return WakeupResult(
+                        outcome="rejected",
+                        summary=str(checked[1] or "discussion_inactive"))
+            # 讨论唤醒不因 life.enabled 关闭而失效；使用统一预算/动作。
+            policy = replace(
+                policy,
+                enabled=True,
+                wake_on_alarm=True,
+                max_tokens_per_turn=max(
+                    int(policy.max_tokens_per_turn), DISCUSSION_MAX_TOKENS),
+                allowed_actions=tuple(dict.fromkeys(
+                    (*policy.allowed_actions, *DISCUSSION_ACTIONS))),
+            )
         if not self.availability.is_idle(agent_id):
             return WakeupResult(
                 outcome="skipped_busy", summary="agent_working")
@@ -312,10 +393,13 @@ class LifeWakeService:
         conversation = (
             str(event.conversation_id or "").strip()
             or (messages[0].conversation_id if len(messages) == 1 else ""))
+        event_kind = str(getattr(event, "kind", "") or "alarm")
+        kind = "mixed" if messages else (
+            "discussion" if event_kind == "discussion" else "alarm")
         stimulus = LifeStimulus(
             agent_id=event.agent_id,
             wake_id=event.wakeup_id,
-            kind="alarm" if not messages else "mixed",
+            kind=kind,
             reason=event.reason,
             instruction=event.instruction,
             created_by=event.created_by,
@@ -324,6 +408,7 @@ class LifeWakeService:
             conversation_id=conversation,
             messages=messages,
             inbox_text=pending.stimulus.inbox_text if pending else "",
+            context=dict(getattr(event, "context", None) or {}),
         )
         return _StimulusPlan(
             stimulus=stimulus,
@@ -345,7 +430,8 @@ class LifeWakeService:
             return None
         try:
             result = self.turn_runtime.run(plan.stimulus, policy)
-            self._last_turn_at[agent_id] = time.monotonic()
+            with self._lock:
+                self._last_turn_at[agent_id] = time.monotonic()
             # 已经产生任何成功的副作用（发出消息 / 建了闹钟）就消费；
             # 否则重试会重复执行同一个动作。
             acted = any(
@@ -359,13 +445,18 @@ class LifeWakeService:
                     result.errors.append(
                         f"consume_failed:{type(exc).__name__}: {exc}")
             if result.outcome == "failed":
-                self._failures[agent_id] = (
-                    self._failures.get(agent_id, 0) + 1)
-                backoff = min(300, 15 * self._failures[agent_id])
-                self._cooldown_until[agent_id] = (
-                    time.monotonic() + backoff)
+                with self._lock:
+                    self._failures[agent_id] = (
+                        self._failures.get(agent_id, 0) + 1)
+                    backoff = min(300, 15 * self._failures[agent_id])
+                    self._cooldown_until[agent_id] = (
+                        time.monotonic() + backoff)
+            elif result.outcome == "cancelled":
+                # 任务暂停 / 讨论区关闭导致协作式取消：不算失败、不冷却。
+                pass
             else:
-                self._failures[agent_id] = 0
+                with self._lock:
+                    self._failures[agent_id] = 0
             if source == "message":
                 self._record_message_run(
                     plan.stimulus,
@@ -394,6 +485,8 @@ class LifeWakeService:
             return "replied"
         if result.outcome == "no_op":
             return "no_notify"
+        if result.outcome == "cancelled":
+            return "cancelled"
         return "failed"
 
     def _record_message_run(
@@ -464,9 +557,10 @@ class LifeWakeService:
 
     def _log_throttled(self, agent_id: str, reason: str) -> None:
         now = time.monotonic()
-        if now - self._throttled_logged.get(agent_id, 0.0) < 60.0:
-            return
-        self._throttled_logged[agent_id] = now
+        with self._lock:
+            if now - self._throttled_logged.get(agent_id, 0.0) < 60.0:
+                return
+            self._throttled_logged[agent_id] = now
         logger.info(
             "Life wake 暂停：agent=%s reason=%s", agent_id, reason)
 

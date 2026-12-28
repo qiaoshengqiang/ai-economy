@@ -8,6 +8,8 @@ from llm.base import LLMResponse
 from llm.recorder import LLMCallRecorder
 from llm.session import (
     SESSION_PREFIX,
+    agent_scope,
+    agent_session_id,
     alarm_scope,
     build_session_id,
     front_scope,
@@ -142,7 +144,21 @@ def test_recorder_persists_cache_telemetry():
         db.close()
 
 
-def test_brain_derives_task_session_and_respects_scope():
+def test_agent_session_id_is_stable_per_agent_only():
+    first = agent_session_id("agent_a")
+    again = agent_session_id("agent_a")
+    other = agent_session_id("agent_b")
+    assert agent_scope("agent_a") == "agent|agent_a"
+    assert agent_session_id("") == ""
+    assert first == again
+    assert first != other
+    assert first.startswith(SESSION_PREFIX)
+    # 与旧的 scope/provider/model 派生方式完全无关
+    assert first != build_session_id(
+        "agent|agent_a", provider="opencode", model="glm-5.3")
+
+
+def test_brain_session_is_one_per_agent_ignoring_task_scope_and_model():
     from agents.brain import Brain, BrainSettings
 
     class _Router:
@@ -164,16 +180,23 @@ def test_brain_derives_task_session_and_respects_scope():
 
     brain.generate(messages="hi", task_id="task_1", record=False)
     first = router.kwargs["llm_session_id"]
-    brain.generate(messages="hi", task_id="task_1", record=False)
-    second = router.kwargs["llm_session_id"]
     brain.generate(messages="hi", task_id="task_2", record=False)
     other_task = router.kwargs["llm_session_id"]
     brain.generate(
         messages="hi", task_id="task_1",
         llm_session_scope="front|conv=conv_1", record=False)
     front = router.kwargs["llm_session_id"]
+    brain.generate(messages="hi", model="other-model", record=False)
+    other_model = router.kwargs["llm_session_id"]
 
-    assert first == second
-    assert first != other_task
-    assert first != front
-    assert first.startswith(SESSION_PREFIX)
+    expected = agent_session_id("agent_a")
+    assert first == other_task == front == other_model == expected
+
+    other_brain = Brain(
+        router=router,
+        settings=BrainSettings(
+            agent_id="agent_b", provider="opencode", model="glm-5.3"),
+    )
+    other_brain.generate(messages="hi", record=False)
+    assert router.kwargs["llm_session_id"] == agent_session_id("agent_b")
+    assert router.kwargs["llm_session_id"] != expected

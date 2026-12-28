@@ -24,8 +24,8 @@ class _FakeRunner:
         self.directory = directory
 
     def run(self):
-        self.directory.workspace.mkdir(parents=True, exist_ok=True)
-        (self.directory.workspace / "RESULT.md").write_text(
+        self.directory.workdir.mkdir(parents=True, exist_ok=True)
+        (self.directory.aieos / "RESULT.md").write_text(
             "answered", encoding="utf-8")
         return WorkResult(
             task_id="task_q", status="COMPLETED",

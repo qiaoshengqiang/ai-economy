@@ -92,7 +92,7 @@ class PiMemoryBridge:
 {format_agent_identity(self.agent_name, self.agent_id)}
 
 任务：{self.task.task_id}
-Task 工作目录：{self.task_workspace}
+工作目录：{self.task_workspace}
 私有 workspace：{self.private_workspace or "（不可用）"}
 记忆目录：{self.memory_dir}
 
@@ -100,7 +100,7 @@ Task 工作目录：{self.task_workspace}
 
 草稿、笔记、中间产物和可复用脚本放在私有 workspace，
 可以按 `notes/`、`scratch/`、`tools/` 分目录。
-大段内容先写进这里，再分步写入 Task Workspace。
+大段内容先写进这里，再分步写入工作目录。
 
 ## 记忆协议
 

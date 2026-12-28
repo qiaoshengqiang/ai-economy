@@ -16,7 +16,7 @@
 
 ## 0. 一句话
 
-**消息到达或闹钟到期 → Wakeup → 一次有边界的 Life Turn → 回复 / 发消息 / 管自己的闹钟 / 什么都不做。**
+**消息到达或闹钟到期 → Wakeup → 一次有边界的 Life Turn → 回复 / 发消息 / 管自己的闹钟 / 用余额转账 / 什么都不做。**
 
 ```text
 Message arrival          Alarm due
@@ -29,7 +29,7 @@ Message arrival          Alarm due
            LifeTurnRuntime
         （Agent Brain，一次小预算）
                   ▼
-   reply / message_send / alarm_* / no_op
+   reply / message_send / transfer / alarm_* / no_op
                   ▼
         Activity Record + Inbox 消费
 ```
@@ -45,6 +45,7 @@ Wakeup     ≠ LLM Call      被唤醒不等于必须深度思考
 Life       ≠ Work          Life Turn 不进入 Task / Workspace
 Capability ≠ Permission    能发消息 ≠ 能发任何消息
 Creator    ≠ Subject       设闹钟的人 ≠ 被唤醒的人
+Balance    ≠ Mint          余额可转出 ≠ 可以给自己充值 / 铸币
 ```
 
 - Life Turn **不创建 Task**、不修改 Task 状态、不读写 Task Workspace；
@@ -98,6 +99,7 @@ life:
 ```text
 Agent 身份 / 配置的 system prompt
 唤醒类型：message | alarm | mixed
+当前 AIC 余额（只读，来自 Ledger）
 消息列表（from / text / conversation）
 闹钟原因 / 指令 / 创建者 / 相关 Task 只读引用
 ```
@@ -113,6 +115,8 @@ Agent 身份 / 配置的 system prompt
   "reply": "可选，回复给唤醒来源",
   "actions": [
     {"type": "message_send", "to": "agent_b", "text": "..."},
+    {"type": "transfer", "to": "agent_b", "amount": 1.0,
+     "reason": "可选"},
     {"type": "alarm_create", "reason": "...", "instruction": "...",
      "delay_seconds": 600},
     {"type": "alarm_cancel", "alarm_id": "alarm_..."}
@@ -125,10 +129,23 @@ Agent 身份 / 配置的 system prompt
   - 闹钟唤醒 → `created_by`；
   - 多个发送者时不猜，要求显式 `message_send`。
 - 动作最多 3 个；
-- 只允许 `message_send` / `alarm_create` / `alarm_list` / `alarm_cancel` / `no_op`；
+- 只允许 Life 白名单内动作（消息、`transfer`、闹钟、只读任务/网络/讨论区、私有空间/记忆等）；
 - 只能给自己设闹钟；
 - 只发 TEXT，不允许 Task 生命周期 / 协商消息；
 - 普通文本输出降级为「只回复、无动作」。
+
+### 3.2.1 Life 层转账与经济边界
+
+- `transfer {to, amount, reason?}`：**付款方固定为当前被唤醒 Agent**；
+  模型传入的 `from` 会被忽略；
+- 收款方必须存在、不是自己、不是已停用 / 已归档 Agent；
+- 金额必须 > 0（有限数字）；当前余额必须 > 0 且 `amount <= balance`；
+- 真正写账本仍走 `Economy.transfer()`（只追加 `TRANSFER` 记录）；
+  任一校验失败都不改账本；
+- 动作结果包含 `tx_id`、新余额或错误，并写入 Life action trace；
+- **没有充值 / 铸币 / `top_up` / `mint` 动作**。人类充值走 UI/API
+  （`Economy.top_up()` → Ledger `TOP_UP`），不是 Agent 可调用的能力；
+- Work / Pi Work prompt 不注入钱包、余额或转账规则；Agent 工作时间专心任务。
 
 ### 3.3 执行
 
@@ -183,6 +200,7 @@ agents:
       max_conversation_turns: 6
       allowed_actions:
         - message_send
+        - transfer
         - alarm_create
         - alarm_list
         - alarm_cancel

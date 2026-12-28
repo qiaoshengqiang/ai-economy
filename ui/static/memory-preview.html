@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AIEOS · Agent 记忆预览</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <style>
+    .memory-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 38px;
+      height: 32px;
+      padding: 0;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel-2);
+      color: var(--muted);
+    }
+    .memory-btn:hover { color: var(--text); filter: brightness(1.12); }
+    .memory-btn.active {
+      color: var(--accent);
+      border-color: rgba(94,224,255,.38);
+      background: rgba(94,224,255,.06);
+    }
+    .memory-btn svg { width: 17px; height: 17px; }
+
+    .memory-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 12, .62);
+      backdrop-filter: blur(2px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .16s ease;
+      z-index: 60;
+    }
+    .memory-backdrop.open { opacity: 1; pointer-events: auto; }
+
+    .memory-modal {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: min(900px, calc(100vw - 40px));
+      max-height: min(88vh, 940px);
+      display: flex;
+      flex-direction: column;
+      transform: translate(-50%, -48%);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .16s ease, transform .16s ease;
+      background: #0b1119;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: 0 40px 120px rgba(0, 0, 0, .52);
+      z-index: 70;
+    }
+    .memory-modal.open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate(-50%, -50%);
+    }
+    .memory-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 17px 18px 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    .memory-head h2 { margin: 0 0 4px; font-size: 16px; letter-spacing: .02em; }
+    .memory-head p { margin: 0; color: var(--muted); font-size: 11px; }
+    .memory-head-actions { display: flex; align-items: center; gap: 10px; }
+    .memory-agent {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .memory-agent select {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel-2);
+      color: var(--text);
+      font-size: 11.5px;
+      padding: 4px 7px;
+    }
+    .memory-close {
+      width: 30px; height: 30px; padding: 0;
+      border-radius: 9px; border: 1px solid var(--line);
+      background: var(--panel-2); color: var(--muted);
+    }
+    .memory-close:hover { color: var(--text); }
+
+    .memory-stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--line);
+    }
+    .memory-stat {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgba(140, 180, 230, .035);
+      padding: 4px 9px;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .memory-stat b { color: var(--text); font-size: 12px; }
+    .memory-stat.warn {
+      color: var(--warn);
+      border-color: rgba(255, 200, 87, .32);
+      background: rgba(255, 200, 87, .05);
+    }
+
+    .memory-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 9px 18px 0;
+    }
+    .memory-tab {
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 7px 9px 8px;
+    }
+    .memory-tab.active {
+      color: var(--text);
+      border-bottom-color: var(--accent);
+    }
+    .memory-tab .count {
+      display: inline-block;
+      margin-left: 5px;
+      font-size: 9.5px;
+      color: var(--muted);
+    }
+
+    .memory-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px 14px 16px;
+    }
+    .memory-entry {
+      margin: 6px 4px;
+      padding: 12px 13px 11px;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: rgba(12, 18, 27, .55);
+    }
+    .memory-entry:hover { background: rgba(140, 180, 230, .04); }
+    .memory-entry-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .memory-badge {
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      padding: 1px 7px;
+      font-size: 9.5px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .memory-badge.imp4 {
+      color: var(--warn);
+      border-color: rgba(255, 200, 87, .32);
+      background: rgba(255, 200, 87, .05);
+    }
+    .memory-badge.imp5 {
+      color: var(--bad);
+      border-color: rgba(255, 107, 122, .34);
+      background: rgba(255, 107, 122, .06);
+    }
+    .memory-badge.weight {
+      color: var(--good);
+      border-color: rgba(80, 216, 144, .3);
+      background: rgba(80, 216, 144, .05);
+    }
+    .memory-date {
+      color: var(--muted);
+      font-size: 10px;
+      white-space: nowrap;
+    }
+    .memory-id {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      color: var(--muted);
+      font-size: 9.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .memory-entry-actions {
+      margin-left: auto;
+      display: flex;
+      gap: 6px;
+    }
+    .memory-mini {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 10px;
+      padding: 2px 7px;
+    }
+    .memory-mini:hover { color: var(--text); }
+    .memory-mini.danger:hover {
+      color: var(--bad);
+      border-color: rgba(255, 107, 122, .38);
+    }
+    .memory-summary {
+      margin: 0 0 5px;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: var(--text);
+      font-weight: 600;
+    }
+    .memory-notable {
+      margin: 0;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.65;
+      white-space: pre-wrap;
+    }
+    .memory-arch {
+      margin: 6px 0 0;
+      color: #93a4b8;
+      font: 10.5px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .memory-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .memory-chip {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 1px 6px;
+      font-size: 9.5px;
+      color: var(--muted);
+    }
+    .memory-chip.mono {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+    .memory-empty {
+      padding: 46px 24px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.75;
+    }
+    .memory-empty strong {
+      display: block;
+      color: var(--text);
+      margin-bottom: 5px;
+      font-size: 13px;
+    }
+    .memory-empty code {
+      color: var(--accent);
+      font-size: 11px;
+    }
+    .memory-foot {
+      padding: 9px 18px 13px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 10px;
+      line-height: 1.6;
+    }
+    .memory-sublist {
+      margin: 8px 0 0;
+      padding: 8px 10px;
+      border-left: 2px solid rgba(94, 224, 255, .28);
+      background: rgba(94, 224, 255, .025);
+      border-radius: 0 8px 8px 0;
+      color: var(--muted);
+      font-size: 10.5px;
+      line-height: 1.65;
+    }
+    .memory-sublist[hidden] { display: none; }
+
+    .preview-note {
+      padding: 12px 14px;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.75;
+    }
+    .preview-note b { color: var(--text); }
+    .preview-note ol { margin: 6px 0 0; padding-left: 18px; }
+    .preview-note li { margin: 3px 0; }
+
+    @media (max-width: 620px) {
+      .memory-modal {
+        width: 100vw;
+        height: 100%;
+        max-height: 100%;
+        top: 0;
+        left: 0;
+        transform: none;
+        border-radius: 0;
+        border: 0;
+      }
+      .memory-modal.open { transform: none; }
+      .memory-agent span { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">AIEOS</div>
+      <div class="subtitle">Human ↔ Front ↔ Worker</div>
+    </div>
+    <div class="top-status">
+      <span class="pill front">Front: 小艾 · 自主</span>
+      <span class="pill work-auto">Work: 自主</span>
+      <span class="pill">Running: 0</span>
+      <button class="memory-btn active" id="memory-btn" type="button"
+        title="Agent 记忆" aria-label="Agent 记忆">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <rect x="7" y="7" width="10" height="10" rx="2"
+            fill="none" stroke="currentColor" stroke-width="1.8" />
+          <rect x="10" y="10" width="4" height="4" rx="1"
+            fill="none" stroke="currentColor" stroke-width="1.4" />
+          <path d="M9.5 3v4M14.5 3v4M9.5 17v4M14.5 17v4M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"
+            fill="none" stroke="currentColor" stroke-width="1.6"
+            stroke-linecap="round" />
+        </svg>
+      </button>
+      <button class="activity-bell" type="button"
+        title="Agent 活动记录" aria-label="Agent 活动记录">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"
+            fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M10 21h4" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <span class="activity-badge zero">0</span>
+      </button>
+      <button class="icon-btn" title="设置">⚙ 设置</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel chat-panel">
+      <div class="panel-head chat-head">
+        <div class="chat-title">
+          <h2>与 Front 对话</h2>
+          <span class="front-timing idle"><span class="timing-text">就绪</span></span>
+        </div>
+        <span class="hint">Ctrl/Cmd + Enter 提交</span>
+      </div>
+      <div class="messages">
+        <div class="msg human">记住：以后回答尽量简洁，不要长篇解释。</div>
+        <div class="msg front">好，记住了。</div>
+        <div class="msg human">我刚才让你记住什么？</div>
+        <div class="msg front">你让我记住：以后回答尽量简洁，不要长篇解释。</div>
+      </div>
+      <div class="composer">
+        <textarea rows="3" placeholder="告诉 Front Agent 你想做什么……"></textarea>
+        <div class="composer-actions">
+          <span class="muted">这是 Agent 记忆预览页，不会触发真实任务。</span>
+          <div class="composer-targets">
+            <button class="primary">提交</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <aside class="side">
+      <section class="panel">
+        <div class="panel-head"><h2>入口位置</h2><span class="muted">预览</span></div>
+        <div class="preview-note">
+          <b>推荐：右上角芯片图标</b>，放在「活动铃铛」左边。
+          <ol>
+            <li>和铃铛一样是全局入口，能切换任意 Agent；</li>
+            <li>设置只用于低频配置，记忆属于日常查看；</li>
+            <li>侧栏 Agent 列表空间紧张，可后续再加小入口。</li>
+          </ol>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>预览说明</h2><span class="muted">静态数据</span></div>
+        <div class="preview-note">
+          点右上角芯片图标打开 / 关闭面板；切换 Agent 看不同记忆量；
+          短期记忆条目可以「删除」；长期记忆可以展开关联的短期条目。
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <div class="memory-backdrop open" id="memory-backdrop"></div>
+  <section class="memory-modal open" id="memory-modal" role="dialog"
+    aria-modal="true" aria-labelledby="memory-title">
+    <div class="memory-head">
+      <div>
+        <h2 id="memory-title">Agent 记忆</h2>
+        <p id="memory-subtitle">小艾（agent_a）· Front</p>
+      </div>
+      <div class="memory-head-actions">
+        <label class="memory-agent">
+          <span>Agent</span>
+          <select id="memory-agent"></select>
+        </label>
+        <button class="memory-close" id="memory-close" type="button" aria-label="关闭">✕</button>
+      </div>
+    </div>
+
+    <div class="memory-stats" id="memory-stats"></div>
+
+    <div class="memory-tabs">
+      <button class="memory-tab active" type="button" data-tab="short">
+        短期记忆<span class="count" id="short-count"></span>
+      </button>
+      <button class="memory-tab" type="button" data-tab="long">
+        长期记忆<span class="count" id="long-count"></span>
+      </button>
+    </div>
+
+    <div class="memory-body" id="memory-body"></div>
+
+    <div class="memory-foot">
+      记忆只属于该 Agent；Front 每轮自动读取短期记忆 + 长期记忆 top 5。
+      记忆不是聊天记录，也不会改变 Task 的领域状态。
+    </div>
+  </section>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const AGENTS = [
+        { id: "agent_a", name: "小艾", role: "Front" },
+        { id: "agent_b", name: "小博", role: "Pi" },
+        { id: "agent_c", name: "小希", role: "Worker" },
+        { id: "agent_d", name: "小迪", role: "Pi" },
+        { id: "agent_e", name: "小伊", role: "Worker" },
+        { id: "agent_o", name: "小欧", role: "Worker" },
+      ];
+
+      const MEMORY = {
+        agent_a: {
+          shortRevision: 1,
+          short: [
+            {
+              entry_id: "stm-3510fc5da759",
+              summary: "用户要求回答尽量简洁，不要长篇解释",
+              notable: "用户多次明确说「记住：以后回答尽量简洁」",
+              architecture: "",
+              importance: 4,
+              use_count: 0,
+              task_id: "",
+              created_at: "2026-11-16T01:50:57Z",
+            },
+          ],
+          long: [],
+        },
+        agent_b: {
+          shortRevision: 3,
+          short: [
+            {
+              entry_id: "stm-21d68078f798",
+              summary: "任务 task_0475c90b 完成；目标：ascii-survival 字符渲染 → 2D 动画渲染",
+              notable: "Pi 工作笔记：Canvas 2D 图形 + 补间 + 粒子；node test.js 15564 项全过；Chrome headless 19/19 断言",
+              architecture: "ui.js 渲染层重写；index.html 标题；README 更新；game.js 未动",
+              importance: 5,
+              use_count: 1,
+              task_id: "task_0475c90b",
+              created_at: "2026-11-15T03:56:14Z",
+            },
+            {
+              entry_id: "stm-92416ef6994d",
+              summary: "任务 task_d83f74e6 完成；目标：日出单页网页",
+              notable: "纯 HTML + 内联 CSS/SVG；24 道主光芒；320×568 到 844×390 自适应",
+              architecture: "",
+              importance: 4,
+              use_count: 0,
+              task_id: "task_d83f74e6",
+              created_at: "2026-11-14T07:38:21Z",
+            },
+            {
+              entry_id: "stm-a1b2c3d4e5f6",
+              summary: "任务 task_4ba37751 完成；目标：网页风格改造",
+              notable: "交付单文件 index.html；人类确认过视觉方向",
+              architecture: "",
+              importance: 3,
+              use_count: 0,
+              task_id: "task_4ba37751",
+              created_at: "2026-11-13T15:10:04Z",
+            },
+            {
+              entry_id: "stm-f6e5d4c3b2a1",
+              summary: "任务 task_c306c86a 完成；目标：交付前技术复核",
+              notable: "全局搜索覆盖 3 个文件；确认没有残留的旧 API 调用",
+              architecture: "",
+              importance: 3,
+              use_count: 0,
+              task_id: "task_c306c86a",
+              created_at: "2026-11-12T09:21:37Z",
+            },
+          ],
+          long: [
+            {
+              entry_id: "ltm-68124cdcf3fb",
+              summary: "Pi task task_0475c90b: 完成 2D 渲染改造并验证；Canvas 补间、粒子、震屏、手机触屏布局全部检查过",
+              tasks: ["task_0475c90b"],
+              events: ["pi:task_0475c90b"],
+              weight: 1.3,
+              use_count: 1,
+              short_term_entry_ids: ["stm-21d68078f798"],
+              created_at: "2026-11-15T03:01:31Z",
+            },
+            {
+              entry_id: "ltm-2c91aa07b6d4",
+              summary: "日出单页网页：SVG 太阳 + 呼吸动画；自适应竖屏与横屏",
+              tasks: ["task_d83f74e6"],
+              events: ["pi:task_d83f74e6"],
+              weight: 1.1,
+              use_count: 0,
+              short_term_entry_ids: [],
+              created_at: "2026-11-14T07:41:12Z",
+            },
+            {
+              entry_id: "ltm-93d4e0c2a8b1",
+              summary: "项目风格改造：先确认目标文件，再统一视觉；避免只改入口页",
+              tasks: ["task_4ba37751"],
+              events: ["human:style"],
+              weight: 1.0,
+              use_count: 0,
+              short_term_entry_ids: [],
+              created_at: "2026-11-13T15:22:40Z",
+            },
+          ],
+        },
+        agent_c: {
+          shortRevision: 1,
+          short: [
+            {
+              entry_id: "stm-8cb101dbe3c8",
+              summary: "任务 task_e25f0d58 完成；目标：（未记录 goal）",
+              notable: "Pi 工作笔记：Working Memory 还没有节点",
+              architecture: "",
+              importance: 3,
+              use_count: 0,
+              task_id: "task_e25f0d58",
+              created_at: "2026-11-12T14:49:26Z",
+            },
+          ],
+          long: [
+            {
+              entry_id: "ltm-71b0d9e4c2f8",
+              summary: "Pi task task_2cb3eac3：完成页面骨架与交互校验",
+              tasks: ["task_2cb3eac3"],
+              events: ["pi:task_2cb3eac3"],
+              weight: 1.0,
+              use_count: 0,
+              short_term_entry_ids: [],
+              created_at: "2026-11-12T15:20:00Z",
+            },
+          ],
+        },
+        agent_d: {
+          shortRevision: 1,
+          short: [
+            {
+              entry_id: "stm-4ba37751d9c2",
+              summary: "任务 task_4ba37751 完成；目标：项目网页风格改造",
+              notable: "统一了配色与排版；保留了原有交互",
+              architecture: "",
+              importance: 3,
+              use_count: 0,
+              task_id: "task_4ba37751",
+              created_at: "2026-11-13T14:05:36Z",
+            },
+          ],
+          long: [],
+        },
+        agent_e: {
+          shortRevision: 1,
+          short: [
+            {
+              entry_id: "stm-e5f6a7b8c9d0",
+              summary: "任务 task_c19883b5 完成；目标：接口联调",
+              notable: "确认了 3 个边界条件；没有改动数据库结构",
+              architecture: "",
+              importance: 3,
+              use_count: 0,
+              task_id: "task_c19883b5",
+              created_at: "2026-11-13T19:44:59Z",
+            },
+          ],
+          long: [],
+        },
+        agent_o: {
+          shortRevision: 1,
+          short: [
+            {
+              entry_id: "stm-o1234567890",
+              summary: "任务 task_d3ed6e5b 完成；目标：实验脚本",
+              notable: "结果写入 results/；保留了可复现命令",
+              architecture: "",
+              importance: 3,
+              use_count: 0,
+              task_id: "task_d3ed6e5b",
+              created_at: "2026-11-14T20:35:56Z",
+            },
+          ],
+          long: [],
+        },
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const modal = $("memory-modal");
+      const backdrop = $("memory-backdrop");
+      const button = $("memory-btn");
+      const agentSelect = $("memory-agent");
+      const body = $("memory-body");
+      let currentAgent = "agent_a";
+      let tab = "short";
+
+      AGENTS.forEach((agent) => {
+        const option = document.createElement("option");
+        option.value = agent.id;
+        option.textContent = `${agent.name}（${agent.id}）`;
+        agentSelect.appendChild(option);
+      });
+
+      function fmt(iso) {
+        const date = new Date(iso);
+        if (Number.isNaN(date.getTime())) return iso;
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+          + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+      }
+
+      function setOpen(open) {
+        modal.classList.toggle("open", open);
+        backdrop.classList.toggle("open", open);
+        button.classList.toggle("active", open);
+        button.setAttribute("aria-expanded", String(open));
+      }
+
+      function renderStats(memory) {
+        const short = memory.short || [];
+        const long = memory.long || [];
+        const compaction = short.length > 4;
+        $("memory-stats").innerHTML = `
+          <span class="memory-stat">短期 revision <b>${memory.shortRevision}</b></span>
+          <span class="memory-stat">短期条目 <b>${short.length}</b></span>
+          <span class="memory-stat">长期条目 <b>${long.length}</b></span>
+          ${compaction ? '<span class="memory-stat warn">短期记忆超过一半，建议抽象成长期记忆</span>' : ""}
+        `;
+        $("short-count").textContent = String(short.length);
+        $("long-count").textContent = String(long.length);
+      }
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      }
+
+      function renderShort(entry) {
+        const card = el("div", "memory-entry");
+        const top = el("div", "memory-entry-top");
+        top.appendChild(el("span", `memory-badge imp${entry.importance}`,
+          `importance ${entry.importance}`));
+        top.appendChild(el("span", "memory-date", fmt(entry.created_at)));
+        top.appendChild(el("span", "memory-id", entry.entry_id));
+        const actions = el("div", "memory-entry-actions");
+        const remove = el("button", "memory-mini danger", "删除");
+        remove.type = "button";
+        remove.addEventListener("click", () => {
+          const memory = MEMORY[currentAgent];
+          memory.short = memory.short.filter(
+            (item) => item.entry_id !== entry.entry_id);
+          memory.shortRevision += 1;
+          render();
+        });
+        actions.appendChild(remove);
+        top.appendChild(actions);
+        card.appendChild(top);
+
+        card.appendChild(el("p", "memory-summary", entry.summary));
+        if (entry.notable) {
+          card.appendChild(el("p", "memory-notable", entry.notable));
+        }
+        if (entry.architecture) {
+          card.appendChild(el("pre", "memory-arch", entry.architecture));
+        }
+        const meta = el("div", "memory-meta");
+        meta.appendChild(el("span", "memory-chip", `use_count ${entry.use_count}`));
+        meta.appendChild(el("span", "memory-chip mono",
+          entry.task_id || "跨对话"));
+        card.appendChild(meta);
+        return card;
+      }
+
+      function renderLong(entry) {
+        const card = el("div", "memory-entry");
+        const top = el("div", "memory-entry-top");
+        top.appendChild(el("span", "memory-badge weight",
+          `weight ${Number(entry.weight).toFixed(1)}`));
+        top.appendChild(el("span", "memory-date", fmt(entry.created_at)));
+        top.appendChild(el("span", "memory-id", entry.entry_id));
+        const actions = el("div", "memory-entry-actions");
+        if ((entry.short_term_entry_ids || []).length) {
+          const toggle = el("button", "memory-mini", "关联短期条目");
+          toggle.type = "button";
+          const sub = el("div", "memory-sublist");
+          sub.hidden = true;
+          sub.textContent = entry.short_term_entry_ids.join(" · ");
+          toggle.addEventListener("click", () => { sub.hidden = !sub.hidden; });
+          actions.appendChild(toggle);
+          card.appendChild(top);
+          card.appendChild(el("p", "memory-summary", entry.summary));
+          card.appendChild(sub);
+        } else {
+          card.appendChild(top);
+          card.appendChild(el("p", "memory-summary", entry.summary));
+        }
+        top.appendChild(actions);
+        const meta = el("div", "memory-meta");
+        meta.appendChild(el("span", "memory-chip", `use_count ${entry.use_count}`));
+        (entry.tasks || []).forEach((task) => {
+          meta.appendChild(el("span", "memory-chip mono", task));
+        });
+        (entry.events || []).forEach((event) => {
+          meta.appendChild(el("span", "memory-chip", event));
+        });
+        card.appendChild(meta);
+        return card;
+      }
+
+      function renderEmpty(kind) {
+        const box = el("div", "memory-empty");
+        const title = el("strong", "", kind === "short"
+          ? "还没有短期记忆" : "还没有长期记忆");
+        box.appendChild(title);
+        if (kind === "short") {
+          box.appendChild(document.createTextNode("对 Front 说「记住：…」，它会写入这里。"));
+          const code = el("code", "", "short_term_memory_add");
+          box.appendChild(document.createElement("br"));
+          box.appendChild(code);
+        } else {
+          box.appendChild(document.createTextNode(
+            "短期记忆积累后，可以用 long_term_memory_consolidate 抽象成长期记忆。"));
+        }
+        return box;
+      }
+
+      function render() {
+        const agent = AGENTS.find((item) => item.id === currentAgent);
+        const memory = MEMORY[currentAgent] || { short: [], long: [], shortRevision: 0 };
+        $("memory-subtitle").textContent = `${agent.name}（${agent.id}）· ${agent.role}`;
+        renderStats(memory);
+        body.textContent = "";
+        const items = tab === "short" ? (memory.short || []) : (memory.long || []);
+        if (!items.length) {
+          body.appendChild(renderEmpty(tab));
+          return;
+        }
+        items.forEach((entry) => {
+          body.appendChild(tab === "short" ? renderShort(entry) : renderLong(entry));
+        });
+      }
+
+      button.addEventListener("click", () => {
+        setOpen(!modal.classList.contains("open"));
+      });
+      $("memory-close").addEventListener("click", () => setOpen(false));
+      backdrop.addEventListener("click", () => setOpen(false));
+      agentSelect.addEventListener("change", () => {
+        currentAgent = agentSelect.value;
+        tab = "short";
+        document.querySelectorAll(".memory-tab").forEach((item) => {
+          item.classList.toggle("active", item.dataset.tab === tab);
+        });
+        render();
+      });
+      document.querySelectorAll(".memory-tab").forEach((item) => {
+        item.addEventListener("click", () => {
+          tab = item.dataset.tab;
+          document.querySelectorAll(".memory-tab").forEach((other) => {
+            other.classList.toggle("active", other === item);
+          });
+          render();
+        });
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") setOpen(false);
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

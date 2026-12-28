@@ -198,7 +198,6 @@ http://127.0.0.1:8000/
 - 服务商 / 模型是否存在；
 - API 凭据是否显示“已配置”；
 - Agent 列表是否正常；
-- 提交模式 / 输出仓库是否需要调整。
 
 需要新增模型服务商（例如 OpenCode）时见
 [`docs/PROVIDERS.md`](PROVIDERS.md)。
@@ -208,7 +207,7 @@ http://127.0.0.1:8000/
 在 UI 输入：
 
 ```text
-在当前 Task Workspace 创建一个 hello.txt，内容为 hello。
+在当前工作目录（默认 workspace/）创建一个 hello.txt，内容为 hello。
 ```
 
 确认 Front 创建任务、Worker 执行、Task 卡片变成 COMPLETED。
@@ -358,7 +357,7 @@ config/config.yaml  agents.<id>
 ```text
 .env                                ← API Key
 runs/                               ← UI 数据库 / 日志 / launcher 配置
-tasks/                              ← Task 历史 / Workspace / 快照
+tasks/                              ← Task 元数据历史（不进入工作目录）
 data/*.db                           ← CLI 数据库
 logs/
 agents/*/memory/                    ← 私有记忆
@@ -373,7 +372,7 @@ agents/*/workspace/                 ← 私有文件 / 产物
 | Task 历史 / 验收 / 消息 | 数据库 + `tasks/<task_id>/` |
 | 私有记忆 | `agents/<id>/memory/` |
 | 私有文件 / 产物 | `agents/<id>/workspace/` |
-| 运行日志 / 快照 | `runs/`、`tasks/<task_id>/.aieos/` |
+| 运行日志 / 任务元数据 | `runs/`、`tasks/<task_id>/.aieos/` |
 
 ### 7.3 新机器上会发生什么
 

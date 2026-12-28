@@ -246,6 +246,25 @@ def test_agent_update_life_only_keeps_model_and_credential(tmp_path):
     assert snap["updated_agent"] == "agent_b"
 
 
+def test_agent_update_life_thinking_mode(tmp_path):
+    admin = _admin(tmp_path)
+    admin.apply("agent.update", {
+        "agent_id": "agent_b",
+        "life": _life_payload(thinking_mode="follow"),
+    })
+    after = yaml.safe_load(
+        (tmp_path / "config.yaml").read_text(encoding="utf-8"))
+    assert after["agents"]["agent_b"]["life"]["thinking_mode"] == "follow"
+
+    admin.apply("agent.update", {
+        "agent_id": "agent_b",
+        "life": _life_payload(thinking_mode="unknown"),
+    })
+    after = yaml.safe_load(
+        (tmp_path / "config.yaml").read_text(encoding="utf-8"))
+    assert after["agents"]["agent_b"]["life"]["thinking_mode"] == "off"
+
+
 def test_agent_update_life_preserves_unexposed_fields(tmp_path):
     admin = _admin(tmp_path)
     config_path = tmp_path / "config.yaml"
@@ -348,3 +367,97 @@ def test_llm_registry_keeps_only_canonical_sections(tmp_path):
     data = yaml.safe_load((tmp_path / "llm.yaml").read_text("utf-8"))
     assert set(data) == {"version", "providers", "models", "credentials"}
     assert "extra" in data["providers"]
+
+
+def test_world_prompt_update_roundtrip_preserves_config(tmp_path):
+    admin = _admin(tmp_path)
+    before = admin.snapshot()
+    assert "AIEOS" in before["world_prompt"]
+    assert before["world_prompt_default"]
+    before_text = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+
+    new_prompt = (
+        "你正生活在 AIEOS。\n\n"
+        "创造者的态度：让 AI Agent 持续生活在虚拟文明世界中。")
+    snap = admin.apply("system.prompt.update", {
+        "world_prompt": new_prompt,
+    })
+    assert snap["updated_world_prompt"] is True
+    assert snap["world_prompt"] == new_prompt
+    assert snap["restart_required"] is True
+
+    text = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+    # 文件头注释、Agent 配置均保留
+    assert "# AI Economy OS v0.2.0 - 全局配置" in text
+    parsed = yaml.safe_load(text)
+    assert parsed["system"]["name"] == "AI Economy OS"
+    assert parsed["system"]["world_prompt"].strip() == new_prompt
+    assert parsed["agents"]["agent_b"]["brain"]["system_prompt"]
+    assert before_text.count("world_prompt:") == 1
+    assert text.count("world_prompt:") == 1
+
+    from core.config_resolver import load_resolved_config
+    from llm.router import adapter_specs
+    resolved = load_resolved_config(
+        tmp_path / "config.yaml", adapter_specs=adapter_specs)
+    assert resolved.system["world_prompt"].strip() == new_prompt
+
+    with pytest.raises(SettingsAdminError):
+        admin.apply("system.prompt.update", {"world_prompt": "   "})
+    with pytest.raises(SettingsAdminError):
+        admin.apply("system.prompt.update", {"world_prompt": 123})
+    with pytest.raises(SettingsAdminError):
+        admin.apply("system.prompt.update", {"world_prompt": "x" * 8001})
+
+
+def test_agent_system_prompt_update_roundtrip_preserves_other_fields(tmp_path):
+    admin = _admin(tmp_path)
+    before_text = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+    before = yaml.safe_load(before_text)
+    other_prompt_a = before["agents"]["agent_a"]["brain"]["system_prompt"]
+    other_prompt_c = before["agents"]["agent_c"]["brain"]["system_prompt"]
+
+    new_prompt = (
+        "你是 小博，一个独立的经济主体。\n"
+        "说话简洁直接，重视证据；讨论时先给结论，再指出风险与建议。")
+    admin.apply("agent.update", {
+        "agent_id": "agent_b",
+        "system_prompt": new_prompt,
+    })
+    text = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+    assert "# AI Economy OS v0.2.0 - 全局配置" in text
+    parsed = yaml.safe_load(text)
+    assert (
+        parsed["agents"]["agent_b"]["brain"]["system_prompt"].strip()
+        == new_prompt)
+    assert parsed["agents"]["agent_b"]["brain"]["model"] == (
+        before["agents"]["agent_b"]["brain"]["model"])
+    assert parsed["agents"]["agent_b"]["brain"]["credential"] == (
+        before["agents"]["agent_b"]["brain"]["credential"])
+    assert parsed["agents"]["agent_a"]["brain"]["system_prompt"] == (
+        other_prompt_a)
+    assert parsed["agents"]["agent_c"]["brain"]["system_prompt"] == (
+        other_prompt_c)
+
+    from core.config_resolver import load_resolved_config
+    from llm.router import adapter_specs
+    resolved = load_resolved_config(
+        tmp_path / "config.yaml", adapter_specs=adapter_specs)
+    assert resolved.agent("agent_b").system_prompt == new_prompt
+
+    # 可以清空为该 Agent 无额外个性提示词
+    admin.apply("agent.update", {
+        "agent_id": "agent_b", "system_prompt": "",
+    })
+    parsed = yaml.safe_load(
+        (tmp_path / "config.yaml").read_text(encoding="utf-8"))
+    assert parsed["agents"]["agent_b"]["brain"]["system_prompt"] == ""
+
+    with pytest.raises(SettingsAdminError):
+        admin.apply("agent.update", {
+            "agent_id": "agent_b", "system_prompt": ["not", "str"],
+        })
+    with pytest.raises(SettingsAdminError):
+        admin.apply("agent.update", {
+            "agent_id": "agent_b", "system_prompt": "x" * 8001,
+        })

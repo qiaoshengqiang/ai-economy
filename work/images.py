@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import base64
 import mimetypes
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Dict, Optional
 
 from tool_runtime import safe_join
 
@@ -26,6 +27,76 @@ _VISUAL_MIME = {
     ".webp": "image/webp",
     ".gif": "image/gif",
 }
+
+#: 读取工作目录图片时跳过的目录（与 project_context 同一边界）。
+_IMAGE_SKIP_DIRS = frozenset({
+    ".git", ".aieos", ".hg", ".svn",
+    "node_modules", ".venv", "venv", "env",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    "dist", "build", "out", "target", "vendor",
+})
+
+
+def read_image_data_url(
+    root: Any,
+    relative_path: str,
+    *,
+    max_bytes: int = MAX_VISUAL_BYTES,
+) -> Dict[str, Any]:
+    """读取 root 内的一个图片文件，返回元数据 + data URL（只读）。
+
+    🔒 data_url 只供本次模型调用附件使用；调用方不得把它写入 DB /
+       日志 / 历史 / prompt 文本。
+    """
+    raw = str(relative_path or "").strip().replace("\\", "/")
+    if not raw:
+        return {"ok": False, "code": "bad_path",
+                "message": "图片路径不能为空"}
+    path = Path(raw)
+    if path.is_absolute() or ".." in path.parts:
+        return {"ok": False, "code": "bad_path",
+                "message": "图片路径必须是目录内相对路径"}
+    if any(part.startswith(".") or part in _IMAGE_SKIP_DIRS
+           for part in path.parts):
+        return {"ok": False, "code": "bad_path",
+                "message": "不允许读取点文件/敏感目录中的图片"}
+    root_path = Path(root).expanduser().resolve()
+    target = (root_path / path).resolve()
+    if target != root_path and root_path not in target.parents:
+        return {"ok": False, "code": "bad_path",
+                "message": "图片路径超出工作目录"}
+    mime = _VISUAL_MIME.get(target.suffix.lower())
+    if mime is None:
+        return {"ok": False, "code": "unsupported_type",
+                "message": f"不支持的图片类型：{target.suffix or '无扩展名'}"}
+    try:
+        if not target.is_file():
+            return {"ok": False, "code": "not_found",
+                    "message": f"图片不存在：{raw}"}
+        size = target.stat().st_size
+        if size > int(max_bytes):
+            return {"ok": False, "code": "too_large",
+                    "message": f"图片过大（{size} 字节，上限 {max_bytes}）"}
+        data = target.read_bytes()
+    except OSError as exc:
+        return {"ok": False, "code": "read_failed",
+                "message": f"{type(exc).__name__}: {exc}"}
+    import base64
+    encoded = base64.b64encode(data).decode("ascii")
+    return {
+        "ok": True,
+        "path": path.as_posix(),
+        "mime": mime,
+        "bytes": len(data),
+        "data_url": f"data:{mime};base64,{encoded}",
+    }
+
+
+def image_content_part(data_url: str, *, detail: str = "low") -> Dict[str, Any]:
+    return {
+        "type": "image_url",
+        "image_url": {"url": str(data_url), "detail": str(detail or "low")},
+    }
 
 
 def make_image_resolver(runtime: Any):

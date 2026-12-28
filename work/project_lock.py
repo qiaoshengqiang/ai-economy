@@ -16,15 +16,23 @@ Windows 适配见 `core/platform_support/windows.py`），锁文件放在 AIEOS
 from __future__ import annotations
 
 import hashlib
+import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from core.platform_support import PlatformAdapter, default_platform
 
 
 class ProjectBusyError(RuntimeError):
     """项目目录正在被另一个 Task 使用。"""
+
+
+def paths_overlap(first: object, second: object) -> bool:
+    """两个目录相同，或其中一个是另一个的父目录 / 子目录。"""
+    left = Path(first).expanduser().resolve()
+    right = Path(second).expanduser().resolve()
+    return left == right or left in right.parents or right in left.parents
 
 
 class ProjectLock:
@@ -34,19 +42,26 @@ class ProjectLock:
         handle,
         *,
         platform: Optional[PlatformAdapter] = None,
+        on_release: Optional[Callable[[], None]] = None,
     ) -> None:
         self.path = path
         self.handle = handle
         self.platform = platform or default_platform()
+        self._on_release = on_release
 
     def release(self) -> None:
         if self.handle is None:
             return
+        handle = self.handle
+        self.handle = None
         try:
-            self.platform.file_unlock(self.handle)
+            self.platform.file_unlock(handle)
         finally:
-            self.handle.close()
-            self.handle = None
+            handle.close()
+            if self._on_release is not None:
+                callback = self._on_release
+                self._on_release = None
+                callback()
 
 
 class ProjectLockManager:
@@ -62,6 +77,8 @@ class ProjectLockManager:
         ).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.platform = platform or default_platform()
+        self._registry_lock = threading.RLock()
+        self._active_paths: set[Path] = set()
 
     def _lock_path(self, project_path: Path) -> Path:
         digest = hashlib.sha256(
@@ -70,19 +87,32 @@ class ProjectLockManager:
         return self.root / f"{digest}.lock"
 
     def acquire(self, project_path: Path) -> ProjectLock:
-        path = self._lock_path(project_path)
-        handle = open(path, "a+")
-        try:
-            self.platform.file_lock(handle, blocking=False)
-        except BlockingIOError as exc:
-            handle.close()
-            raise ProjectBusyError(
-                f"项目目录正在被另一个 Task 使用：{project_path}"
-            ) from exc
-        except Exception:
-            handle.close()
-            raise
-        return ProjectLock(path, handle, platform=self.platform)
+        resolved = Path(project_path).expanduser().resolve()
+        with self._registry_lock:
+            for active in self._active_paths:
+                if paths_overlap(active, resolved):
+                    raise ProjectBusyError(
+                        f"项目目录正在被另一个 Task 使用：{project_path}")
+            path = self._lock_path(resolved)
+            handle = open(path, "a+")
+            try:
+                self.platform.file_lock(handle, blocking=False)
+            except BlockingIOError as exc:
+                handle.close()
+                raise ProjectBusyError(
+                    f"项目目录正在被另一个 Task 使用：{project_path}"
+                ) from exc
+            except Exception:
+                handle.close()
+                raise
+            self._active_paths.add(resolved)
+
+        def _release() -> None:
+            with self._registry_lock:
+                self._active_paths.discard(resolved)
+
+        return ProjectLock(
+            path, handle, platform=self.platform, on_release=_release)
 
     @contextmanager
     def hold(self, project_path: Path) -> Iterator[ProjectLock]:
@@ -93,4 +123,7 @@ class ProjectLockManager:
             lock.release()
 
 
-__all__ = ["ProjectBusyError", "ProjectLock", "ProjectLockManager"]
+__all__ = [
+    "ProjectBusyError", "ProjectLock", "ProjectLockManager",
+    "paths_overlap",
+]

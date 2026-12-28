@@ -234,6 +234,37 @@ class LifeTools:
     task_read: Optional[
         Callable[[str, str, str, int, int], Dict[str, Any]]] = None
 
+    # ---- 统一讨论区（任务讨论 + 公共论坛按需查看/回帖） ----
+    discussion_context: Optional[Callable[[str], Dict[str, Any]]] = None
+    discussion_ack: Optional[
+        Callable[[str, List[Dict[str, Any]]], Any]] = None
+    discussion_list: Optional[Callable[..., Dict[str, Any]]] = None
+    discussion_read: Optional[
+        Callable[[str, str, int], Dict[str, Any]]] = None
+    discussion_post: Optional[
+        Callable[[str, str, str, List[str]], Dict[str, Any]]] = None
+    discussion_create: Optional[
+        Callable[[str, str], Dict[str, Any]]] = None
+    discussion_wake_set: Optional[
+        Callable[[str, str, Any, str], Dict[str, Any]]] = None
+    discussion_wake_cancel: Optional[
+        Callable[[str, str], Dict[str, Any]]] = None
+
+    # ---- 参与讨论的只读项目视图 ----
+    project_list: Optional[
+        Callable[[str, str, str, int], Dict[str, Any]]] = None
+    project_read: Optional[
+        Callable[[str, str, str, int, int], Dict[str, Any]]] = None
+    project_read_image: Optional[
+        Callable[[str, str, str], Dict[str, Any]]] = None
+
+    # ---- 公共论坛 ----
+    forum_list: Optional[Callable[[str, int], Dict[str, Any]]] = None
+    forum_read: Optional[Callable[[str, str, int], Dict[str, Any]]] = None
+    forum_thread_create: Optional[Callable[[str, str], Dict[str, Any]]] = None
+    forum_post: Optional[
+        Callable[[str, str, str, List[str]], Dict[str, Any]]] = None
+
     # ---- 外部信息（只读）----
     web_search: Optional[
         Callable[[str, str, int, bool, str], Dict[str, Any]]] = None
@@ -263,6 +294,11 @@ class LifeTools:
         Callable[[str, str], Dict[str, Any]]] = None
     long_term_consolidate: Optional[
         Callable[..., Dict[str, Any]]] = None
+
+    # ---- 经济（Life 层 Agent 之间转账；充值不是动作） ----
+    balance_of: Optional[Callable[[str], Dict[str, Any]]] = None
+    transfer: Optional[
+        Callable[[str, str, float, str], Dict[str, Any]]] = None
 
 
 __all__ = [

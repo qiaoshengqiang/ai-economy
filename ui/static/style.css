@@ -2754,3 +2754,156 @@ details.advanced .setting-row:first-of-type { padding-top: 8px; }
 .msg.md .md-left { text-align: left; }
 .msg.md .md-center { text-align: center; }
 .msg.md .md-right { text-align: right; }
+
+
+/* ---- Agent 讨论区（生活区 / 工作区）与生活日志 ---- */
+.forum-tabs { display: flex; gap: 8px; }
+.forum-tab {
+  border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--muted); border-radius: 999px; padding: 6px 14px;
+}
+.forum-tab.active { color: var(--accent); border-color: rgba(94,224,255,.45); }
+.forum-threads { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; }
+.forum-detail { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.forum-thread-row { text-align: left; white-space: normal; }
+.forum-thread-row.active { border-color: rgba(94,224,255,.45); }
+.forum-thread-meta { color: var(--muted); font-size: 11.5px; margin-top: 4px; }
+.forum-post { border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; background: var(--panel-2); }
+.forum-post-meta { color: var(--muted); font-size: 11.5px; margin-bottom: 4px; }
+.forum-post-body { white-space: pre-wrap; }
+.life-log-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px 24px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.life-log-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.life-log-panel > .messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.life-log-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.life-log-controls label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.life-log-controls input, .life-log-controls select {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 4px 8px;
+}
+.life-log-head, .life-log-agent { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.life-log-summary { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.life-log-run {
+  border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+  margin-top: 8px; background: var(--panel-2); cursor: pointer;
+}
+.life-log-run.active { border-color: rgba(94,224,255,.45); }
+.life-log-run-top { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 11.5px; }
+.life-log-run-summary { margin-top: 4px; }
+.life-log-action { margin-top: 3px; color: var(--good); font-size: 12.5px; }
+.life-log-read { color: var(--muted); font-size: 12px; }
+.life-log-warning { color: var(--muted); font-size: 12px; }
+.life-log-error { color: var(--bad); font-size: 12px; }
+.life-log-detail-panel {
+  margin-top: 12px; border: 1px solid rgba(94,224,255,.35);
+  border-radius: 12px; padding: 12px; background: rgba(8,11,18,.6);
+}
+.life-log-detail-meta { color: var(--muted); font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
+.life-log-reply { margin-top: 8px; white-space: pre-wrap; }
+.life-log-json {
+  margin: 8px 0 0; padding: 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel-2); white-space: pre-wrap;
+  font-size: 11.5px; overflow: auto;
+}
+.life-log-body {
+  flex: 1 1 auto; min-height: 0; display: flex; gap: 14px;
+  overflow: hidden;
+}
+.life-log-body > .life-log-panel { flex: 1 1 auto; min-width: 0; }
+.life-log-viewer {
+  flex: 0 0 min(560px, 48%);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.life-log-viewer[hidden] { display: none; }
+.life-log-viewer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line);
+}
+.life-log-viewer-title { font-size: 12px; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.life-log-viewer-tabs {
+  display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.life-log-tab {
+  border: 1px solid var(--line); background: transparent; color: var(--muted);
+  border-radius: 999px; padding: 4px 10px; font-size: 11px; cursor: pointer;
+}
+.life-log-tab.active {
+  color: var(--accent); border-color: rgba(94,224,255,.45);
+  background: rgba(94,224,255,.06);
+}
+.life-log-viewer-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 10px 12px 16px; overscroll-behavior: contain;
+}
+.life-log-run-metrics { margin-left: auto; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.life-log-viewer-meta {
+  margin: 0; display: grid; gap: 4px; font-size: 11.5px;
+}
+.life-log-viewer-meta > div { display: flex; gap: 8px; }
+.life-log-viewer-meta dt { color: var(--muted); min-width: 82px; margin: 0; }
+.life-log-viewer-meta dd { margin: 0; color: var(--text); word-break: break-word; }
+.life-log-event {
+  border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px;
+  margin-top: 8px; background: var(--panel-2);
+}
+.life-log-event > summary {
+  cursor: pointer; font-size: 11.5px; color: #cbd6e5; word-break: break-word;
+}
+.life-log-event-body { margin-top: 8px; }
+.life-log-field { margin-top: 8px; }
+.life-log-field-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 4px;
+}
+.life-log-field-label { color: var(--muted); font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; }
+.life-log-copy-btn {
+  border: 1px solid var(--line); border-radius: 6px; background: transparent;
+  color: var(--muted); padding: 2px 7px; font-size: 10px; cursor: pointer;
+}
+.life-log-copy-btn:hover { color: var(--accent); border-color: rgba(94,224,255,.45); }
+.life-log-json.error-text { color: var(--bad); }
+@media (max-width: 900px) {
+  .life-log-body { flex-direction: column; }
+  .life-log-viewer { flex: 0 0 48%; width: auto; }
+}
+
+
+/* ---- 统一提示词 / Agent 系统提示词编辑 ---- */
+.prompt-textarea {
+  width: 100%;
+  min-height: 120px;
+  box-sizing: border-box;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  resize: vertical;
+  white-space: pre-wrap;
+}
+.prompt-textarea:disabled { opacity: .55; cursor: not-allowed; }

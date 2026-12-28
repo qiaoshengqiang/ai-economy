@@ -48,8 +48,6 @@ class FrontIntent:
     INSPECT = "inspect"
     #: 修改 Front / Work 的全局模式
     SET_MODE = "set_mode"
-    #: 人类确认提交某个已完成 Task 的 final snapshot
-    COMMIT_CONFIRM = "commit_confirm"
     #: 闹钟唤醒后决定不打扰人类；仍然写 Activity Record。
     NO_NOTIFY = "no_notify"
 
@@ -59,7 +57,7 @@ class FrontIntent:
             cls.DIRECT_REPLY, cls.HANDOFF, cls.REWORK,
             cls.FOLLOW_UP, cls.INTERRUPT, cls.CANCEL,
             cls.ARTIFACTS, cls.CLARIFY,
-            cls.INSPECT, cls.SET_MODE, cls.COMMIT_CONFIRM,
+            cls.INSPECT, cls.SET_MODE,
             cls.NO_NOTIFY,
         ]
 
@@ -184,14 +182,15 @@ class FrontDecision:
     preferred_agent: str = ""
     #: handoff：任务级专业角色（见 work.worker_roles）。
     role: str = ""
+    #: handoff：相对当前根工作目录的执行子目录；空 = 根目录本身。
+    #: 由系统解析并限制在根目录内部，不能是绝对路径或逃逸。
+    workdir: str = ""
     #: handoff：交付模式 direct / standard / creative_product。
     work_profile: str = "standard"
     #: set_mode：Front 模式 autonomous / relay；空 = 不修改。
     front_mode: str = ""
-    #: set_mode：Work 模式 workflow / autonomous；空 = 不修改。
+    #: set_mode：Work 模式 autonomous / discussion；空 = 不修改。
     work_mode: str = ""
-    #: commit_confirm：人类确认的快照短码。
-    commit_code: str = ""
     #: rework：返工范围 fix / enhance / redesign。
     rework_scope: str = ""
     confidence: float = 1.0
@@ -209,10 +208,12 @@ class FrontDecision:
         if self.intent in (
             FrontIntent.REWORK, FrontIntent.FOLLOW_UP,
             FrontIntent.CANCEL, FrontIntent.ARTIFACTS,
-            FrontIntent.INSPECT, FrontIntent.COMMIT_CONFIRM,
+            FrontIntent.INSPECT,
         ):
             if not str(self.task_id or "").strip():
                 raise ValueError(f"{self.intent} 必须带 task_id")
+
+        self.workdir = str(self.workdir or "").strip()
 
         if self.intent == FrontIntent.CLARIFY:
             if not str(self.question or "").strip():
@@ -231,10 +232,10 @@ class FrontDecision:
             "reply_style": self.reply_style,
             "preferred_agent": self.preferred_agent,
             "role": self.role,
+            "workdir": self.workdir,
             "work_profile": self.work_profile,
             "front_mode": self.front_mode,
             "work_mode": self.work_mode,
-            "commit_code": self.commit_code,
             "rework_scope": self.rework_scope,
             "confidence": self.confidence,
             "reason": self.reason,

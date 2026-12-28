@@ -50,7 +50,13 @@ from core.logging_setup import get_logger
 from llm.base import LLMResponse, Message
 from llm.recorder import LLMCallRecorder
 from llm.router import LLMRouter
-from llm.session import build_session_id, task_scope
+from llm.session import agent_session_id
+from core.system_prompt import (
+    WORLD_PROMPT_HEADER,
+    has_world_prompt_layer,
+    render_system_prompt,
+    world_prompt as normalize_world_prompt,
+)
 
 logger = get_logger(__name__)
 
@@ -68,6 +74,9 @@ class BrainSettings:
     provider: str = "mock"
     model: str = ""
     system_prompt: str = ""
+    #: 所有 Agent 共享的统一最高层世界提示词（来自 system.world_prompt；
+    #: 空时回退 DEFAULT_WORLD_PROMPT）。
+    world_prompt: str = ""
     temperature: float = 0.7
     max_tokens: int = 2048
     #: 来自 model profile 的上下文窗口 / 输出上限。
@@ -92,7 +101,9 @@ class BrainSettings:
     credential_ref: str = ""
 
     @classmethod
-    def from_resolved_agent(cls, resolved: Any) -> "BrainSettings":
+    def from_resolved_agent(
+        cls, resolved: Any, *, world_prompt: str = "",
+    ) -> "BrainSettings":
         """
         从 **ResolvedAgent** 读出这个 Agent 的大脑设置（生产路径）。
 
@@ -112,6 +123,7 @@ class BrainSettings:
             provider=str(resolved.provider.name),
             model=str(resolved.model_id or ""),
             system_prompt=str(resolved.system_prompt or ""),
+            world_prompt=str(world_prompt or ""),
             temperature=float(resolved.temperature),
             max_tokens=int(resolved.max_tokens if resolved.max_tokens
                            is not None else 2048),
@@ -663,9 +675,25 @@ class Brain:
             2. 把异常原样抛出去（不能让 Agent 以为调用成功了）
         """
         # --- 用默认值补齐参数 ---
-        # 注意 system 的处理：显式传入的优先，
-        # 没传才用 Agent 自己的 system_prompt。
-        effective_system = system if system is not None else self.system_prompt
+        # 统一最高层世界提示词 → 平台/场景 system → Agent 系统提示词。
+        # 如果调用方（如 LifeTurn / Pi 共用组装器）已经传入完整分层，
+        # 不再重复拼接。
+        world_value = normalize_world_prompt(self.settings.world_prompt)
+        if system is not None:
+            requested_system = str(system or "")
+            if has_world_prompt_layer(requested_system):
+                effective_system = requested_system
+            else:
+                effective_system = render_system_prompt(
+                    world_prompt_value=world_value,
+                    platform_rules=requested_system,
+                    agent_prompt=self.system_prompt,
+                )
+        else:
+            effective_system = render_system_prompt(
+                world_prompt_value=world_value,
+                agent_prompt=self.system_prompt,
+            )
 
         # ---- Cognitive Context V1（§十七）--------------------------------
         # 若注入了 builder 且调用方给了 context_query，就构建本轮上下文，
@@ -707,10 +735,18 @@ class Brain:
                 self.last_context_stats = ctx.stats()
                 rendered = ctx.to_text()
                 if rendered:
-                    effective_system = (
-                        f"{rendered}\n\n{effective_system}"
-                        if effective_system else rendered
-                    )
+                    if effective_system.startswith(WORLD_PROMPT_HEADER):
+                        # 世界提示词保持最前；认知上下文插在它之后、其他规则之前。
+                        world_block, sep, rest = effective_system.partition(
+                            "\n\n")
+                        effective_system = (
+                            f"{world_block}{sep}{rendered}"
+                            + (f"\n\n{rest}" if rest else ""))
+                    else:
+                        effective_system = (
+                            f"{rendered}\n\n{effective_system}"
+                            if effective_system else rendered
+                        )
             except Exception as exc:                      # noqa: BLE001
                 # 上下文构建失败**不能让 LLM 调用失败**（§十四：
                 # Cognitive Context 是增量增强，不是绝对依赖）
@@ -757,21 +793,11 @@ class Brain:
             effective_model = self.settings.model or None
 
         # ---- LLM 会话（缓存 / 路由）----------------------------------
-        # 同一逻辑对话复用同一个值；不同 Task / 对话 / 闹钟必须不同。
-        # provider/model 也进 hash：换模型就换会话，避免跨模型复用。
-        session_scope = str(llm_session_scope or "").strip()
-        if not session_scope and task_id:
-            session_scope = task_scope(
-                str(task_id), agent_id=self.settings.agent_id)
-        if not session_scope:
-            session_scope = (
-                f"agent|{self.settings.agent_id}"
-                f"|purpose={call_purpose or 'utility'}")
-        llm_session_id = build_session_id(
-            session_scope,
-            provider=effective_provider,
-            model=effective_model or "",
-        )
+        # 每个 Agent 永远只有一个独立且稳定的 session ID：只由 agent_id 派生，
+        # 不随 provider/model、Task、对话、唤醒、讨论或用途变化。
+        # llm_session_scope 参数仅为旧调用兼容保留，不再参与 Agent session 计算。
+        agent_key = str(getattr(self.settings, "agent_id", "") or "").strip()
+        llm_session_id = agent_session_id(agent_key)
 
         # 显式传入 > phase 策略 > config 默认值
         phase_key = str(phase or "").strip().lower()

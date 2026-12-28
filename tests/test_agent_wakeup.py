@@ -177,11 +177,18 @@ def test_expire_and_recover_running(db):
     store.expire_due("2000-01-03T00:00:00+00:00")
     assert store.get(created["alarm_id"]).status == "COMPLETED"
 
-    # RUNNING -> ACTIVE 恢复。
+    # RUNNING -> ACTIVE 恢复；被重启打断的 run 归类为 interrupted，不是失败。
     alarm = _due_alarm(store, agent_id="agent_b")
     store.claim_due("9999-01-01T00:00:00+00:00")
+    run_id = store.begin_run(
+        wakeup_id=alarm.alarm_id, agent_id="agent_b",
+        scheduled_for=alarm.next_fire_at, kind="life_cycle")
+    assert run_id
     store.recover_running(now=utc_now_iso())
     assert store.get(alarm.alarm_id).status == "ACTIVE"
+    recovered = store.get_run(run_id)
+    assert recovered["outcome"] == "interrupted"
+    assert recovered["summary"] == "runtime_restart"
 
 
 def test_front_alarm_actions(db):
@@ -580,3 +587,32 @@ def test_front_alarm_create_without_schedule(db):
     assert result.success is True
     assert result.output["schedule_kind"] == "every"
     assert result.output["max_runs"] == 5
+
+
+def test_discussion_alarm_skipped_busy_is_retried_not_completed(db):
+    store = AlarmStore(db)
+    handler = _Handler("skipped_busy")
+    dispatcher = WakeupDispatcher()
+    dispatcher.register("agent_a", handler)
+    service = AlarmService(store, dispatcher)
+    alarm = store.create(
+        agent_id="agent_a",
+        reason="讨论唤醒",
+        instruction="看看讨论区",
+        task_ids=[],
+        schedule_kind="once",
+        next_fire_at=utc_now_iso(),
+        kind="discussion",
+        context={"thread_id": "disc_1", "trigger": "mention"},
+    )
+    service._dispatch(alarm)
+    updated = store.get(alarm.alarm_id)
+    assert updated.status == "ACTIVE"
+    assert updated.last_error == "busy_retry"
+    assert updated.next_fire_at > alarm.next_fire_at
+    assert updated.fire_count == 0
+    # 普通一次性闹钟仍保持原语义：skipped_busy → COMPLETED
+    ordinary = _due_alarm(store, agent_id="agent_b")
+    dispatcher.register("agent_b", handler)
+    service._dispatch(ordinary)
+    assert store.get(ordinary.alarm_id).status == "COMPLETED"

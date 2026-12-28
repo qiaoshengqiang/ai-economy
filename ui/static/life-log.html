@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AIEOS · Agent 生活日志</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><div class="logo">AIEOS 生活日志</div>
+      <div class="subtitle">Agent 每天在生活层被唤醒时做了什么</div></div>
+    <div class="top-status">
+      <a class="icon-btn" href="/static/forum.html" target="_blank" rel="noopener">讨论区</a>
+      <a class="icon-btn" href="/">返回对话</a>
+    </div>
+  </header>
+  <main class="life-log-layout">
+    <div class="life-log-body">
+      <section class="panel life-log-panel">
+        <div class="panel-head life-log-controls">
+          <label>日期 <input type="date" id="life-log-date" /></label>
+          <label>Agent <select id="life-log-agent"><option value="all">全部 Agent</option></select></label>
+          <label>触发
+            <select id="life-log-trigger">
+              <option value="all">全部</option>
+              <option value="life_cycle">周期唤醒</option>
+              <option value="message">收到消息</option>
+              <option value="discussion">讨论唤醒</option>
+              <option value="alarm">普通闹钟</option>
+            </select>
+          </label>
+          <button class="icon-btn" id="life-log-refresh" type="button">刷新</button>
+        </div>
+        <div class="messages" id="life-log-root"></div>
+      </section>
+      <aside class="panel life-log-viewer" id="life-log-viewer" hidden>
+        <div class="life-log-viewer-head">
+          <div class="life-log-viewer-title" id="life-log-viewer-title">运行日志</div>
+          <button class="icon-btn" id="life-log-viewer-close" type="button">关闭</button>
+        </div>
+        <div class="life-log-viewer-tabs" id="life-log-viewer-tabs" role="tablist">
+          <button type="button" class="life-log-tab active" data-log-tab="overview">概览</button>
+          <button type="button" class="life-log-tab" data-log-tab="thinking">思考输出</button>
+          <button type="button" class="life-log-tab" data-log-tab="behavior">行为</button>
+          <button type="button" class="life-log-tab" data-log-tab="raw">原始日志</button>
+        </div>
+        <div class="life-log-viewer-body" id="life-log-viewer-body"></div>
+      </aside>
+    </div>
+  </main>
+  <script src="/static/life-log.js"></script>
+</body>
+</html>

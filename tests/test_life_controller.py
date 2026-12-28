@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
+from core.ledger import TX_TOP_UP
 from core.private_long_term_memory_store import PrivateLongTermMemoryStore
 from core.private_short_term_memory_store import PrivateShortTermMemoryStore
 from core.task import Task, TaskMode
@@ -59,6 +62,21 @@ def test_life_policy_is_read_from_agent_raw_config():
         assert policy.wake_on_message is True
         assert policy.accept_delegated_alarms is True
         assert controller._life_policy("agent_a").enabled is False
+    finally:
+        controller.close()
+
+
+def test_life_policy_reads_thinking_mode_and_wires_ui_thinking():
+    controller = _controller(_runtime({
+        "enabled": True,
+        "thinking_mode": "follow",
+    }))
+    try:
+        assert controller._life_policy("agent_b").thinking_mode == "follow"
+        assert controller._life_wake is not None
+        runtime = controller._life_wake.turn_runtime
+        assert runtime.agent_thinking_fn("agent_b") == (
+            controller._thinking_for_agent("agent_b"))
     finally:
         controller.close()
 
@@ -143,6 +161,12 @@ def test_life_tools_are_wired_and_fail_closed():
         assert tools.private_write is not None
         assert tools.short_term_add is not None
         assert tools.long_term_consolidate is not None
+        assert tools.balance_of is not None
+        assert tools.transfer is not None
+
+        # 假的 runtime 没有余额/转账 API：fail closed，不崩。
+        assert tools.balance_of("agent_b")["ok"] is False
+        assert tools.transfer("agent_b", "agent_a", 1, "x")["ok"] is False
 
         assert tools.recent_tasks("agent_b", 5) == []
         assert tools.task_inspect("agent_b", "task_missing")["ok"] is False
@@ -264,3 +288,121 @@ def test_life_tools_read_own_task_and_memory(db, tmp_path):
     found = tools.long_term_search("agent_c", "长期记忆")
     assert found["ok"] is True
     assert found["entries"]
+
+
+# ============================================================
+# Life 层经济：余额 + Agent 转账 + 人类充值
+# ============================================================
+def _economy_runtime(economy, ids=("agent_a", "agent_b")):
+    resolved_agent = SimpleNamespace(
+        raw={"life": {"enabled": True}},
+        system_prompt="你是 Agent。",
+    )
+    return SimpleNamespace(
+        directory=SimpleNamespace(all=lambda: [
+            SimpleNamespace(
+                agent_id=aid,
+                capabilities=SimpleNamespace(names=()))
+            for aid in ids
+        ]),
+        economy=economy,
+        tasks=SimpleNamespace(list_tasks=lambda limit=50: []),
+        resolved_config=SimpleNamespace(agent=lambda _aid: resolved_agent),
+        communication=SimpleNamespace(recorder=None),
+    )
+
+
+def test_life_tools_transfer_uses_real_economy_and_ledger(economy):
+    economy.create_agent("agent_a", initial_balance=100)
+    economy.create_agent("agent_b", initial_balance=20)
+    controller = _controller(_economy_runtime(economy))
+    try:
+        tools = controller._life_tools()
+
+        assert tools.balance_of("agent_a") == {
+            "ok": True, "agent_id": "agent_a",
+            "balance": 100.0, "currency": "AIC",
+        }
+
+        result = tools.transfer("agent_a", "agent_b", 30, "life_transfer")
+
+        assert result["ok"] is True
+        assert result["tx_id"].startswith("tx_")
+        assert result["balance"] == 70.0
+        assert result["to"] == "agent_b"
+        assert result["amount"] == 30.0
+        assert economy.agent("agent_a").balance == 70.0
+        assert economy.agent("agent_b").balance == 50.0
+        history = economy.ledger.history(agent_id="agent_a", limit=10)
+        assert any(item.tx_id == result["tx_id"] for item in history)
+        assert economy.audit()["balanced"] is True
+
+        before_count = len(economy.ledger.history(limit=200))
+
+        # 余额不足
+        rejected = tools.transfer("agent_a", "agent_b", 1000, "too_much")
+        assert rejected["ok"] is False
+        assert "余额不足" in rejected["error"]
+        # 自己转自己
+        rejected = tools.transfer("agent_a", "agent_a", 1, "self")
+        assert rejected["ok"] is False
+        # 未知 Agent
+        rejected = tools.transfer("agent_a", "agent_z", 1, "unknown")
+        assert rejected["ok"] is False
+        # 停用收款方
+        controller.disabled_agents = ["agent_b"]
+        rejected = tools.transfer("agent_a", "agent_b", 1, "disabled")
+        assert rejected["ok"] is False
+        assert "已停用或归档" in rejected["error"]
+
+        assert len(economy.ledger.history(limit=200)) == before_count
+        assert economy.agent("agent_a").balance == 70.0
+        assert economy.agent("agent_b").balance == 50.0
+        assert economy.audit()["balanced"] is True
+    finally:
+        controller.close()
+
+
+def test_controller_balance_snapshot_and_top_up(economy):
+    economy.create_agent("agent_a", initial_balance=100)
+    economy.create_agent("agent_b", initial_balance=0)
+    controller = _controller(_economy_runtime(economy))
+    try:
+        snapshot = controller.economy_balances()
+        assert snapshot["ok"] is True
+        assert snapshot["currency"] == "AIC"
+        by_id = {item["agent_id"]: item for item in snapshot["agents"]}
+        assert by_id["agent_a"]["balance"] == 100.0
+        assert by_id["agent_a"]["name"]
+        assert by_id["agent_b"]["balance"] == 0.0
+
+        state_agents = {
+            item["agent_id"]: item for item in controller.state()["agents"]}
+        assert state_agents["agent_a"]["balance"] == 100.0
+        assert state_agents["agent_a"]["currency"] == "AIC"
+        facts = {
+            item["agent_id"]: item
+            for item in controller.settings_snapshot()["agents"]
+        }
+        assert facts["agent_a"]["balance"] == 100.0
+
+        result = controller.top_up_agent("agent_b", 25.5)
+        assert result["ok"] is True
+        assert result["agent_id"] == "agent_b"
+        assert result["amount"] == 25.5
+        assert result["balance"] == 25.5
+        history = economy.ledger.history(agent_id="agent_b", limit=10)
+        tx = next(item for item in history if item.tx_id == result["tx_id"])
+        assert tx.tx_type == TX_TOP_UP
+        assert tx.from_agent is None
+        assert tx.to_agent == "agent_b"
+        assert economy.agent("agent_b").balance == 25.5
+        assert economy.audit()["balanced"] is True
+
+        with pytest.raises(ValueError):
+            controller.top_up_agent("agent_z", 10)
+        with pytest.raises(ValueError):
+            controller.top_up_agent("agent_a", -1)
+        assert economy.agent("agent_b").balance == 25.5
+    finally:
+        controller.close()

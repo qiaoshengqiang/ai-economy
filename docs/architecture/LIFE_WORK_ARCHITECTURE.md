@@ -91,6 +91,11 @@ Agent 完成任务后回到 Life 层，仍然保留身份、资产和历史。
 > 记录/内容、查公开网页，并读写自己的私有空间 / 短期 / 长期记忆；
 > 仍然不能写 Task Workspace、修改项目文件或执行 shell。
 > 详细动作见 [`adr/0066-life-tools-read-only-task-and-private-memory.md`](adr/0066-life-tools-read-only-task-and-private-memory.md)。
+>
+> **Life 层经济（V1）**：Life 可以查看自己的 AIC 余额，并用 `transfer`
+> 把**自己已有的余额**转给其他可用 Agent（走 `Economy.transfer()`）。
+> 人类充值入口（`TOP_UP`）只属于人类 / 系统管理面，不是 Agent 动作；
+> 充值 / 铸币永远不会进入 Life 白名单，也不会进入 Work prompt。
 
 ### 2.2 Work 层
 

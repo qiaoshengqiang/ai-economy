@@ -138,7 +138,6 @@ profile / env / present / api_key（只写）
 - 连续只读轮次上限（0 = 不限制）；
 - Front 查询任务事实次数（inspect，0 = 不限制）；
 - **Pi 总时长开关与秒数**（关闭后 Pi Work 不设总时限）；
-- **交付与提交**：输出仓库开关 / 路径、提交模式、基线分支、auto merge；
 - **Prompt 日志开关**（默认关闭）；
 - **时区**：默认 `Asia/Shanghai`（北京时区），只影响 Front prompt 里的
   「当前时间」；所有持久化时间仍是 UTC；
@@ -190,6 +189,7 @@ runs/ui/prompts/prompts-YYYY-MM-DD.jsonl
 | 新增 Agent | 写 `config/config.yaml`；重启后装配 |
 | 归档 / 恢复 | `ui_settings.json`；归档即停用并隐藏 |
 | Life 唤醒（消息 / 闹钟） | canonical `agents.<id>.life`；重启后生效 |
+| AIC 余额 / 充值 | 余额只读（来自账本）；充值立即写入 `TOP_UP`，仅人类管理入口 |
 | 状态 | 只读 |
 
 - Agent 页是主从编辑：顶部统一设置 Front / Work 协作模式，左侧选择 Agent，
@@ -207,6 +207,12 @@ runs/ui/prompts/prompts-YYYY-MM-DD.jsonl
   - 保存后 `restart_required`，重启 UI 生效；
   - Front 使用自己的入站 / 闹钟链路，Life 开关对 Front 禁用；
   - 默认关闭，详见 [`AGENT_LIFE_WAKE_V1_DESIGN.md`](implementation/AGENT_LIFE_WAKE_V1_DESIGN.md)。
+- Agent 详情显示当前 AIC 余额，并提供**人类充值**输入与确认弹窗：
+  - 调用 `POST /api/economy/topup` → `Economy.top_up()` → Ledger `TOP_UP`；
+  - 余额由账本实时推导，UI 不直接改余额；
+  - 充值不是 Agent 动作：Agent 只能在 Life 层用 `transfer` 互相转账，
+    Life 白名单里没有充值 / 铸币；
+  - Worker / Pi Work prompt 不注入钱包、余额或转账规则。
 - 删除用归档替代：隐藏 + 停用，不删除身份、账本、任务、消息和记忆；
 - Agent 卡片的 Thinking 选项来自模型 `thinking_levels`；
 - **Prototype 固定 max**，卡片设置只影响 Engineering / Evolution；
@@ -256,7 +262,19 @@ provider.upsert / provider.delete
 model.upsert    / model.delete
 credential.upsert / credential.delete
 agent.create
+agent.update（可含 model / credential / life / system_prompt）
+system.prompt.update（写入 config.yaml :: system.world_prompt）
 ```
+
+设置页新增两个提示词编辑入口：
+
+- **系统设置 → 统一提示词**（`system.world_prompt`，所有 Agent 共享；
+  写入 config/config.yaml，保存后重启 AIEOS 生效）；
+- **Agent 详情 → Agent 系统提示词（人设 / 倾向 / 语气）**
+  （`agents.<id>.brain.system_prompt`，保存后重启 AIEOS 生效）。
+
+平台规则、权限边界始终优先于个性提示词；统一世界提示词位于系统提示词最前，
+随后是平台规则、身份、Agent 系统提示词与角色提示词。
 
 `POST /api/settings` 额外接受 `archived_agents`；归档会同时加入
 `disabled_agents`，不会删除任何历史数据。

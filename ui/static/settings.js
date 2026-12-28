@@ -15,6 +15,7 @@
   let selectedAgent = "";
   let showArchivedAgents = false;
   let runtimeInitial = null;
+  let worldInitial = null;
   let providerInitial = null;
   let modelInitial = null;
   let credentialInitial = null;
@@ -73,6 +74,7 @@
       note: "模型使用「保存模型」单独保存",
     },
     "system-credentials": { save: "保存凭据", note: "密钥只写入 .env" },
+    "system-world": { save: "保存统一提示词", note: "保存后重启 AIEOS 生效" },
     "system-info": { readonly: true },
     "regular-runtime": { save: "保存运行设置", reset: true, kind: "run" },
     "regular-agent": { save: "保存 Agent 设置", reset: true, kind: "agent" },
@@ -109,6 +111,15 @@
     if (className) node.className = className;
     if (text != null) node.textContent = String(text);
     return node;
+  }
+
+  function formatBalance(value, currency) {
+    if (value == null || value === "") return "—";
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "—";
+    return `${number.toLocaleString("zh-CN", {
+      maximumFractionDigits: 4,
+    })} ${currency || "AIC"}`;
   }
 
   function option(select, value, label, selected = false) {
@@ -229,6 +240,7 @@
       context_window: Number($("model-context").value || 600000),
       max_output_tokens: Number($("model-output").value || 16384),
       supports_reasoning: $("model-reasoning").checked,
+      supports_image_input: $("model-image-input").checked,
       tool_call_format: $("model-tool-call-format").value || "standard",
       thinking_levels: [...document.querySelectorAll(
         "#model-thinking-levels input:checked")].map((box) => box.value),
@@ -315,6 +327,7 @@
     renderProviders();
     renderModels();
     renderCredentials();
+    renderWorldPrompt();
     renderSystemInfo();
     renderRuntime();
     renderAgents();
@@ -456,6 +469,38 @@
     });
   }
 
+  function worldSnapshot() {
+    return { world_prompt: $("world-prompt").value.trim() };
+  }
+
+  function renderWorldPrompt() {
+    const system = data.system || {};
+    $("world-prompt").value = String(
+      system.world_prompt || system.world_prompt_default || "");
+    worldInitial = clone(worldSnapshot());
+  }
+
+  async function saveWorldPrompt() {
+    const state = worldSnapshot();
+    if (!state.world_prompt) {
+      toast("统一世界提示词不能为空", true);
+      return;
+    }
+    try {
+      await api("/api/settings/system", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "system.prompt.update",
+          data: { world_prompt: state.world_prompt },
+        }),
+      });
+      await load();
+      toast("统一世界提示词已保存；重启 AIEOS 后生效");
+    } catch (error) {
+      toast(`保存失败：${error.message}`, true);
+    }
+  }
+
   function renderSystemInfo() {
     const box = $("system-info");
     clear(box);
@@ -486,18 +531,11 @@
   // 运行
   // ------------------------------------------------------------
   function runtimeSnapshot() {
-    const enabled = $("commit-output-enabled").checked;
     return {
       maxTeams: Number($("max-teams").value || 3),
       maxBuiltinTurns: Number($("max-builtin-turns").value || 24),
       maxReadOnlyTurns: Number($("max-read-only-turns").value || 8),
       frontMaxInspect: Number($("front-max-inspect").value || 4),
-      commitEnabled: enabled,
-      commitOutputRepo: enabled
-        ? $("commit-output-repo").value.trim() : "",
-      commitMode: checkedValue("commit-mode") || "manual",
-      commitBaseRef: $("commit-base-ref").value.trim(),
-      commitAutoMerge: enabled && $("commit-auto-merge").checked,
       piTimeoutEnabled: $("pi-timeout-enabled").checked,
       piTimeoutSeconds: Number($("pi-timeout-seconds").value || 7200),
       promptLogEnabled: $("prompt-log-enabled").checked,
@@ -516,38 +554,15 @@
 
   function updateRunSummary() {
     const state = runtimeSnapshot();
-    const commitLabel = {
-      manual: "人类授权", limited: "有限自主", auto: "完全自主",
-    }[state.commitMode] || "—";
     $("run-summary").innerHTML = [
       ["并行", state.maxTeams],
       ["内置引擎", `${state.maxBuiltinTurns} 轮`],
       ["Pi 时长", state.piTimeoutEnabled
         ? humanDuration(state.piTimeoutSeconds) : "不限"],
-      ["提交", state.commitEnabled ? commitLabel : "未启用"],
     ].map(([key, value]) => `<span><b>${key}</b>${value}</span>`).join("");
   }
 
   function updateRuntimeDependencies() {
-    const enabled = $("commit-output-enabled").checked;
-    $("commit-output-repo").disabled = !enabled;
-    document.querySelectorAll("#commit-mode input").forEach((input) => {
-      input.disabled = !enabled;
-      input.closest(".mode-card").classList.toggle("disabled", !enabled);
-    });
-    $("commit-base-ref").disabled = !enabled;
-
-    const mode = checkedValue("commit-mode");
-    const autoAllowed = enabled && mode === "auto";
-    $("commit-auto-merge").disabled = !autoAllowed;
-    $("commit-auto-merge-row").classList.toggle("disabled", !autoAllowed);
-    if (!autoAllowed) $("commit-auto-merge").checked = false;
-    $("commit-auto-merge-hint").textContent = !enabled
-      ? "启用输出仓库后才能配置自动合并。"
-      : (mode === "auto"
-        ? "「完全自主」允许在可快进时自动合并到基线。"
-        : "当前模式不会自动合并。");
-
     $("pi-timeout-seconds").disabled = !$("pi-timeout-enabled").checked;
     $("timeout-human").textContent = $("pi-timeout-enabled").checked
       ? humanDuration($("pi-timeout-seconds").value)
@@ -560,11 +575,6 @@
     $("max-builtin-turns").value = String(state.maxBuiltinTurns);
     $("max-read-only-turns").value = String(state.maxReadOnlyTurns);
     $("front-max-inspect").value = String(state.frontMaxInspect);
-    $("commit-output-enabled").checked = !!state.commitEnabled;
-    $("commit-output-repo").value = state.commitOutputRepo || "";
-    setRadio("commit-mode", state.commitMode || "manual");
-    $("commit-base-ref").value = state.commitBaseRef || "main";
-    $("commit-auto-merge").checked = !!state.commitAutoMerge;
     $("pi-timeout-enabled").checked = state.piTimeoutEnabled !== false;
     $("pi-timeout-seconds").value = String(state.piTimeoutSeconds || 7200);
     $("prompt-log-enabled").checked = !!state.promptLogEnabled;
@@ -582,12 +592,6 @@
       regular.max_read_only_turns ?? 8);
     $("front-max-inspect").value = String(
       regular.front_max_inspect ?? 4);
-    $("commit-output-enabled").checked = !!String(
-      regular.commit_output_repo || "").trim();
-    $("commit-output-repo").value = regular.commit_output_repo || "";
-    setRadio("commit-mode", regular.commit_mode || "manual");
-    $("commit-base-ref").value = regular.commit_base_ref || "main";
-    $("commit-auto-merge").checked = !!regular.commit_auto_merge;
     $("pi-timeout-enabled").checked = regular.pi_timeout_enabled !== false;
     $("pi-timeout-seconds").value = String(
       regular.pi_timeout_seconds || 7200);
@@ -608,10 +612,6 @@
           max_builtin_turns: state.maxBuiltinTurns,
           max_read_only_turns: state.maxReadOnlyTurns,
           front_max_inspect: state.frontMaxInspect,
-          commit_mode: state.commitMode,
-          commit_output_repo: state.commitOutputRepo,
-          commit_base_ref: state.commitBaseRef,
-          commit_auto_merge: state.commitAutoMerge,
           pi_timeout_enabled: state.piTimeoutEnabled,
           pi_timeout_seconds: state.piTimeoutSeconds,
           prompt_log_enabled: state.promptLogEnabled,
@@ -699,6 +699,26 @@
       (item) => item.value === current) ? current : "";
   }
 
+  function credentialMatchesProvider(profile, raw, provider) {
+    const needle = String(provider || "").trim().toLowerCase();
+    if (!needle) return false;
+    const text = `${profile || ""} ${(raw && raw.env) || ""}`.toLowerCase();
+    return text.includes(needle);
+  }
+
+  function preferredCredentialForProvider(provider, current) {
+    const credentials = systemCredentials();
+    if (
+      current && credentials[current]
+      && credentialMatchesProvider(current, credentials[current], provider)
+    ) return current;
+    const matches = Object.entries(credentials).filter(
+      ([profile, raw]) => credentialMatchesProvider(profile, raw, provider));
+    if (!matches.length) return "";
+    const present = matches.find(([, raw]) => raw && raw.present);
+    return (present || matches[0])[0];
+  }
+
   function defaultLifeSettings() {
     return {
       enabled: false,
@@ -710,6 +730,7 @@
       max_tokens_per_turn: 1024,
       max_cost_per_turn: 1,
       max_conversation_turns: 6,
+      thinking_mode: "off",
     };
   }
 
@@ -732,6 +753,9 @@
         raw.max_cost_per_turn ?? defaults.max_cost_per_turn),
       max_conversation_turns: Number(
         raw.max_conversation_turns ?? defaults.max_conversation_turns),
+      thinking_mode: String(
+        raw.thinking_mode ?? defaults.thinking_mode) === "follow"
+        ? "follow" : "off",
     };
   }
 
@@ -748,9 +772,12 @@
         archived: !!agent.archived,
         engine: piAgents.has(agent.agent_id) ? "pi" : "builtin",
         status: agent.status || "",
+        balance: agent.balance == null ? null : Number(agent.balance),
+        currency: String(agent.currency || "AIC"),
         provider: String(modelRaw.provider || ""),
         model,
         credential: String(agent.credential || ""),
+        systemPrompt: String(agent.system_prompt || ""),
         life: agentLifeSettings(agent),
       };
     });
@@ -828,7 +855,7 @@
         `${agentId} · ${
           agent.archived ? "已归档"
             : (agent.enabled ? agent.status : "已停用")
-        }`));
+        } · ${formatBalance(agent.balance, agent.currency)}`));
       button.appendChild(copy);
       button.appendChild(el(
         "span", "agent-list-engine",
@@ -850,6 +877,7 @@
     $("agent-life-max-cost").value = String(life.max_cost_per_turn);
     $("agent-life-max-conversation").value = String(
       life.max_conversation_turns);
+    $("agent-life-thinking-mode").value = life.thinking_mode;
     [
       "agent-life-enabled",
       "agent-life-wake-on-message",
@@ -860,6 +888,7 @@
       "agent-life-max-tokens",
       "agent-life-max-cost",
       "agent-life-max-conversation",
+      "agent-life-thinking-mode",
     ].forEach((id) => { $(id).disabled = !!disabled; });
   }
 
@@ -877,9 +906,14 @@
       $("agent-detail-provider").disabled = true;
       $("agent-detail-model").disabled = true;
       $("agent-detail-credential").disabled = true;
+      $("agent-system-prompt").value = "";
+      $("agent-system-prompt").disabled = true;
       $("agent-setting-enabled").checked = false;
       $("agent-setting-enabled").disabled = true;
       renderAgentLife(null, true);
+      $("agent-detail-balance").textContent = "—";
+      $("agent-topup-amount").disabled = true;
+      $("agent-topup-btn").disabled = true;
       $("agent-archive-btn").hidden = true;
       $("agent-restore-btn").hidden = true;
       return;
@@ -895,6 +929,10 @@
     $("agent-detail-role-text").textContent = agent.archived
       ? "已归档（历史保留）"
       : (isFront ? "Front Agent（由上方 Front Agent 决定）" : "Worker");
+    $("agent-detail-balance").textContent = formatBalance(
+      agent.balance, agent.currency);
+    $("agent-topup-amount").disabled = false;
+    $("agent-topup-btn").disabled = false;
     const provider = agentProviderOf(agent);
     fillProviderOptions($("agent-detail-provider"), provider);
     fillModelOptions($("agent-detail-model"), provider, agent.model);
@@ -902,6 +940,8 @@
     $("agent-detail-provider").disabled = agent.archived;
     $("agent-detail-model").disabled = agent.archived;
     $("agent-detail-credential").disabled = agent.archived;
+    $("agent-system-prompt").value = String(agent.systemPrompt || "");
+    $("agent-system-prompt").disabled = agent.archived;
     $("agent-setting-enabled").checked = agent.enabled;
     $("agent-setting-enabled").disabled = isFront || agent.archived;
     renderAgentLife(agent, isFront || agent.archived);
@@ -922,8 +962,8 @@
   function updateAgentSummary() {
     const frontLabel = agentDraft.frontMode === "autonomous"
       ? "自主" : "只传达";
-    const workLabel = agentDraft.workMode === "autonomous"
-      ? "自主" : "工作流";
+    const workLabel = agentDraft.workMode === "discussion"
+      ? "讨论" : "自主";
     const front = agentDraft.agents[agentDraft.frontAgent];
     const active = activeAgentIds();
     const piCount = active.filter(
@@ -995,6 +1035,61 @@
     showArchivedAgents = false;
     refreshAgentViews();
     await saveAgents("Agent 已恢复（仍为停用）并保存");
+  }
+
+  async function topUpSelectedAgent() {
+    const agentId = selectedAgent;
+    const agent = agentDraft && agentDraft.agents[agentId];
+    if (!agent) return;
+    const raw = $("agent-topup-amount").value.trim();
+    const amount = Number(raw);
+    if (!raw || !Number.isFinite(amount) || amount <= 0) {
+      toast("请输入大于 0 的充值金额", true);
+      return;
+    }
+    const ok = await askConfirm(
+      "给 Agent 充值 AIC？",
+      `将通过账本给 ${agent.name} 充值 ${amount} AIC。` +
+        "这是人类管理入口，不是 Agent 可调用的动作。",
+      `${agent.name} · ${agentId}`,
+      "warning",
+      "确认充值",
+    );
+    if (!ok) return;
+    try {
+      const result = await api("/api/economy/topup", {
+        method: "POST",
+        body: JSON.stringify({ agent_id: agentId, amount }),
+      });
+      const current = agentDraft.agents[agentId];
+      if (current) {
+        current.balance = result.balance;
+        current.currency = result.currency || current.currency;
+      }
+      const initial = agentInitial
+        && agentInitial.agents && agentInitial.agents[agentId];
+      if (initial) {
+        initial.balance = result.balance;
+        initial.currency = result.currency || initial.currency;
+      }
+      if (Array.isArray(data && data.agents)) {
+        data.agents.forEach((item) => {
+          if (item.agent_id === agentId) {
+            item.balance = result.balance;
+            item.currency = result.currency || item.currency;
+          }
+        });
+      }
+      $("agent-topup-amount").value = "";
+      renderAgentList();
+      renderAgentDetail();
+      toast(
+        `已充值 ${result.amount} ${result.currency || "AIC"}；` +
+        `当前余额 ${formatBalance(result.balance, result.currency)}`,
+      );
+    } catch (error) {
+      toast(`充值失败：${error.message}`, true);
+    }
   }
 
   function populateNewAgentModels(current = "") {
@@ -1120,7 +1215,11 @@
       const life = agentLifeSettings(agent);
       const lifeChanged = JSON.stringify(life) !== JSON.stringify(
         agentLifeSettings(initial));
-      if (!changed && !lifeChanged) return;
+      const promptChanged = (
+        String(agent.systemPrompt || "")
+        !== String(initial.systemPrompt || "")
+      );
+      if (!changed && !lifeChanged && !promptChanged) return;
       if (!agent.model || !agent.credential) {
         missing.push(agent.name || agentId);
         return;
@@ -1131,6 +1230,7 @@
         credential: agent.credential,
       };
       if (lifeChanged) update.life = life;
+      if (promptChanged) update.system_prompt = String(agent.systemPrompt || "");
       modelChanges.push(update);
     });
     if (missing.length) {
@@ -1163,7 +1263,7 @@
       await load();
       if (agentDraft.agents[keep]) selectAgent(keep);
       toast(message || (modelChanges.length
-        ? "Agent 配置已保存；模型 / Life 改动重启后生效"
+        ? "Agent 配置已保存；模型 / 提示词 / Life 改动重启后生效"
         : "Agent 设置已保存；协作与引擎变更对新任务生效"));
     } catch (error) {
       toast(`保存失败：${error.message}`, true);
@@ -1194,6 +1294,13 @@
       state.innerHTML = changed
         ? `已修改 <b>${changed}</b> 项` : "没有未保存的修改";
       save.disabled = !changed;
+    } else if (currentPane === "system-world" && worldInitial) {
+      const changed = JSON.stringify(worldSnapshot())
+        !== JSON.stringify(worldInitial);
+      state.textContent = changed
+        ? "统一提示词已修改 · 重启 AIEOS 生效"
+        : "没有未保存的修改";
+      save.disabled = !changed;
     } else if (config.kind === "run" && runtimeInitial) {
       const changed = changedCount(runtimeSnapshot(), runtimeInitial);
       state.innerHTML = changed
@@ -1221,6 +1328,7 @@
   async function saveCurrentPane() {
     if (currentPane === "system-providers") return saveProvider();
     if (currentPane === "system-credentials") return saveCredential();
+    if (currentPane === "system-world") return saveWorldPrompt();
     if (currentPane === "regular-runtime") return saveRuntime();
     if (currentPane === "regular-agent") return saveAgents();
     if (currentPane === "regular-roles") return saveRole();
@@ -1234,11 +1342,6 @@
         maxBuiltinTurns: 24,
         maxReadOnlyTurns: 8,
         frontMaxInspect: 4,
-        commitEnabled: false,
-        commitOutputRepo: "",
-        commitMode: "manual",
-        commitBaseRef: "main",
-        commitAutoMerge: false,
         piTimeoutEnabled: true,
         piTimeoutSeconds: 7200,
         promptLogEnabled: false,
@@ -1442,6 +1545,7 @@
     $("model-context").value = String(raw.context_window || 600000);
     $("model-output").value = String(raw.max_output_tokens || 16384);
     $("model-reasoning").checked = !!raw.supports_reasoning;
+    $("model-image-input").checked = !!raw.supports_image_input;
     $("model-tool-call-format").value = (
       raw.tool_call_format || defaultToolCallFormat(provider));
     const levels = new Set(raw.thinking_levels || []);
@@ -1467,6 +1571,7 @@
     $("model-context").value = "600000";
     $("model-output").value = "16384";
     $("model-reasoning").checked = true;
+    $("model-image-input").checked = false;
     $("model-tool-call-format").value = defaultToolCallFormat(editing.provider);
     document.querySelectorAll("#model-thinking-levels input").forEach((box) => {
       box.checked = box.value === "off";
@@ -1489,6 +1594,7 @@
       context_window: Number($("model-context").value || 600000),
       max_output_tokens: Number($("model-output").value || 16384),
       supports_reasoning: $("model-reasoning").checked,
+      supports_image_input: $("model-image-input").checked,
       tool_call_format: $("model-tool-call-format").value || "standard",
       thinking_levels: [...document.querySelectorAll(
         "#model-thinking-levels input:checked")].map((box) => box.value),
@@ -1772,7 +1878,7 @@
   // 系统设置页的编辑表单：输入后实时更新页脚脏状态。
   const systemPanes = new Set([
     "system-providers",
-    "system-credentials", "regular-roles",
+    "system-credentials", "system-world", "regular-roles",
   ]);
   const settingsContent = document.querySelector(".settings-content");
   const refreshSystemFooter = () => {
@@ -1807,25 +1913,13 @@
   $("settings-reset").addEventListener("click", resetCurrentPane);
   $("settings-cancel").addEventListener("click", cancelCurrentPane);
 
-  $("commit-output-enabled").addEventListener("change", () => {
-    updateRuntimeDependencies();
-    updateFooter();
-  });
-  document.querySelectorAll("#commit-mode input").forEach((input) => {
-    input.addEventListener("change", () => {
-      updateRuntimeDependencies();
-      updateFooter();
-    });
-  });
-  $("commit-auto-merge").addEventListener("change", updateFooter);
   $("pi-timeout-enabled").addEventListener("change", () => {
     updateRuntimeDependencies();
     updateFooter();
   });
   [
     "max-teams", "max-builtin-turns", "max-read-only-turns",
-    "front-max-inspect",
-    "commit-output-repo", "commit-base-ref", "pi-timeout-seconds",
+    "front-max-inspect", "pi-timeout-seconds",
     "prompt-log-enabled", "timezone",
   ].forEach((id) => {
     const node = $(id);
@@ -1872,6 +1966,21 @@
     fillModelOptions($("agent-detail-model"), provider, "", true);
     agent.provider = provider;
     agent.model = $("agent-detail-model").value;
+    // 服务商变化时同步匹配凭据，避免把旧服务商的 Key 发给新服务商。
+    const credentials = systemCredentials();
+    const nextCredential = preferredCredentialForProvider(
+      provider, agent.credential);
+    if (nextCredential) {
+      agent.credential = nextCredential;
+    } else if (
+      agent.credential
+      && credentials[agent.credential]
+      && !credentialMatchesProvider(
+        agent.credential, credentials[agent.credential], provider)
+    ) {
+      agent.credential = "";
+    }
+    fillCredentialOptions($("agent-detail-credential"), agent.credential);
     updateFooter();
   });
   $("agent-detail-model").addEventListener("change", () => {
@@ -1887,6 +1996,12 @@
     agent.credential = $("agent-detail-credential").value;
     updateFooter();
   });
+  $("agent-system-prompt").addEventListener("input", () => {
+    const agent = agentDraft && agentDraft.agents[selectedAgent];
+    if (!agent) return;
+    agent.systemPrompt = $("agent-system-prompt").value;
+    updateFooter();
+  });
   const agentLifeFieldMap = {
     "agent-life-enabled": "enabled",
     "agent-life-wake-on-message": "wake_on_message",
@@ -1897,6 +2012,7 @@
     "agent-life-max-tokens": "max_tokens_per_turn",
     "agent-life-max-cost": "max_cost_per_turn",
     "agent-life-max-conversation": "max_conversation_turns",
+    "agent-life-thinking-mode": "thinking_mode",
   };
   Object.entries(agentLifeFieldMap).forEach(([id, key]) => {
     $(id).addEventListener("change", () => {
@@ -1909,6 +2025,8 @@
       const life = agentLifeSettings(agent);
       if (input.type === "checkbox") {
         life[key] = input.checked;
+      } else if (input.tagName === "SELECT") {
+        life[key] = String(input.value || "");
       } else {
         const minimum = Number(input.min || 0);
         life[key] = Math.max(minimum, Number(input.value || minimum));
@@ -1956,4 +2074,11 @@
   $("agent-create-submit").addEventListener("click", createAgent);
   $("agent-archive-btn").addEventListener("click", archiveSelectedAgent);
   $("agent-restore-btn").addEventListener("click", restoreSelectedAgent);
+  $("agent-topup-btn").addEventListener("click", topUpSelectedAgent);
+  $("agent-topup-amount").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      topUpSelectedAgent();
+    }
+  });
 })();

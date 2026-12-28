@@ -42,7 +42,7 @@
     workspaceMenu: $("workspace-menu"),
     workspacePath: $("workspace-path"),
     workspaceChange: $("workspace-change"),
-    workspaceUseTask: $("workspace-use-task"),
+    workspaceUseDefault: $("workspace-use-default"),
     repoPickerModal: $("repo-picker-modal"),
     repoPickerTitle: $("repo-picker-title"),
     repoPickerPath: $("repo-picker-path"),
@@ -114,6 +114,7 @@
   let timingTimer = 0;
   let timingDoneTimer = 0;
   let workdirPath = "";
+  let defaultWorkdir = "";
   let repoPickerCurrent = "";
   let repoPickerParent = "";
   const PENDING_SUBMIT_KEY = "aieos.pendingSubmit";
@@ -587,19 +588,23 @@
   }
 
   function renderWorkspace(path, info = null) {
-    const value = String(path || "").trim();
+    const custom = String(path || "").trim();
+    const value = custom || defaultWorkdir;
     if (!value) {
-      els.workspaceName.textContent = "Task Workspace";
-      els.workspacePath.textContent = "AIEOS Task Workspace";
-      els.workspaceChip.title = "AIEOS Task Workspace";
+      els.workspaceName.textContent = "默认工作目录";
+      els.workspacePath.textContent = "系统默认工作目录";
+      els.workspaceChip.title = "系统默认工作目录";
       els.workspaceChip.classList.remove("error");
       return;
     }
     const parts = value.replace(/\/+$/, "").split("/");
-    els.workspaceName.textContent = parts[parts.length - 1] || value;
+    els.workspaceName.textContent = custom
+      ? (parts[parts.length - 1] || value)
+      : "默认目录";
+    const note = custom ? "" : "\n（系统默认工作目录）";
     els.workspacePath.textContent = info && !info.is_dir
       ? `${value}\n${info.error || "目录不可用"}`
-      : value;
+      : value + note;
     els.workspaceChip.title = value;
     els.workspaceChip.classList.toggle(
       "error", !!(info && !info.is_dir));
@@ -612,16 +617,25 @@
     renderWorkspace(workdirPath, info);
   }
 
+  async function initDefaultWorkdir() {
+    try {
+      const info = await api("/api/workdir");
+      defaultWorkdir = String((info && info.path) || "");
+      if (!workdirPath) renderWorkspace("", info);
+    } catch (_error) {
+      renderWorkspace(workdirPath, null);
+    }
+  }
+
   async function validateWorkdir(path) {
     const value = String(path || "").trim();
-    if (!value) {
-      setWorkdir("");
-      return { path: "", is_dir: true, error: "" };
-    }
     try {
       const info = await api(
-        `/api/workdir?path=${encodeURIComponent(value)}`);
-      setWorkdir(value, info);
+        value
+          ? `/api/workdir?path=${encodeURIComponent(value)}`
+          : "/api/workdir");
+      if (value) setWorkdir(value, info);
+      else renderWorkspace("", info);
       return info;
     } catch (error) {
       renderWorkspace(value, { is_dir: false, error: error.message });
@@ -641,7 +655,7 @@
       repoPickerParent = data.parent || "";
       els.repoPickerPath.value = repoPickerCurrent;
       els.repoPickerUp.disabled = !repoPickerParent;
-      els.repoPickerStatus.textContent = "选择 Agent 要直接修改的项目目录";
+      els.repoPickerStatus.textContent = "选择 Agent 要工作的目录";
       els.repoPickerStatus.classList.add("ok");
       els.repoPickerList.innerHTML = "";
       if (!data.entries || !data.entries.length) {
@@ -658,12 +672,6 @@
           name.className = "repo-dir-name";
           name.textContent = entry.name;
           row.appendChild(name);
-          if (entry.is_git_repo) {
-            const tag = document.createElement("span");
-            tag.className = "repo-dir-tag";
-            tag.textContent = "Git 仓库";
-            row.appendChild(tag);
-          }
           row.addEventListener("click", () => loadRepoPicker(entry.path));
           els.repoPickerList.appendChild(row);
         });
@@ -675,9 +683,24 @@
   }
 
   async function openRepoPicker() {
-    els.repoPickerTitle.textContent = "选择工作目录（已有项目）";
+    const desktop = window.aieosDesktop;
+    if (desktop && typeof desktop.chooseDirectory === "function") {
+      const picked = await desktop.chooseDirectory({
+        title: "选择工作目录",
+        defaultPath: workdirPath || defaultWorkdir || "",
+      });
+      if (!picked || picked.canceled || !picked.path) return;
+      const info = await validateWorkdir(picked.path);
+      if (!info || !info.is_dir) {
+        showToast("请选择存在的目录", true);
+        return;
+      }
+      setWorkdir(info.path, info);
+      return;
+    }
+    els.repoPickerTitle.textContent = "选择工作目录";
     els.repoPickerModal.hidden = false;
-    await loadRepoPicker(workdirPath);
+    await loadRepoPicker(workdirPath || defaultWorkdir);
   }
 
   async function chooseRepoPicker() {
@@ -848,12 +871,12 @@
     const list = (agents || []).filter((agent) => !agent.archived);
     const settings = (state && state.settings) || {};
     const frontMode = settings.front_mode === "relay" ? "只传达" : "自主";
-    const workMode = settings.work_mode === "autonomous" ? "自主" : "工作流";
+    const workMode = settings.work_mode === "discussion" ? "讨论" : "自主";
     const taskMap = new Map((tasks || []).map((task) => [task.task_id, task]));
     const key = JSON.stringify({
       agents: list,
       front_mode: settings.front_mode || "autonomous",
-      work_mode: settings.work_mode || "workflow",
+      work_mode: settings.work_mode || "autonomous",
       tasks: (tasks || []).map((task) => [task.task_id, task.description]),
     });
     if (key === lastAgentsKey && els.agents.childElementCount) return;
@@ -939,7 +962,7 @@
         select.className = "agent-thinking-select";
         select.title = isFront
           ? "Front 决策思考强度；Auto 默认 low"
-          : "Prototype 固定 max；这里设置 Engineering / Evolution";
+          : "当前 Agent 的思考强度；Auto 使用默认策略";
         const auto = document.createElement("option");
         auto.value = "auto";
         auto.textContent = isFront ? "Auto（low）" : "Auto";
@@ -1172,22 +1195,15 @@
       const work = document.createElement("span");
       work.className = task.work_mode === "autonomous"
         ? "tag auto"
-        : (task.work_mode === "workflow" ? "tag flow" : "tag");
+        : (task.work_mode === "discussion" ? "tag flow" : "tag");
       work.textContent = task.work_mode === "autonomous"
         ? "Work 自主"
-        : (task.work_mode === "workflow" ? "Work 工作流" : "Work 默认");
+        : (task.work_mode === "discussion" ? "Work 讨论" : "Work 默认");
       modes.appendChild(work);
       const iteration = document.createElement("span");
       iteration.className = "tag";
       iteration.textContent = `迭代 ${task.iteration || 1}`;
       modes.appendChild(iteration);
-      if (task.workspace_mode === "project") {
-        const project = document.createElement("span");
-        project.className = "tag";
-        project.textContent = "项目目录";
-        project.title = task.project_path || "";
-        modes.appendChild(project);
-      }
       card.appendChild(modes);
 
       const desc = document.createElement("div");
@@ -1222,6 +1238,7 @@
     rejected: { cls: "failed", label: "已拒绝", group: "failed" },
     guard_limit: { cls: "failed", label: "已暂停", group: "failed" },
     skipped_busy: { cls: "silent", label: "跳过", group: "silent" },
+    interrupted: { cls: "silent", label: "已中断", group: "silent" },
     running: { cls: "silent", label: "进行中", group: "silent" },
   };
 
@@ -1829,13 +1846,13 @@
     if (!state) return;
     const settings = state.settings || {};
     const frontMode = settings.front_mode === "relay" ? "只传达" : "自主";
-    const workAuto = settings.work_mode !== "workflow";
+    const workAuto = settings.work_mode !== "discussion";
     const frontAgent = (state.agents || []).find(
       (agent) => agent.agent_id === state.front_agent);
     const frontLabel = (frontAgent && frontAgent.name) || state.front_agent || "—";
     els.frontBadge.textContent = `Front: ${frontLabel} · ${frontMode}`;
     els.frontBadge.classList.toggle("front-relay", frontMode === "只传达");
-    els.workModeBadge.textContent = `Work: ${workAuto ? "自主" : "工作流"}`;
+    els.workModeBadge.textContent = `Work: ${workAuto ? "自主" : "讨论"}`;
     els.workModeBadge.classList.toggle("work-auto", workAuto);
     els.workModeBadge.classList.toggle("work-flow", !workAuto);
     els.runningBadge.textContent = `Running: ${state.running_jobs || 0}`;
@@ -2012,9 +2029,10 @@
     els.workspaceMenu.hidden = true;
     openRepoPicker();
   });
-  els.workspaceUseTask.addEventListener("click", () => {
+  els.workspaceUseDefault.addEventListener("click", async () => {
     els.workspaceMenu.hidden = true;
     setWorkdir("");
+    await initDefaultWorkdir();
   });
   document.addEventListener("click", (event) => {
     if (
@@ -2153,12 +2171,34 @@
     }
   });
   setupMic();
-  const savedWorkdir = localStorage.getItem("aieos.workdir") || "";
-  if (savedWorkdir) {
-    setWorkdir(savedWorkdir);
-    validateWorkdir(savedWorkdir);
-  }
+  workdirPath = localStorage.getItem("aieos.workdir") || "";
+  initDefaultWorkdir().then(() => {
+    if (workdirPath) validateWorkdir(workdirPath);
+  });
   loadPendingSubmission();
+  const desktopEvents = setupDesktopEvents();
   refresh();
-  setInterval(refresh, 1200);
+  setInterval(refresh, desktopEvents ? 5000 : 1200);
+
+  function setupDesktopEvents() {
+    const desktop = window.aieosDesktop;
+    if (!desktop || typeof desktop.onEngineEvent !== "function") {
+      return false;
+    }
+    let timer = null;
+    try {
+      desktop.onEngineEvent((payload) => {
+        const eventName = payload && payload.event;
+        if (eventName !== "snapshot" && eventName !== "change") return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = null;
+          refresh();
+        }, 60);
+      });
+      return true;
+    } catch (_error) {
+      return false;
+    }
+  }
 })();

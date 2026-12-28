@@ -112,6 +112,16 @@ TABLE_PRIVATE_LONG_TERM_MEMORY: Final = "agent_long_term_memory"
 TABLE_AGENT_ALARMS: Final = "agent_alarms"
 TABLE_AGENT_WAKEUP_RUNS: Final = "agent_wakeup_runs"
 
+# ---- Discussion Mode / Agent Forum ----
+#: 讨论区（scope=task 绑定 Task；scope=public 是公共论坛主题）。
+TABLE_DISCUSSION_THREADS: Final = "discussion_threads"
+#: 讨论区成员 + 每个 Agent 的未读 / 已唤醒游标。
+TABLE_DISCUSSION_MEMBERS: Final = "discussion_members"
+#: 讨论区帖子（append-only 顺序）。
+TABLE_DISCUSSION_POSTS: Final = "discussion_posts"
+#: 讨论唤醒审计（谁因为哪条帖子被唤醒）。
+TABLE_DISCUSSION_WAKE_RUNS: Final = "discussion_wake_runs"
+
 
 # ============================================================
 # 建表 SQL
@@ -1222,6 +1232,8 @@ SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
         created_by         TEXT NOT NULL,
         source_message_id  TEXT,
         conversation_id    TEXT,
+        kind               TEXT NOT NULL DEFAULT 'alarm',
+        context_json       TEXT NOT NULL DEFAULT '{}',
         created_at         TEXT NOT NULL,
         updated_at         TEXT NOT NULL
     )
@@ -1252,6 +1264,80 @@ SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_agent_wakeup_runs_agent "
     "ON agent_wakeup_runs (agent_id, started_at)",
+
+    # --------------------------------------------------------
+    # Discussion Mode / Agent Forum
+    # --------------------------------------------------------
+    """
+    CREATE TABLE IF NOT EXISTS discussion_threads (
+        thread_id      TEXT PRIMARY KEY,
+        scope          TEXT NOT NULL,
+        task_id        TEXT,
+        title          TEXT NOT NULL DEFAULT '',
+        owner_agent    TEXT NOT NULL,
+        status         TEXT NOT NULL DEFAULT 'open',
+        epoch          INTEGER NOT NULL DEFAULT 1,
+        reopened_at    TEXT,
+        created_at     TEXT NOT NULL,
+        updated_at     TEXT NOT NULL,
+        closed_at      TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_discussion_threads_task "
+    "ON discussion_threads (task_id)",
+    "CREATE INDEX IF NOT EXISTS idx_discussion_threads_scope "
+    "ON discussion_threads (scope, status, updated_at)",
+
+    """
+    CREATE TABLE IF NOT EXISTS discussion_members (
+        thread_id         TEXT NOT NULL,
+        agent_id          TEXT NOT NULL,
+        role_id           TEXT NOT NULL DEFAULT '',
+        invited_by        TEXT NOT NULL DEFAULT '',
+        joined_at         TEXT NOT NULL,
+        last_seen_seq     INTEGER NOT NULL DEFAULT 0,
+        last_notified_seq INTEGER NOT NULL DEFAULT 0,
+        turns             INTEGER NOT NULL DEFAULT 0,
+        seen_epoch        INTEGER NOT NULL DEFAULT 1,
+        recap_pending     INTEGER NOT NULL DEFAULT 0,
+        state             TEXT NOT NULL DEFAULT 'active',
+        PRIMARY KEY (thread_id, agent_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_discussion_members_agent "
+    "ON discussion_members (agent_id, state)",
+
+    """
+    CREATE TABLE IF NOT EXISTS discussion_posts (
+        post_id       TEXT PRIMARY KEY,
+        thread_id     TEXT NOT NULL,
+        seq           INTEGER NOT NULL,
+        author_agent  TEXT NOT NULL,
+        content       TEXT NOT NULL,
+        mentions_json TEXT NOT NULL DEFAULT '[]',
+        reply_to      TEXT,
+        created_at    TEXT NOT NULL,
+        UNIQUE (thread_id, seq)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_discussion_posts_thread "
+    "ON discussion_posts (thread_id, seq)",
+
+    """
+    CREATE TABLE IF NOT EXISTS discussion_wake_runs (
+        wakeup_id      TEXT PRIMARY KEY,
+        thread_id      TEXT NOT NULL,
+        agent_id       TEXT NOT NULL,
+        trigger_seq    INTEGER NOT NULL DEFAULT 0,
+        status         TEXT NOT NULL,
+        summary        TEXT NOT NULL DEFAULT '',
+        error          TEXT NOT NULL DEFAULT '',
+        created_at     TEXT NOT NULL,
+        finished_at    TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_discussion_wake_runs_agent "
+    "ON discussion_wake_runs (agent_id, created_at)",
 )
 
 
@@ -1386,6 +1472,19 @@ POST_MIGRATION_INDEXES: Final[tuple[str, ...]] = (
 #
 # 格式：表名 -> [(列名, 列定义), ...]
 COLUMN_MIGRATIONS: Final[dict] = {
+    # Agent 统一唤醒 / 讨论区上下文续接（2026-12-27）
+    "agent_alarms": [
+        ("kind", "TEXT NOT NULL DEFAULT 'alarm'"),
+        ("context_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ],
+    "discussion_threads": [
+        ("epoch", "INTEGER NOT NULL DEFAULT 1"),
+        ("reopened_at", "TEXT"),
+    ],
+    "discussion_members": [
+        ("seen_epoch", "INTEGER NOT NULL DEFAULT 1"),
+        ("recap_pending", "INTEGER NOT NULL DEFAULT 0"),
+    ],
     "commit_requests": [
         # Output Commit V1：区分输出仓库（tasks/<id> 子树）
         # 与项目仓库（未来直接修改项目）。
@@ -1566,6 +1665,14 @@ DATA_MIGRATIONS: Final[tuple] = (
         UPDATE ledger_transactions
            SET asset = 'AIC'
          WHERE asset = 'AI'
+        """,
+    ),
+    (
+        "讨论区分区：生活区 scope 由 public 迁为 life",
+        """
+        UPDATE discussion_threads
+           SET scope = 'life'
+         WHERE scope = 'public'
         """,
     ),
 )

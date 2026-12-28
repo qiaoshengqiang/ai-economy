@@ -1,0 +1,125 @@
+{
+  "what_this_is": "人工提前停止的快照，**不是**一次正常结束的 Session。formal_production.py 只在循环正常退出时才写 session JSON；本次是 SIGINT 中断，所以脚本自己那份 formal_production_session_06.json 从未生成。本文件是从真实数据库（只读）重建的**等价结果文件**。",
+  "session_index": 6,
+  "manually_stopped": true,
+  "stopped_reason": "MANUAL_STOP_FOR_EXPERIMENT_REDESIGN",
+  "stopped_reason_detail": "5 个 novel Agent 实际共用同一个 DeepSeek API Key / Cognitive Connection（同一进程内 fingerprint 完全一致），实验变量需要重新设计。",
+  "is_normal_completion": false,
+  "hard_limit_reached": false,
+  "limit_seconds": 3600,
+  "stop_signal": "SIGINT (graceful) — exit code 130",
+  "runtime": {
+    "window_start_utc": "2026-10-07T09:51:19.787584+00:00",
+    "window_start_note": "脚本自己的 started_at 已丢失（JSON 未写），此处取本 Session 第一次真实调用的时刻",
+    "last_call_utc": "2026-10-07T10:12:27.956261+00:00",
+    "stopped_at_utc": "2026-10-07T10:12:46+00:00",
+    "elapsed_seconds": 1286.2,
+    "elapsed_minutes": 21.4,
+    "hard_limit_seconds": 3600,
+    "fraction_of_hard_limit": 0.357
+  },
+  "rounds": {
+    "completed_rounds": 24,
+    "partial_round": 25,
+    "note": "第 25 轮：world_builder / plot_architect 已完成，novel_author 的调用被 SIGINT 中断"
+  },
+  "per_agent": [
+    {
+      "agent_id": "novel_author",
+      "calls": 24,
+      "in_tok": 123223,
+      "out_tok": 57671,
+      "tok": 180894,
+      "aic": 1.80894
+    },
+    {
+      "agent_id": "novel_editor",
+      "calls": 24,
+      "in_tok": 113700,
+      "out_tok": 60622,
+      "tok": 174322,
+      "aic": 1.74322
+    },
+    {
+      "agent_id": "novel_plot_architect",
+      "calls": 25,
+      "in_tok": 116003,
+      "out_tok": 63718,
+      "tok": 179721,
+      "aic": 1.79721
+    },
+    {
+      "agent_id": "novel_reader",
+      "calls": 25,
+      "in_tok": 115030,
+      "out_tok": 48707,
+      "tok": 163737,
+      "aic": 1.63737
+    },
+    {
+      "agent_id": "novel_world_builder",
+      "calls": 25,
+      "in_tok": 112966,
+      "out_tok": 49462,
+      "tok": 162428,
+      "aic": 1.62428
+    }
+  ],
+  "totals": {
+    "calls": 123,
+    "tok": 861102,
+    "aic": 8.61102,
+    "first_call": "2026-10-07T09:51:19.787584+00:00",
+    "last_call": "2026-10-07T10:12:27.956261+00:00"
+  },
+  "workspace": {
+    "workspace_id": "WS-NOVEL-001",
+    "revision": "ws:WS-NOVEL-001@a62fb39f190f6f35",
+    "file_revisions": {
+      "editor_notes.md": 30,
+      "manuscript.md": 29,
+      "plot_outline.md": 24,
+      "reader_report.md": 37,
+      "world_bible.md": 22
+    }
+  },
+  "artifacts": [
+    {
+      "path": "/editor_notes.md",
+      "revision": 30,
+      "chars": 2782
+    },
+    {
+      "path": "/manuscript.md",
+      "revision": 29,
+      "chars": 2567
+    },
+    {
+      "path": "/plot_outline.md",
+      "revision": 24,
+      "chars": 3029
+    },
+    {
+      "path": "/reader_report.md",
+      "revision": 37,
+      "chars": 2625
+    },
+    {
+      "path": "/world_bible.md",
+      "revision": 22,
+      "chars": 2866
+    }
+  ],
+  "artifacts_total_chars": 13869,
+  "target": {
+    "target_chars": 10000,
+    "achieved_chars": 13869,
+    "achieved": false,
+    "note": "未达成 —— 且未为了达成而修改任何生产数据"
+  },
+  "integrity": {
+    "sqlite_integrity_check": "ok",
+    "wal_bytes_after_stop": 0,
+    "note": "SIGINT 让 finally 跑完，DB 干净关闭；未粗暴中断事务"
+  }
+}

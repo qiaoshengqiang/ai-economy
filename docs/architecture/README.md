@@ -43,8 +43,9 @@
 | [implementation/WORK_ENGINE_NAMING_REFACTOR.md](implementation/WORK_ENGINE_NAMING_REFACTOR.md) | 中 | **Work 引擎语义改造 —— Solo ≠ 内置引擎 · 任务拓扑 / 执行引擎拆分**（`CURRENT`） | 改 Work 引擎 / UI 引擎标签 / Worker 命名时 |
 | [UI_COMMUNICATION_INTEGRATION.md](UI_COMMUNICATION_INTEGRATION.md) | 中 | **UI 通信接入 · Human↔Front · Front↔Worker · Task 生命周期 · Pi inbox/outbox**（Phase 1–4 `CURRENT`） | 做 UI / Front / Worker / Task 通信时 |
 | [TOOL_RUNTIME_V1_DESIGN.md](TOOL_RUNTIME_V1_DESIGN.md) | 中 | **受控代码执行 / 测试 · 公共只读工具库 · 独立 run 目录**（`CURRENT`） | 做代码执行 / 测试 / 工具时 |
-| [OUTPUT_COMMIT.md](OUTPUT_COMMIT.md) | 中 | **任务完成后提交到独立输出仓库 · manual / limited / auto**（`CURRENT`） | 做提交 / 交付 / 输出仓库时 |
-| [PROJECT_WORKDIR.md](PROJECT_WORKDIR.md) | 中 | **Project Workdir · 直接修改已有项目目录 · shadow snapshot · 项目锁**（Phase 1 `CURRENT`） | 做直接改项目 / 项目目录 / 项目锁时 |
+| [OUTPUT_COMMIT.md](OUTPUT_COMMIT.md) | 短 | **已移除（`REMOVED`）**：历史 Output Commit 设计 | 仅查历史时 |
+| [PROJECT_WORKDIR.md](PROJECT_WORKDIR.md) | 短 | **工作目录模型（简化版 `CURRENT`）**：默认 workspace/ 或用户选择目录 | 做工作目录 / 目录锁时 |
+| [DISCUSSION_MODE.md](DISCUSSION_MODE.md) | 中 | **讨论模式 + 公共论坛 + @ 唤醒**（`CURRENT`） | 做讨论模式 / 论坛 / 唤醒时 |
 | [PLATFORM_COMPATIBILITY.md](PLATFORM_COMPATIBILITY.md) | 中 | **平台支持矩阵 · PlatformAdapter 适配指南 · Windows 待办**（POSIX `CURRENT` / Windows `DESIGNED`） | 做 Windows / WSL 移植时 |
 | [PROMPT_WRITING_GUIDELINES.md](PROMPT_WRITING_GUIDELINES.md) | 短 | **Prompt 编写约定 · 事实边界优先 · 硬边界 / 软启发 · 变更流程**（`CURRENT`） | 写 / 改任何注入 LLM 的 prompt 时 |
 | [PROMPT_SPECIFICATION.md](PROMPT_SPECIFICATION.md) | 中 | **Prompt 编写注意点 · 分层 / 动作参数 / 正向约束 · 避免返工**（`DRAFT`，待确认） | 写 / 改 prompt，或设计新动作说明时 |

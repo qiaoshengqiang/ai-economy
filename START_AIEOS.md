@@ -23,6 +23,19 @@
 http://127.0.0.1:8000/
 ```
 
+### macOS 桌面客户端（Phase 0）
+
+也可以使用 Electron 桌面壳（不使用浏览器地址栏，自动托管 Python 引擎）：
+
+```bash
+cd desktop
+npm install
+npm run dev
+```
+
+如果 `./aieos` 已经运行，桌面端会优先连接已有引擎；否则会自动启动自己的
+Python 引擎。详见 [`desktop/README.md`](desktop/README.md)。
+
 停止：
 
 ```bash
@@ -93,10 +106,6 @@ AIEOS_PI_AGENTS=agent_b ./start_aieos.sh start
 # 换 Pi CLI 路径
 AIEOS_PI_CLI=/path/to/pi ./start_aieos.sh start
 
-# 启用独立输出仓库（manual / limited / auto）
-AIEOS_OUTPUT_REPO=/path/to/aieos-output \
-AIEOS_COMMIT_MODE=manual \
-./start_aieos.sh start
 ```
 
 新增的底层环境变量：
@@ -109,7 +118,6 @@ AIEOS_EXPORT_DIR
 AIEOS_PI_PROVIDER
 AIEOS_PI_MODEL
 AIEOS_PI_AGENT_DIR
-AIEOS_COMMIT_AUTO_MERGE
 ```
 
 也可以组合：

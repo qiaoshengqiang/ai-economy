@@ -29,8 +29,6 @@ providers:
     base_url: https://opencode.ai/inference/go/openai/v1
     timeout_seconds: 300
     request:
-      # 由 Runtime 按 conversation / task / alarm 传入稳定会话 ID。
-      # 静态 extra_headers 只能兜底，不能代替 per-conversation 会话。
       session_header: x-opencode-session
 models:
   deepseek_chat:
@@ -89,10 +87,13 @@ models:
     provider: opencode
     model_id: glm-5.3
     context_window: 1000000
-    max_output_tokens: 32768
+    max_output_tokens: 65536
     supports_reasoning: false
     thinking_levels:
     - 'off'
+    - high
+    - max
+    tool_call_format: standard
   opencode_kimi:
     provider: opencode
     model_id: kimi-k3
@@ -125,6 +126,42 @@ models:
     supports_reasoning: false
     thinking_levels:
     - 'off'
+  deepseek-v4.1flash:
+    provider: opencode
+    model_id: deepseek-v4.1-flash
+    context_window: 600000
+    max_output_tokens: 65536
+    supports_reasoning: true
+    supports_image_input: true
+    tool_call_format: dsml
+    thinking_levels:
+    - 'off'
+    - low
+    - high
+    - max
+  glm-5.3-flash:
+    provider: opencode
+    model_id: glm-5.3-flash
+    context_window: 600000
+    max_output_tokens: 65536
+    supports_reasoning: true
+    thinking_levels:
+    - 'off'
+    - low
+    - high
+    - max
+    tool_call_format: standard
+  hy4.1-flash:
+    provider: opencode
+    model_id: hy4-flash
+    context_window: 600000
+    max_output_tokens: 65536
+    supports_reasoning: true
+    thinking_levels:
+    - 'off'
+    - high
+    tool_call_format: standard
+    supports_image_input: true
 credentials:
   deepseek_key_a:
     env: DEEPSEEK_KEY_AGENT_A
@@ -144,3 +181,5 @@ credentials:
     env: BAILIAN_KEY_AGENT_E
   opencode_key:
     env: OPENCODE_KEY
+  deepseek_key_o:
+    env: DEEPSEEK_KEY_AGENT_O

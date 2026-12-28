@@ -26,6 +26,18 @@ def _task_ids(value: Any) -> List[str]:
     return out
 
 
+def _parse_context(value: Any) -> Dict[str, Any]:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+        return dict(parsed) if isinstance(parsed, Mapping) else {}
+    return {}
+
+
 @dataclass
 class Alarm:
     alarm_id: str
@@ -46,6 +58,8 @@ class Alarm:
     created_by: str = ""
     source_message_id: str = ""
     conversation_id: str = ""
+    kind: str = "alarm"
+    context: Dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
 
@@ -75,6 +89,8 @@ class Alarm:
             created_by=str(data.get("created_by") or ""),
             source_message_id=str(data.get("source_message_id") or ""),
             conversation_id=str(data.get("conversation_id") or ""),
+            kind=str(data.get("kind") or "alarm"),
+            context=_parse_context(data.get("context_json")),
             created_at=str(data.get("created_at") or ""),
             updated_at=str(data.get("updated_at") or ""),
         )
@@ -98,6 +114,8 @@ class Alarm:
             "created_by": self.created_by,
             "source_message_id": self.source_message_id,
             "conversation_id": self.conversation_id,
+            "kind": self.kind,
+            "context": dict(self.context),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -120,6 +138,7 @@ class WakeupEvent:
     fire_count: int = 0
     max_runs: Optional[int] = None
     expires_at: str = ""
+    context: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_alarm(
@@ -131,6 +150,7 @@ class WakeupEvent:
         return cls(
             wakeup_id=alarm.alarm_id,
             agent_id=alarm.agent_id,
+            kind=str(getattr(alarm, "kind", "") or "alarm"),
             reason=alarm.reason,
             instruction=alarm.instruction,
             created_by=alarm.created_by,
@@ -141,6 +161,7 @@ class WakeupEvent:
             fire_count=alarm.fire_count + 1,
             max_runs=alarm.max_runs,
             expires_at=alarm.expires_at,
+            context=dict(getattr(alarm, "context", {}) or {}),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -158,6 +179,7 @@ class WakeupEvent:
             "fire_count": self.fire_count,
             "max_runs": self.max_runs,
             "expires_at": self.expires_at,
+            "context": dict(self.context),
         }
 
 

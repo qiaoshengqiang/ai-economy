@@ -11,6 +11,9 @@
     life.max_tokens_per_turn     单次 Life Turn 的输出上限
     life.max_cost_per_turn       单次 Life Turn 的成本告警线
     life.max_conversation_turns  单个 conversation 最多自动回复轮数
+    life.cycle_interval_seconds  生活层循环闹钟间隔（秒，0=不创建；默认 300）
+    life.thinking_mode           生活层唤醒思考强度：off（默认关闭思考）/
+                                 follow（跟随 UI 上该 Agent 的思考强度设置）
     life.allowed_actions         Life Turn 允许的动作
 
 默认 `enabled=False`：升级后不会让所有 Agent 突然开始烧 token。
@@ -25,6 +28,8 @@ from typing import Any, Mapping, Tuple
 LIFE_ACTIONS: Tuple[str, ...] = (
     # 原有：消息 / 闹钟
     "message_send",
+    # 经济：Agent 之间转账（余额 > 0 时）
+    "transfer",
     "alarm_create",
     "alarm_list",
     "alarm_cancel",
@@ -36,6 +41,21 @@ LIFE_ACTIONS: Tuple[str, ...] = (
     # 外部信息（只读）
     "web_search",
     "web_fetch",
+    # 公共论坛（按需浏览 + @ 唤醒）
+    "forum_list",
+    "forum_read",
+    "forum_thread_create",
+    "forum_post",
+    # 统一讨论区：按需查看/回帖 + 参与者只读工作目录 + 自设下次唤醒
+    "discussion_list",
+    "discussion_read",
+    "discussion_post",
+    "discussion_create",
+    "discussion_wake_set",
+    "discussion_wake_cancel",
+    "project_list",
+    "project_read",
+    "project_read_image",
     # 私有空间
     "private_list",
     "private_read",
@@ -84,6 +104,13 @@ def _as_float(value: Any, default: float, *, minimum: float = 0.0) -> float:
     return max(minimum, parsed)
 
 
+def _as_thinking_mode(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if text in ("follow", "follow_ui", "ui"):
+        return "follow"
+    return "off"
+
+
 @dataclass(frozen=True)
 class LifePolicy:
     enabled: bool = False
@@ -96,6 +123,8 @@ class LifePolicy:
     max_cost_per_turn: float = 1.0
     max_conversation_turns: int = 6
     reply_max_chars: int = 4000
+    cycle_interval_seconds: int = 300
+    thinking_mode: str = "off"
     allowed_actions: Tuple[str, ...] = DEFAULT_ALLOWED_ACTIONS
 
     @classmethod
@@ -145,6 +174,9 @@ class LifePolicy:
                 raw.get("max_conversation_turns"), 6, minimum=1),
             reply_max_chars=_as_int(
                 raw.get("reply_max_chars"), 4000, minimum=100),
+            cycle_interval_seconds=_as_int(
+                raw.get("cycle_interval_seconds"), 300, minimum=0),
+            thinking_mode=_as_thinking_mode(raw.get("thinking_mode")),
             allowed_actions=allowed,
         )
 
@@ -165,6 +197,8 @@ class LifePolicy:
             "max_cost_per_turn": self.max_cost_per_turn,
             "max_conversation_turns": self.max_conversation_turns,
             "reply_max_chars": self.reply_max_chars,
+            "cycle_interval_seconds": self.cycle_interval_seconds,
+            "thinking_mode": self.thinking_mode,
             "allowed_actions": list(self.allowed_actions),
         }
 

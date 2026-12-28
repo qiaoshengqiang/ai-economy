@@ -153,6 +153,25 @@ def test_agent_thinking_round_trip(tmp_path):
     assert data["agent_thinking"] == {"agent_c": "low"}
 
 
+def test_agent_thinking_update_is_partial(tmp_path):
+    path = tmp_path / "ui_settings.json"
+    controller = _controller(tmp_path)
+    try:
+        controller.update_settings(agent_thinking={"agent_b": "high"})
+        controller.update_settings(agent_thinking={"agent_c": "off"})
+        # 只更新 agent_c，不能把 agent_b 重置成 auto
+        assert controller.settings_dict()["agent_thinking"] == {
+            "agent_b": "high", "agent_c": "off"}
+        # 单个 Agent 设为 auto 只移除它自己
+        controller.update_settings(agent_thinking={"agent_b": "auto"})
+        assert controller.settings_dict()["agent_thinking"] == {
+            "agent_c": "off"}
+    finally:
+        controller.close()
+    data = json.loads(path.read_text("utf-8"))
+    assert data["agent_thinking"] == {"agent_c": "off"}
+
+
 def test_pi_timeout_switch_round_trip(tmp_path):
     path = tmp_path / "ui_settings.json"
     controller = _controller(tmp_path)
@@ -181,16 +200,22 @@ def test_work_mode_round_trip(tmp_path):
     controller = _controller(tmp_path)
     try:
         assert controller.settings_dict()["work_mode"] == "autonomous"
-        controller.update_settings(work_mode="workflow")
-        assert controller.settings_dict()["work_mode"] == "workflow"
+        controller.update_settings(work_mode="discussion")
+        assert controller.settings_dict()["work_mode"] == "discussion"
     finally:
         controller.close()
 
     data = json.loads(path.read_text("utf-8"))
-    assert data["work_mode"] == "workflow"
+    assert data["work_mode"] == "discussion"
     reloaded = _controller(tmp_path)
     try:
-        assert reloaded.settings_dict()["work_mode"] == "workflow"
+        assert reloaded.settings_dict()["work_mode"] == "discussion"
+        try:
+            reloaded.update_settings(work_mode="workflow")
+        except ValueError as exc:
+            assert "work_mode" in str(exc)
+        else:
+            raise AssertionError("workflow mode should be rejected")
         try:
             reloaded.update_settings(work_mode="unknown")
         except ValueError as exc:
@@ -199,6 +224,16 @@ def test_work_mode_round_trip(tmp_path):
             raise AssertionError("unknown work_mode should fail")
     finally:
         reloaded.close()
+
+
+def test_legacy_workflow_setting_migrates_to_autonomous(tmp_path):
+    path = tmp_path / "ui_settings.json"
+    path.write_text(json.dumps({"work_mode": "workflow"}), encoding="utf-8")
+    controller = _controller(tmp_path)
+    try:
+        assert controller.settings_dict()["work_mode"] == "autonomous"
+    finally:
+        controller.close()
 
 
 def test_front_agent_cannot_be_disabled(tmp_path):
@@ -382,33 +417,23 @@ def test_front_thinking_setting_updates_decision_policy(tmp_path):
         controller.close()
 
 
-def test_commit_settings_round_trip(tmp_path):
+def test_commit_settings_are_removed(tmp_path):
     path = tmp_path / "ui_settings.json"
+    path.write_text(json.dumps({
+        "commit_mode": "auto",
+        "commit_output_repo": "/tmp/out",
+        "commit_base_ref": "main",
+        "commit_auto_merge": True,
+    }), encoding="utf-8")
     controller = _controller(tmp_path)
     try:
-        assert controller.settings_dict()["commit_mode"] == "manual"
-        controller.update_settings(
-            commit_mode="limited",
-            commit_output_repo=str(tmp_path / "output"),
-            commit_base_ref="trunk",
-            commit_auto_merge=True,
-        )
-        assert controller.settings_dict()["commit_mode"] == "limited"
-        assert controller.commit_output_repo == str(tmp_path / "output")
-        assert controller.commit_base_ref == "trunk"
-        assert controller.commit_auto_merge is True
+        settings = controller.settings_dict()
+        assert "commit_mode" not in settings
+        assert "commit_output_repo" not in settings
+        assert not hasattr(controller, "commit_service")
+        controller.update_settings(timezone="UTC")
     finally:
         controller.close()
-
-    data = json.loads(path.read_text("utf-8"))
-    assert data["commit_mode"] == "limited"
-    assert data["commit_auto_merge"] is True
-    reloaded = _controller(tmp_path)
-    try:
-        assert reloaded.settings_dict()["commit_mode"] == "limited"
-        assert reloaded.commit_output_repo == str(tmp_path / "output")
-    finally:
-        reloaded.close()
 
 
 def test_timezone_defaults_to_beijing_and_persists(tmp_path):
@@ -481,3 +506,17 @@ def test_front_inspect_limit_round_trip(tmp_path):
 
     data = json.loads(path.read_text("utf-8"))
     assert data["front_max_inspect"] == 12
+
+
+def test_settings_snapshot_exposes_agent_system_prompt(tmp_path):
+    controller = _controller(tmp_path)
+    try:
+        snapshot = controller.settings_snapshot()
+        facts = {
+            item["agent_id"]: item for item in snapshot["agents"]
+        }
+        assert "system_prompt" in facts["agent_b"]
+        # 真实 config 里的 Agent 提示词由 snapshot 原样返回，供 UI 编辑。
+        assert "小博" in facts["agent_b"]["system_prompt"]
+    finally:
+        controller.close()

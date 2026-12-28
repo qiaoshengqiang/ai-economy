@@ -240,7 +240,7 @@ AIEOS_PORT=9000 ./aieos start
 | task_root | `AIEOS_TASK_ROOT` |
 | export_dir | `AIEOS_EXPORT_DIR` |
 
-`start_aieos.sh` 原有的 `AIEOS_PI_AGENTS`、`AIEOS_COMMIT_MODE` 等仍然可用。
+`start_aieos.sh` 原有的 `AIEOS_PI_AGENTS`、`AIEOS_TASK_ROOT` 等仍然可用。
 
 ---
 

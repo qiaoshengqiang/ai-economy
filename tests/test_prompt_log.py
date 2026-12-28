@@ -81,7 +81,8 @@ def test_brain_logs_final_messages_and_system(tmp_path):
     assert record["agent_id"] == "agent_a"
     assert record["task_id"] == "task_1"
     assert record["phase"] == "work"
-    assert record["system"] == "SYSTEM-MARKER"
+    assert "AIEOS 世界与创造者态度" in record["system"]
+    assert "SYSTEM-MARKER" in record["system"]
     assert record["messages"][0]["content"] == "USER-MARKER"
 
 

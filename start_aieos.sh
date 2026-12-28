@@ -17,8 +17,7 @@
 # 可用环境变量覆盖：
 #   AIEOS_PORT / AIEOS_HOST / AIEOS_DB / AIEOS_PI_AGENTS / AIEOS_PI_CLI
 #   AIEOS_PI_PROVIDER / AIEOS_PI_MODEL / AIEOS_PI_AGENT_DIR
-#   AIEOS_COMMIT_MODE / AIEOS_OUTPUT_REPO / AIEOS_COMMIT_BASE_REF
-#   AIEOS_COMMIT_AUTO_MERGE / AIEOS_TASK_ROOT / AIEOS_EXPORT_DIR
+#   AIEOS_TASK_ROOT / AIEOS_EXPORT_DIR
 #   AIEOS_LOG / AIEOS_PID_FILE
 #
 # 日常推荐入口：./aieos
@@ -45,10 +44,6 @@ PI_CLI="$(abs_path "${AIEOS_PI_CLI:-$ROOT/experiments/pi_compare/pi_node/node_mo
 PI_PROVIDER="${AIEOS_PI_PROVIDER:-}"
 PI_MODEL="${AIEOS_PI_MODEL:-}"
 PI_AGENT_DIR="$(abs_path "${AIEOS_PI_AGENT_DIR:-}")"
-COMMIT_MODE="${AIEOS_COMMIT_MODE:-manual}"
-OUTPUT_REPO="${AIEOS_OUTPUT_REPO:-}"
-COMMIT_BASE_REF="${AIEOS_COMMIT_BASE_REF:-main}"
-COMMIT_AUTO_MERGE="${AIEOS_COMMIT_AUTO_MERGE:-0}"
 DB="$(abs_path "${AIEOS_DB:-}")"
 TASK_ROOT="$(abs_path "${AIEOS_TASK_ROOT:-}")"
 EXPORT_DIR="$(abs_path "${AIEOS_EXPORT_DIR:-}")"
@@ -141,18 +136,11 @@ start_service() {
     --pi-cli "$PI_CLI"
     --pi-provider "$PI_PROVIDER"
     --pi-model "$PI_MODEL"
-    --commit-mode "$COMMIT_MODE"
-    --output-repo "$OUTPUT_REPO"
-    --commit-base-ref "$COMMIT_BASE_REF"
   )
   [ -n "$PI_AGENT_DIR" ] && args+=(--pi-agent-dir "$PI_AGENT_DIR")
   [ -n "$DB" ] && args+=(--db "$DB")
   [ -n "$TASK_ROOT" ] && args+=(--task-root "$TASK_ROOT")
   [ -n "$EXPORT_DIR" ] && args+=(--export-dir "$EXPORT_DIR")
-  case "$COMMIT_AUTO_MERGE" in
-    1|true|TRUE|yes|YES|on|ON) args+=(--commit-auto-merge) ;;
-  esac
-
   nohup "$PYTHON" -m ui.server "${args[@]}" \
     >"$LOG" 2>&1 &
   pid=$!

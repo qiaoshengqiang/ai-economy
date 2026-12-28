@@ -5,7 +5,7 @@
   · 管理进程级启动参数（runs/ui/launcher.json）
   · 复用 start_aieos.sh 的 PID / 端口 / 健康检查
 
-不管理 UI 运行设置（front_agent / pi_agents / commit_mode 等）；
+不管理 UI 运行设置（front_agent / pi_agents 等）；
 它们仍以 runs/ui/ui_settings.json 为权威，由设置页修改。
 """
 
@@ -18,9 +18,11 @@ import socket
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -502,7 +504,6 @@ class Launcher:
             return
         for key in (
             "front_agent", "pi_work_agents", "work_mode", "front_mode",
-            "commit_mode", "commit_output_repo",
         ):
             if key in ui:
                 value = ui[key]
@@ -526,6 +527,173 @@ def _launcher_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--save", action="store_true",
         help="把本次参数写入 launcher.json")
+
+
+_TRIGGER_LABELS = {
+    "life_cycle": "周期唤醒",
+    "message": "收到消息",
+    "discussion": "讨论唤醒",
+    "alarm": "普通闹钟",
+}
+_OUTCOME_LABELS = {
+    "replied": "有动作/回复",
+    "no_notify": "no_op",
+    "notified": "已动作",
+    "dispatched": "已派发",
+    "no_op": "no_op",
+    "skipped_busy": "忙碌跳过",
+    "cancelled": "已取消",
+    "interrupted": "已中断",
+    "rejected": "已拒绝",
+    "failed": "失败",
+}
+
+
+def _life_time(value: str, timezone_name: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return "—"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    try:
+        tz = ZoneInfo(str(timezone_name or "UTC"))
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = timezone.utc
+    return parsed.astimezone(tz).strftime("%H:%M:%S")
+
+
+def _format_life_log(data: Dict[str, Any]) -> str:
+    """把 /api/life-log 响应格式化成按 Agent 分组的文本。"""
+    lines: List[str] = []
+    lines.append(
+        f"AIEOS 生活日志 · {data.get('date', '')}（{data.get('timezone', '')}）")
+    totals = data.get("totals") or {}
+    lines.append(
+        "总计：{runs} 次唤醒 · 回帖 {posts} · 新主题 {threads} · 消息 {msgs}"
+        " · 设置唤醒 {wake_set} · tokens {tokens} · AIC {cost:.6f}".format(
+            runs=int(totals.get("runs") or 0),
+            posts=int(totals.get("posts") or 0),
+            threads=int(totals.get("threads_created") or 0),
+            msgs=int(totals.get("messages_sent") or 0),
+            wake_set=int(totals.get("wake_set") or 0),
+            tokens=int(totals.get("tokens") or 0),
+            cost=float(totals.get("cost_ai") or 0.0),
+        ))
+    triggers = data.get("trigger") or "all"
+    agent_filter = data.get("agent_id") or "all"
+    if triggers != "all" or agent_filter != "all":
+        lines.append(f"筛选：agent={agent_filter} trigger={triggers}")
+    agents = data.get("agents") or []
+    if not agents:
+        lines.append("（当天没有生活层唤醒记录）")
+        return "\n".join(lines)
+    for agent in agents:
+        summary = agent.get("summary") or {}
+        lines.append("")
+        lines.append(
+            f"== {agent.get('name') or agent.get('agent_id')} "
+            f"({agent.get('agent_id')}) · {int(summary.get('runs') or 0)} 次唤醒 ==")
+        lines.append(
+            "   回帖 {p} · 新主题 {t} · 消息 {m} · 设置唤醒 {w} · "
+            "tokens {tok} · AIC {cost:.6f}".format(
+                p=int(summary.get("posts") or 0),
+                t=int(summary.get("threads_created") or 0),
+                m=int(summary.get("messages_sent") or 0),
+                w=int(summary.get("wake_set") or 0),
+                tok=int(summary.get("tokens") or 0),
+                cost=float(summary.get("cost_ai") or 0.0),
+            ))
+        for run in agent.get("runs") or []:
+            trigger = str(run.get("trigger_kind") or "")
+            outcome = str(run.get("outcome") or "")
+            summary_text = str(
+                run.get("action_summary") or run.get("summary") or "").strip()
+            lines.append(
+                "  {time} | {trigger} | {outcome} | {summary}".format(
+                    time=_life_time(
+                        str(run.get("started_at") or ""),
+                        str(data.get("timezone") or "")),
+                    trigger=_TRIGGER_LABELS.get(trigger, trigger or "—"),
+                    outcome=_OUTCOME_LABELS.get(outcome, outcome or "—"),
+                    summary=summary_text or "—",
+                ))
+            for action in run.get("actions") or []:
+                mark = "✓" if action.get("ok") else "✗"
+                text = str(action.get("summary") or action.get("type") or "")
+                if not action.get("ok") and action.get("error"):
+                    text += f"（{action.get('error')}）"
+                lines.append(f"      {mark} {text}")
+            for read in run.get("reads") or []:
+                path = str(read.get("path") or "")
+                lines.append(
+                    "      · 查看 {type}{path}".format(
+                        type=read.get("type") or "",
+                        path=f" {path}" if path else ""))
+            if run.get("warnings"):
+                lines.append(
+                    "      · 提示：" + "; ".join(
+                        str(w) for w in run["warnings"][:3]))
+            if run.get("errors"):
+                lines.append(
+                    "      ! " + "; ".join(str(e) for e in run["errors"][:3]))
+    return "\n".join(lines)
+
+
+def _format_life_log_detail(data: Dict[str, Any]) -> str:
+    activity = data.get("activity") or {}
+    detail = activity.get("detail") or {}
+    lines = [
+        f"run_id: {activity.get('run_id', '')}",
+        f"agent: {activity.get('agent_id', '')}",
+        f"trigger: {_TRIGGER_LABELS.get(data.get('trigger_kind') or '', data.get('trigger_kind') or '')}",
+        f"outcome: {activity.get('outcome', '')}",
+        f"summary: {activity.get('summary', '')}",
+        f"started_at: {activity.get('started_at', '')}",
+        f"finished_at: {activity.get('finished_at', '')}",
+    ]
+    if detail.get("reply"):
+        lines.append(f"reply: {detail.get('reply')}")
+    trace = data.get("trace")
+    if not isinstance(trace, list):
+        trace = detail.get("trace") if isinstance(
+            detail.get("trace"), list) else []
+    for event in trace:
+        kind = str((event or {}).get("kind") or "")
+        if kind == "llm":
+            lines.append(
+                f"llm #{event.get('seq')}: "
+                f"model={event.get('model', '')} "
+                f"finish={event.get('finish_reason', '')} "
+                f"tokens={event.get('tokens', 0)} "
+                f"error={event.get('error', '')}")
+            if event.get("reasoning"):
+                lines.append("reasoning:\n" + str(event.get("reasoning")))
+            lines.append("content:\n" + str(event.get("content") or ""))
+        else:
+            lines.append(
+                f"{kind} #{event.get('seq')}: type={event.get('type', '')} "
+                f"ok={event.get('ok')} error={event.get('error', '')}")
+            if event.get("output") is not None:
+                lines.append("output: " + json.dumps(
+                    event.get("output"), ensure_ascii=False, default=str))
+    for action in detail.get("actions") or []:
+        if trace:
+            break
+        lines.append("action: " + json.dumps(
+            action, ensure_ascii=False, default=str))
+    if detail.get("warnings"):
+        lines.append("warnings: " + json.dumps(
+            detail.get("warnings"), ensure_ascii=False, default=str))
+    if detail.get("errors"):
+        lines.append("errors: " + json.dumps(
+            detail.get("errors"), ensure_ascii=False, default=str))
+    if detail.get("raw_output"):
+        lines.append("raw_output:\n" + str(detail.get("raw_output")))
+    return "\n".join(lines)
 
 
 def _overrides(args: argparse.Namespace) -> Dict[str, Any]:
@@ -571,6 +739,16 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("open", help="打开 AIEOS 界面")
     sub.add_parser("doctor", help="检查启动环境与配置")
+
+    life_log = sub.add_parser(
+        "life-log", help="查看 Agent 每日生活层唤醒日志")
+    life_log.add_argument("--date", default="", help="YYYY-MM-DD（默认今天）")
+    life_log.add_argument("--agent", default="all", help="Agent ID 或 all")
+    life_log.add_argument(
+        "--trigger", default="all",
+        choices=("all", "life_cycle", "message", "discussion", "alarm"))
+    life_log.add_argument("--run", default="", help="查看单条 run 详情")
+    life_log.add_argument("--json", action="store_true")
 
     config = sub.add_parser("config", help="管理启动参数")
     config_sub = config.add_subparsers(dest="config_command")
@@ -645,6 +823,55 @@ def _print_status(status: Dict[str, Any]) -> None:
         print("AIEOS 当前没有运行。")
 
 
+def _life_log_command(launcher: Launcher, args: argparse.Namespace) -> int:
+    status = launcher.status()
+    if not status["running"]:
+        print("AIEOS 当前没有运行；请先启动后再查看生活日志。", file=sys.stderr)
+        return 1
+    base = str(status["url"] or "").rstrip("/")
+    if not base:
+        print("无法确定 AIEOS 服务地址。", file=sys.stderr)
+        return 1
+    if args.run:
+        url = f"{base}/api/life-log/run/{urllib.parse.quote(args.run)}"
+    else:
+        params: Dict[str, str] = {}
+        if args.date:
+            params["date"] = args.date
+        if args.agent and args.agent != "all":
+            params["agent_id"] = args.agent
+        if args.trigger and args.trigger != "all":
+            params["trigger"] = args.trigger
+        suffix = ("?" + urllib.parse.urlencode(params)) if params else ""
+        url = f"{base}/api/life-log{suffix}"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+            message = str(body.get("error") or exc.reason)
+        except Exception:                                     # noqa: BLE001
+            message = str(exc.reason)
+        print(f"❌ 读取生活日志失败：{message}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        print(f"❌ 读取生活日志失败：{exc}", file=sys.stderr)
+        return 1
+    if not payload.get("ok"):
+        print(
+            f"❌ 读取生活日志失败：{payload.get('error') or 'unknown'}",
+            file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    elif args.run:
+        print(_format_life_log_detail(payload))
+    else:
+        print(_format_life_log(payload))
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
     launcher = Launcher()
@@ -672,6 +899,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return launcher.open_browser()
         if args.command == "doctor":
             return launcher.doctor()
+        if args.command == "life-log":
+            return _life_log_command(launcher, args)
         if args.command == "config":
             if args.config_command in (None, "show"):
                 launcher.config_summary()

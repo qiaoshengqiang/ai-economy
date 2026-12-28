@@ -83,9 +83,11 @@ class AlarmService:
         task_status_fn: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
         guard_max_per_agent: int = 0,
         guard_max_total: int = 0,
+        coordinator: Optional[Any] = None,
     ) -> None:
         self.store = store
         self.dispatcher = dispatcher
+        self.coordinator = coordinator
         self.min_interval_seconds = max(1, int(min_interval_seconds))
         self.max_active_per_agent = max(1, int(max_active_per_agent))
         self.task_status_fn = task_status_fn
@@ -142,6 +144,9 @@ class AlarmService:
         source_message_id: str = "",
         conversation_id: str = "",
         created_by: str = "",
+        kind: str = "alarm",
+        context: Optional[Dict[str, Any]] = None,
+        allow_duplicate: bool = False,
     ) -> Dict[str, Any]:
         key = str(agent_id or "").strip()
         if not key:
@@ -154,6 +159,7 @@ class AlarmService:
         if not text_instruction:
             raise ValueError("alarm_create 需要 instruction")
 
+        alarm_kind = str(kind or "alarm").strip() or "alarm"
         tasks = self._normalize_tasks(task_ids)
         kind = str(schedule or "").strip().lower()
         # Agent 只给 interval_seconds 时，语义已经明确是周期闹钟。
@@ -218,7 +224,7 @@ class AlarmService:
             raise ValueError("expires_at 必须是未来时间")
 
         dedupe = str(dedupe_key or "").strip()
-        if dedupe:
+        if dedupe and not allow_duplicate:
             existing = self.store.find_dedupe(key, dedupe)
             if existing is not None:
                 return existing.to_dict()
@@ -242,9 +248,101 @@ class AlarmService:
             source_message_id=str(source_message_id or ""),
             conversation_id=str(conversation_id or ""),
             created_by=creator,
+            kind=alarm_kind,
+            context=dict(context or {}),
         )
         self._signal()
         return alarm.to_dict()
+
+    def cancel_dedupe(self, agent_id: str, dedupe_key: str) -> int:
+        """按 (agent_id, dedupe_key) 取消活动闹钟（系统内部替换/清理用）。"""
+        removed = self.store.cancel_dedupe(agent_id, dedupe_key)
+        if removed:
+            self._signal()
+        return removed
+
+    def find_active_dedupe(
+        self, agent_id: str, dedupe_key: str,
+    ) -> Optional[Alarm]:
+        """查找尚未开始执行的 ACTIVE 去重闹钟（不含 RUNNING/PAUSED）。"""
+        key = str(dedupe_key or "").strip()
+        if not key:
+            return None
+        return self.store.find_active_dedupe(agent_id, key)
+
+    def update_active_dedupe(
+        self,
+        agent_id: str,
+        dedupe_key: str,
+        *,
+        reason: Optional[str] = None,
+        instruction: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
+        delay_seconds: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """合并更新一个 ACTIVE 去重闹钟：只提前触发时间，绝不推迟。"""
+        key = str(dedupe_key or "").strip()
+        if not key:
+            return None
+        current = self.store.find_active_dedupe(agent_id, key)
+        if current is None:
+            return None
+        next_fire_at: Optional[str] = None
+        if delay_seconds is not None:
+            try:
+                delay_value = max(1, int(delay_seconds))
+            except (TypeError, ValueError):
+                delay_value = 1
+            candidate = datetime.now(timezone.utc) + timedelta(
+                seconds=delay_value)
+            try:
+                existing = _parse_iso(current.next_fire_at)
+            except Exception:                                 # noqa: BLE001
+                existing = None
+            if existing is None or candidate < existing:
+                next_fire_at = _iso(candidate)
+        updated = self.store.update_active_dedupe(
+            agent_id,
+            key,
+            reason=reason,
+            instruction=instruction,
+            context=context,
+            next_fire_at=next_fire_at,
+        )
+        if updated is not None:
+            self._signal()
+            return updated.to_dict()
+        return None
+
+    def cancel_discussion_thread(self, thread_id: str) -> int:
+        """取消某个讨论区的全部 discussion 闹钟。"""
+        tid = str(thread_id or "").strip()
+        if not tid:
+            return 0
+        removed = 0
+        for alarm in self.store.list_active_by_kind("discussion"):
+            if str((alarm.context or {}).get("thread_id") or "") != tid:
+                continue
+            if self.store.cancel(alarm.agent_id, alarm.alarm_id):
+                removed += 1
+        if removed:
+            self._signal()
+        return removed
+
+    def cancel_discussion_member(self, thread_id: str, agent_id: str) -> int:
+        tid = str(thread_id or "").strip()
+        aid = str(agent_id or "").strip()
+        removed = 0
+        for alarm in self.store.list_active_by_kind("discussion"):
+            if alarm.agent_id != aid:
+                continue
+            if str((alarm.context or {}).get("thread_id") or "") != tid:
+                continue
+            if self.store.cancel(alarm.agent_id, alarm.alarm_id):
+                removed += 1
+        if removed:
+            self._signal()
+        return removed
 
     def list(self, agent_id: str, *, include_inactive: bool = False) -> List[Dict[str, Any]]:
         """列出**被唤醒者**自己的闹钟。"""
@@ -369,7 +467,7 @@ class AlarmService:
             wakeup_id=alarm.alarm_id,
             agent_id=alarm.agent_id,
             scheduled_for=scheduled_for,
-            kind="alarm",
+            kind=str(getattr(alarm, "kind", "") or "alarm"),
         )
         if run_id is None:
             # 唯一约束说明这个到期时刻已经有过 run；不再重复唤醒，
@@ -397,6 +495,43 @@ class AlarmService:
 
         event = WakeupEvent.from_alarm(
             alarm, tasks=self._task_snapshot(alarm.task_ids))
+        if self.coordinator is None:
+            self._execute_alarm(alarm, event, run_id, scheduled_for)
+            return
+        future = self.coordinator.submit(
+            alarm.agent_id,
+            self._execute_alarm,
+            alarm,
+            event,
+            run_id,
+            scheduled_for,
+        )
+        if future is None:
+            # 引擎正在关闭：留下 RUNNING 状态，由下次启动 recover_running 恢复。
+            self.store.finish_run(
+                run_id,
+                outcome="cancelled",
+                summary="runtime_stopping",
+            )
+            return
+
+    def _execute_alarm(
+        self,
+        alarm: Alarm,
+        event: WakeupEvent,
+        run_id: str,
+        scheduled_for: str,
+    ) -> None:
+        """在 worker 线程中执行一个已认领的 alarm。"""
+        _ = scheduled_for
+        latest = self.store.get(alarm.alarm_id)
+        if latest is None or str(latest.status) == "CANCELLED":
+            self.store.finish_run(
+                run_id,
+                outcome="cancelled",
+                summary="alarm_cancelled",
+            )
+            return
         try:
             result = self.dispatcher.dispatch(event)
         except Exception as exc:                              # noqa: BLE001
@@ -407,6 +542,8 @@ class AlarmService:
                 summary=f"{type(exc).__name__}: {exc}")
         detail: Dict[str, Any] = {
             "alarm_id": alarm.alarm_id,
+            "alarm_kind": str(getattr(alarm, "kind", "") or "alarm"),
+            "context": dict(getattr(alarm, "context", {}) or {}),
             "task_ids": list(alarm.task_ids),
             "fire_count": alarm.fire_count + 1,
         }
@@ -419,7 +556,28 @@ class AlarmService:
             job_id=result.job_id,
             detail=detail,
         )
+        # 讨论唤醒遇到 Agent 正忙时不丢失：保持 ACTIVE，稍后重试。
+        # 普通一次性闹钟仍沿用原语义（skipped_busy 后完成）。
+        if (result.outcome == "skipped_busy"
+                and str(getattr(alarm, "kind", "") or "") == "discussion"):
+            self._retry_later(alarm, now=utc_now_iso(), delay_seconds=5)
+            return
         self._reschedule(alarm, now=utc_now_iso())
+
+    def _retry_later(
+        self, alarm: Alarm, *, now: str, delay_seconds: int = 5,
+    ) -> None:
+        base = _parse_iso(now) or datetime.now(timezone.utc)
+        next_at = base + timedelta(seconds=max(1, int(delay_seconds)))
+        self.store.reschedule(
+            alarm.alarm_id,
+            status="ACTIVE",
+            next_fire_at=_iso(next_at),
+            last_fired_at=now,
+            fire_count=alarm.fire_count,
+            last_error="busy_retry",
+        )
+        self._signal()
 
     def _reschedule(
         self, alarm: Alarm, *, now: str, status: Optional[str] = None,

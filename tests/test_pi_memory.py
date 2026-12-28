@@ -74,7 +74,7 @@ def test_pi_memory_ingests_and_consolidates(tmp_path):
     directory.ensure()
     bridge = PiMemoryBridge(
         runtime, agent_id="agent_c", task=task,
-        task_workspace=directory.workspace)
+        task_workspace=directory.workdir)
     bridge.prepare()
     bridge.memory_dir.joinpath("working.md").write_text(
         "# Working\n\nlearned something", encoding="utf-8")
@@ -105,7 +105,7 @@ def test_pi_memory_context_documents_private_workspace(tmp_path):
     directory.ensure()
     bridge = PiMemoryBridge(
         runtime, agent_id="agent_c", task=task,
-        task_workspace=directory.workspace)
+        task_workspace=directory.workdir)
     bridge.prepare()
 
     context = (bridge.memory_dir / "context.md").read_text(encoding="utf-8")

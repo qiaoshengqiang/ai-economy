@@ -79,6 +79,13 @@ python xxx          ❌ 错误 —— 会用到系统 Python，报 "No module na
 
 # 看系统环境是否正常（出问题时先跑这个）
 ./dev.sh doctor
+
+# 查看 Agent 今日生活层唤醒日志（UI 入口：/static/life-log.html）
+./aieos life-log
+./aieos life-log --date 2026-12-27 --agent agent_b
+./aieos life-log --trigger discussion
+./aieos life-log --run wake_xxx
+./aieos life-log --json
 ```
 
 > `./aieos` 负责后台启动 / 停止 / 重启 / 启动参数 / 日志；

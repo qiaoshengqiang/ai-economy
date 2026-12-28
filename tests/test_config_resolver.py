@@ -728,10 +728,13 @@ class TestNoDuplicateFacts:
         raw = ConfigLoader.from_file(GLOBAL_CONFIG_FILE).raw
         assert "storage" not in raw, "storage 段应该已经删除"
 
-    def test_real_config_system_is_metadata_only(self):
-        """`system` 只放系统元信息（name / version）。"""
+    def test_real_config_system_has_metadata_and_world_prompt(self):
+        """`system` 放系统元信息与统一世界提示词（name / version / world_prompt）。"""
         raw = ConfigLoader.from_file(GLOBAL_CONFIG_FILE).raw
-        assert set(raw["system"]) == {"name", "version"}, raw["system"]
+        assert set(raw["system"]) == {
+            "name", "version", "world_prompt"}, raw["system"]
+        assert "AIEOS" in raw["system"]["world_prompt"]
+        assert "虚拟文明世界" in raw["system"]["world_prompt"]
 
     def test_real_config_runtime_is_the_single_authority(self):
         """`runtime` 是 log_level / database_path / reliability / default_provider 的唯一权威。"""

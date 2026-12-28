@@ -63,8 +63,8 @@
 | Workspace Core v1 | 资源树 · Controller · Explicit/Effective Lock · Revision · Audit · Event · Gateway | `CURRENT`（已冻结） |
 | Tool Runtime | python / pytest / node / playwright · 公共只读工具库 · 独立 run 目录 · 超时与输出上限 | `CURRENT` |
 | Vision | 原生读图 · 截图回喂 · Playwright smoke gate | `CURRENT` |
-| Work | Front `autonomous` / `relay` · Pi `workflow` / `autonomous` · inbox/outbox · 恢复 / Reopen · 批量 handoff | `CURRENT` |
-| 交付 | Output Commit（manual / limited / auto）· Project Workdir（直接改已有项目） | `CURRENT` |
+| Work | Front `autonomous` / `relay` · Pi `autonomous` / `discussion` · 任务讨论区 / 公共论坛 · inbox/outbox · 恢复 / Reopen | `CURRENT` |
+| 工作目录 | 统一工作目录（默认 `workspace/`，可选择其他目录直接工作） | `CURRENT` |
 | UI | AIEOS 浏览器界面 · Agent 状态 · Task 卡片（状态色 / 筛选 / 归档 / 删除）· 可复用确认弹窗 | `CURRENT` |
 | 启动器 | `./aieos`：启动 / 停止 / 重启 / 状态 / 参数 / 日志 / doctor | `CURRENT`（Phase 1） |
 | Agent 管理 | 中文名（canonical `agents.name`）· 新增 Agent（写配置 + 重启）· 归档 / 恢复 · 启停与引擎 | `CURRENT` |
@@ -200,7 +200,7 @@ Tool Runtime（tool_runtime/）── 受控执行 ──▶ 公共只读工具�
 Task Core + Shared Context（core/ + services/）
   │
   ▼
-Workspace Core · Output Commit · Project Workdir
+Workspace Core · 工作目录
   │
   ▼
 SQLite（storage/）· Ledger（core/economy.py）· LLM Providers（llm/）
@@ -232,7 +232,7 @@ ai-economy/
 ├── dev.sh                  ← 开发命令入口
 │
 ├── ui/                     ← AIEOS 浏览器界面（server / static / task 页）
-├── work/                   ← Front / Pi runtime · handoff · 生命周期 · 快照
+├── work/                   ← Front / Pi runtime · handoff · 生命周期
 ├── front/                  ← Front Agent
 ├── demand/                 ← Human Demand 入口
 │

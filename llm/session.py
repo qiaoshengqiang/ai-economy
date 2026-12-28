@@ -1,13 +1,15 @@
 """LLM 会话 ID —— 给 provider 的缓存 / 路由提示。
 
-OpenCode Go 要求每次请求带一个**稳定的、按对话划分**的
-`x-opencode-session`：同一个对话复用同一个值，不同对话不能共用。
+OpenCode Go 要求每次请求带一个稳定的 `x-opencode-session`。
+AIEOS 统一为 **每个 Agent 一个独立且永久的 session**：
+同一 Agent 的所有 Agent 级 LLM 调用（Front / Life / Discussion / Work /
+Pi Proxy）都使用 `agent_session_id(agent_id)`，不随 provider、model、task、
+conversation、wake 或 alarm 变化；不同 Agent 永不共用。
 
 🔒 这里只做**纯函数派生**：
    · 不用随机数，进程重启后仍然稳定；
-   · 不落库，scope 本身来自已经持久化的 conversation_id / task_id /
-     alarm_id；
-   · 不在 ID 里暴露原始字符串，统一 hash。
+   · 不在 ID 里暴露原始字符串，统一 hash；
+   · 旧 scope 构造函数保留兼容，但 Agent 调用不再使用它们。
 """
 
 from __future__ import annotations
@@ -20,7 +22,11 @@ SESSION_HASH_CHARS = 24
 
 
 def build_session_id(scope: str, *, provider: str = "", model: str = "") -> str:
-    """把逻辑 scope + provider/model 变成一个稳定的 session ID。"""
+    """把逻辑 scope + provider/model 变成一个稳定的 session ID。
+
+    保留给非 Agent / 历史兼容路径；**Agent 的 LLM session 统一使用
+    ``agent_session_id(agent_id)``**（只由 agent_id 派生，换模型不变）。
+    """
     text = str(scope or "").strip()
     if not text:
         return ""
@@ -30,6 +36,24 @@ def build_session_id(scope: str, *, provider: str = "", model: str = "") -> str:
         f"model={str(model or '').strip()}",
     ])
     digest = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
+    return SESSION_PREFIX + digest[:SESSION_HASH_CHARS]
+
+
+
+def agent_scope(agent_id: str) -> str:
+    """每个 Agent 的逻辑会话 scope：只由 agent_id 决定。"""
+    agent = str(agent_id or "").strip()
+    if not agent:
+        return ""
+    return f"agent|{agent}"
+
+
+def agent_session_id(agent_id: str) -> str:
+    """每个 Agent 永远只有一个稳定 session ID（不随 provider/model/task/wake 变化）。"""
+    agent = str(agent_id or "").strip()
+    if not agent:
+        return ""
+    digest = hashlib.sha256(f"agent|{agent}".encode("utf-8")).hexdigest()
     return SESSION_PREFIX + digest[:SESSION_HASH_CHARS]
 
 
@@ -73,6 +97,6 @@ def life_scope(wake_id: str, *, agent_id: str = "") -> str:
 
 __all__ = [
     "SESSION_PREFIX", "SESSION_HASH_CHARS",
-    "build_session_id", "front_scope", "task_scope", "alarm_scope",
-    "life_scope",
+    "build_session_id", "agent_scope", "agent_session_id",
+    "front_scope", "task_scope", "alarm_scope", "life_scope",
 ]

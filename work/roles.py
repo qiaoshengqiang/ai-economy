@@ -154,6 +154,9 @@ class WorkResult:
     #: Work 层等待人类确认，不改变 Task 生命周期状态。
     waiting_human: bool = False
     question: Optional[Dict[str, Any]] = None
+    #: 讨论模式：Owner 已发帖并等待讨论回复，不完成 Task。
+    waiting_discussion: bool = False
+    discussion_thread_id: str = ""
 
     @property
     def ok(self) -> bool:
@@ -174,4 +177,6 @@ class WorkResult:
             "plan_history": list(self.plan_history),
             "waiting_human": bool(self.waiting_human),
             "question": dict(self.question) if self.question else None,
+            "waiting_discussion": bool(self.waiting_discussion),
+            "discussion_thread_id": str(self.discussion_thread_id or ""),
         }

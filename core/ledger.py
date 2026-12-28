@@ -42,6 +42,8 @@ from storage.models import TABLE_LEDGER
 TX_GENESIS_MINT = "GENESIS_MINT"
 # 普通转账
 TX_TRANSFER = "TRANSFER"
+# 人类 / 系统给已有 Agent 充值（系统铸币，不是 Agent 动作）
+TX_TOP_UP = "TOP_UP"
 # 托管相关
 TX_ESCROW_LOCK = "ESCROW_LOCK"
 TX_ESCROW_RELEASE = "ESCROW_RELEASE"
@@ -54,6 +56,7 @@ TX_FEE = "FEE"
 VALID_TX_TYPES = {
     TX_GENESIS_MINT,
     TX_TRANSFER,
+    TX_TOP_UP,
     TX_ESCROW_LOCK,
     TX_ESCROW_RELEASE,
     TX_ESCROW_REFUND,

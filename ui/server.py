@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -33,6 +34,41 @@ ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+class SSEChange:
+    """SSE 增量事件计算（纯函数，便于单测）。"""
+
+    @staticmethod
+    def between(previous, current):
+        return _sse_change(previous, current)
+
+
+def _sse_change(previous, current):
+    """返回 change 事件 payload；无变化返回 None。"""
+    if not isinstance(previous, dict) or not isinstance(current, dict):
+        return None
+    if previous == current:
+        return None
+    prev_keys = {
+        str(item.get("key") or "")
+        for item in (previous.get("pending_questions") or [])
+        if isinstance(item, dict)
+    }
+    new_questions = [
+        item
+        for item in (current.get("pending_questions") or [])
+        if isinstance(item, dict) and str(item.get("key") or "") not in prev_keys
+    ]
+    try:
+        prev_unread = int(previous.get("activity_unread") or 0)
+        curr_unread = int(current.get("activity_unread") or 0)
+    except (TypeError, ValueError):
+        prev_unread = curr_unread = 0
+    payload = dict(current)
+    payload["new_questions"] = new_questions
+    payload["activity_increased"] = max(0, curr_unread - prev_unread)
+    return payload
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -79,13 +115,6 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return value if isinstance(value, dict) else {}
 
-    @staticmethod
-    def _is_git_repo(path: Path) -> bool:
-        return (
-            (path / ".git").exists()
-            or ((path / "HEAD").is_file() and (path / "objects").is_dir())
-        )
-
     def _list_dirs(self, raw: str) -> dict:
         if raw:
             if not Path(raw).is_absolute():
@@ -107,16 +136,63 @@ class Handler(BaseHTTPRequestHandler):
             entries.append({
                 "name": child.name,
                 "path": str(child),
-                "is_git_repo": self._is_git_repo(child),
             })
         return {
             "ok": True,
             "path": str(base),
             "parent": str(base.parent) if base.parent != base else "",
             "home": str(Path.home().resolve()),
-            "is_git_repo": self._is_git_repo(base),
             "entries": entries,
         }
+
+    def _write_sse(self, event: str, payload) -> bool:
+        body = (
+            f"event: {event}\n"
+            f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        ).encode("utf-8")
+        try:
+            self.wfile.write(body)
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return False
+
+    def _stream_events(self) -> None:
+        """SSE：状态变化推送。浏览器/桌面端断线后自动重连。"""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        previous = None
+        last_ping = time.monotonic()
+        while True:
+            try:
+                current = self.controller.event_snapshot()
+            except Exception as exc:                          # noqa: BLE001
+                if not self._write_sse("error", {"error": str(exc)}):
+                    return
+                time.sleep(1.0)
+                continue
+            if previous is None:
+                if not self._write_sse("snapshot", current):
+                    return
+            elif current != previous:
+                payload = _sse_change(previous, current)
+                if payload is not None and not self._write_sse("change", payload):
+                    return
+            previous = current
+            now = time.monotonic()
+            if now - last_ping >= 15.0:
+                try:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
+                last_ping = now
+            time.sleep(1.0)
 
     # ------------------------------------------------------------
     # 短生命周期请求：结束后释放当前线程的数据库连接
@@ -168,18 +244,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send_json(self.controller.state())
             return
+        if path == "/api/events":
+            self._stream_events()
+            return
         if path == "/api/settings":
             self._send_json(self.controller.settings_snapshot())
+            return
+        if path == "/api/economy/balances":
+            self._send_json(self.controller.economy_balances())
             return
         if path == "/api/workdir":
             query = parse_qs(parsed.query)
             requested = str((query.get("path") or [""])[0] or "").strip()
             self._send_json(self.controller.workdir_info(requested))
-            return
-        if path == "/api/commit/repo":
-            query = parse_qs(parsed.query)
-            requested = str((query.get("path") or [""])[0] or "").strip()
-            self._send_json(self.controller.commit_repo_info(requested))
             return
         if path == "/api/fs/dirs":
             query = parse_qs(parsed.query)
@@ -211,6 +288,39 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json(
                     {"ok": False, "error": str(exc)}, status=404)
+            return
+        if path == "/api/life-log":
+            query = parse_qs(parsed.query)
+            date = str((query.get("date") or [""])[0] or "").strip()
+            agent_id = str((query.get("agent_id") or ["all"])[0]
+                           or "all").strip()
+            trigger = str((query.get("trigger") or ["all"])[0]
+                          or "all").strip()
+            try:
+                payload = self.controller.life_log(
+                    date=date, agent_id=agent_id, trigger=trigger)
+                self._send_json(payload)
+            except ValueError as exc:
+                self._send_json(
+                    {"ok": False, "error": str(exc)}, status=400)
+            except Exception as exc:                          # noqa: BLE001
+                self._send_json(
+                    {"ok": False, "error": str(exc)}, status=500)
+            return
+        if path.startswith("/api/life-log/run/"):
+            run_id = path[len("/api/life-log/run/"):].strip()
+            if not run_id or not re.fullmatch(r"[A-Za-z0-9_]+", run_id):
+                self._send_json(
+                    {"ok": False, "error": "invalid_run_id"}, status=400)
+                return
+            try:
+                self._send_json(self.controller.life_log_detail(run_id))
+            except ValueError as exc:
+                self._send_json(
+                    {"ok": False, "error": str(exc)}, status=404)
+            except Exception as exc:                          # noqa: BLE001
+                self._send_json(
+                    {"ok": False, "error": str(exc)}, status=500)
             return
         if path == "/api/activities":
             query = parse_qs(parsed.query)
@@ -261,6 +371,28 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=404)
             return
+        if path == "/api/forum":
+            query = parse_qs(parsed.query)
+            board = str((query.get("board") or ["all"])[0] or "all").strip()
+            try:
+                self._send_json(self.controller.forum_list(board))
+            except Exception as exc:                          # noqa: BLE001
+                self._send_json({"ok": False, "error": str(exc)}, status=500)
+            return
+        if path == "/api/forum/thread":
+            query = parse_qs(parsed.query)
+            thread_id = str((query.get("thread_id") or [""])[0] or "").strip()
+            if not thread_id:
+                self._send_json({"ok": False, "error": "missing thread_id"},
+                                status=400)
+                return
+            try:
+                result = self.controller.forum_detail(thread_id)
+                status = 200 if result.get("ok") else 404
+                self._send_json(result, status=status)
+            except Exception as exc:                          # noqa: BLE001
+                self._send_json({"ok": False, "error": str(exc)}, status=500)
+            return
         if path == "/api/health":
             self._send_json({"ok": True})
             return
@@ -299,14 +431,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/submit":
                 text = str(payload.get("text") or "").strip()
-                commit_repo = str(
-                    payload.get("commit_repo") or "").strip()
                 workdir = str(payload.get("workdir") or "").strip()
                 client_message_id = str(
                     payload.get("client_message_id") or "").strip()
                 job_id = self.controller.submit(
                     text,
-                    commit_repo=commit_repo,
                     workdir=workdir,
                     client_message_id=client_message_id,
                 )
@@ -387,6 +516,18 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._send_json({"ok": True, **result})
                 return
+            if path == "/api/economy/topup":
+                try:
+                    result = self.controller.top_up_agent(
+                        str(payload.get("agent_id") or "").strip(),
+                        payload.get("amount"),
+                    )
+                except ValueError as exc:
+                    self._send_json(
+                        {"ok": False, "error": str(exc)}, status=400)
+                    return
+                self._send_json(result)
+                return
             if path == "/api/settings":
                 settings = self.controller.update_settings(
                     front_agent=payload.get("front_agent"),
@@ -407,14 +548,6 @@ class Handler(BaseHTTPRequestHandler):
                     pi_timeout_seconds=payload.get("pi_timeout_seconds"),
                     work_mode=payload.get("work_mode"),
                     front_mode=payload.get("front_mode"),
-                    commit_mode=payload.get("commit_mode"),
-                    commit_output_repo=payload.get("commit_output_repo"),
-                    commit_base_ref=payload.get("commit_base_ref"),
-                    commit_auto_merge=payload.get("commit_auto_merge"),
-                    commit_max_file_bytes=payload.get(
-                        "commit_max_file_bytes"),
-                    commit_max_total_bytes=payload.get(
-                        "commit_max_total_bytes"),
                     timezone=payload.get("timezone"),
                 )
                 self._send_json({"ok": True, "settings": settings})
@@ -486,20 +619,6 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--pi-timeout", type=float, default=7200.0)
     ap.add_argument("--task-root", default=None,
                     help="真实 Task 目录根；默认 <repo>/tasks")
-    ap.add_argument(
-        "--commit-mode", default="manual",
-        choices=["manual", "limited", "auto"],
-        help="输出仓库提交策略；默认 manual（每次人类确认）")
-    ap.add_argument(
-        "--output-repo", default="",
-        help="独立输出仓库路径；空 = 不启用提交")
-    ap.add_argument(
-        "--commit-base-ref", default="main",
-        help="输出仓库基线分支；默认 main")
-    ap.add_argument(
-        "--commit-auto-merge", action="store_true",
-        help="auto 模式下允许 fast-forward 合并到基线分支")
-    # 保留旧参数兼容
 
     return ap
 
@@ -528,6 +647,10 @@ def main(argv=None) -> int:
     os.environ["AIEOS_WEB_SEARCH_CMD"] = (
         f"{sys.executable} {ROOT / 'scripts' / 'aieos_web_search.py'}")
     os.environ["AIEOS_WEB_SEARCH_BASE_URL"] = "https://api.deepseek.com"
+    os.environ["AIEOS_VISION_CMD"] = (
+        f"{sys.executable} {ROOT / 'scripts' / 'aieos_vision.py'}")
+    os.environ["AIEOS_VISION_PYTHON"] = sys.executable
+    os.environ["AIEOS_VISION_SCRIPT"] = str(ROOT / "scripts" / "aieos_vision.py")
 
     if args.db:
         db_path = Path(args.db).expanduser().resolve()
@@ -581,10 +704,6 @@ def main(argv=None) -> int:
             if args.pi_agent_dir else None
         ),
         pi_timeout_seconds=max(1.0, float(args.pi_timeout)),
-        commit_mode=args.commit_mode,
-        commit_output_repo=args.output_repo,
-        commit_base_ref=args.commit_base_ref,
-        commit_auto_merge=bool(args.commit_auto_merge),
         task_root=(
             Path(args.task_root).expanduser().resolve()
             if args.task_root else (ROOT / "tasks").resolve()

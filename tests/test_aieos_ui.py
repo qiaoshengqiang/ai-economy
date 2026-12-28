@@ -51,32 +51,43 @@ class _FakeController:
             "running_jobs": 0,
         }
 
-    def submit(self, text, *, commit_repo="", workdir="",
-               client_message_id=""):
+    def event_snapshot(self):
+        state = self.state()
+        questions = [
+            {
+                "key": f"{agent['agent_id']}|question_1",
+                "agent_id": agent["agent_id"],
+                "agent_name": agent.get("name") or agent["agent_id"],
+                "task_id": "",
+                "question": "测试问题",
+            }
+            for agent in state.get("agents", [])
+            if agent.get("question")
+        ]
+        return {
+            "front_agent": state.get("front_agent") or "agent_a",
+            "running_jobs": int(state.get("running_jobs") or 0),
+            "activity_unread": int(self.__dict__.get("activity_unread", 0)),
+            "pending_questions": questions,
+            "jobs": [],
+            "tasks": [],
+            "message_count": len(state.get("messages") or []),
+            "last_message": "",
+        }
+
+    def submit(self, text, *, workdir="", client_message_id=""):
         self.submitted.append(text)
-        self.submitted_repo = commit_repo
         self.submitted_workdir = workdir
         self.submitted_client_message_id = client_message_id
         return "job_test"
 
     def workdir_info(self, path=""):
-        target = path or "/tmp/aieos-project"
+        target = path or "/tmp/aieos-workspace"
         return {
             "path": target,
             "exists": True,
             "is_dir": True,
-            "error": "",
-        }
-
-    def commit_repo_info(self, path=""):
-        target = path or "/tmp/aieos-output"
-        return {
-            "path": target,
-            "exists": True,
-            "is_dir": True,
-            "is_git_repo": True,
-            "git_root": target,
-            "repo_mode": "worktree",
+            "is_default": not path,
             "error": "",
         }
 
@@ -117,6 +128,46 @@ class _FakeController:
             self.settings["pi_timeout_seconds"] = pi_timeout_seconds
         return self.settings
 
+    def forum_list(self, board="all"):
+        return {
+            "ok": True, "board": board,
+            "threads": [{"thread_id": "life_1", "board": "life",
+                         "title": "生活主题", "status": "open",
+                         "can_post": True}],
+        }
+
+    def forum_detail(self, thread_id):
+        if thread_id != "life_1":
+            return {"ok": False, "error": "thread_not_found"}
+        return {"ok": True, "thread": {
+            "thread_id": "life_1", "title": "生活主题", "board": "life",
+            "status": "open"}, "members": [], "posts": []}
+
+    def life_log(self, *, date="", agent_id="all", trigger="all"):
+        if trigger == "bad":
+            raise ValueError("trigger 非法")
+        return {
+            "ok": True, "date": date or "2026-12-27",
+            "timezone": "Asia/Shanghai", "agent_id": agent_id,
+            "trigger": trigger, "since": "s", "until": "e",
+            "totals": {"runs": 1, "posts": 0, "tokens": 5, "cost_ai": 0.0},
+            "agents": [{"agent_id": "agent_b", "name": "小博",
+                        "summary": {"runs": 1}, "runs": [{
+                            "run_id": "wake_life_1", "agent_id": "agent_b",
+                            "trigger_kind": "life_cycle",
+                            "outcome": "replied", "summary": "ok",
+                            "started_at": "2026-12-26T16:30:00+00:00",
+                            "actions": [], "reads": [], "errors": [],
+                        }]}],
+        }
+
+    def life_log_detail(self, run_id):
+        if run_id != "wake_life_1":
+            raise ValueError("生活日志记录不存在")
+        return {"ok": True, "trigger_kind": "life_cycle",
+                "activity": {"run_id": run_id, "agent_id": "agent_b",
+                             "detail": {"actions": [], "raw_output": ""}}}
+
     def settings_snapshot(self):
         return {
             "regular": self.settings,
@@ -124,6 +175,40 @@ class _FakeController:
                        "credentials": {}, "restart_required": False},
             "roles": {"roles": []},
             "agents": [],
+        }
+
+    def economy_balances(self):
+        return {
+            "ok": True,
+            "currency": "AIC",
+            "agents": [{
+                "agent_id": "agent_a",
+                "name": "小艾",
+                "balance": self.__dict__.setdefault("balance", 100.0),
+                "currency": "AIC",
+                "archived": False,
+                "enabled": True,
+            }],
+        }
+
+    def top_up_agent(self, agent_id, amount):
+        if agent_id != "agent_a":
+            raise ValueError(f"未知 Agent：{agent_id!r}")
+        try:
+            value = float(amount)
+        except (TypeError, ValueError):
+            raise ValueError(f"充值金额必须是数字，收到：{amount!r}")
+        if value <= 0:
+            raise ValueError("充值金额必须大于 0")
+        current = self.__dict__.setdefault("balance", 100.0) + value
+        self.balance = current
+        return {
+            "ok": True,
+            "agent_id": agent_id,
+            "amount": value,
+            "tx_id": "tx_topup_test",
+            "balance": current,
+            "currency": "AIC",
         }
 
     def inbox_stats(self):
@@ -284,6 +369,38 @@ def test_index_and_state_api(server):
     assert payload["agents"][0]["role"] == "FRONT"
 
 
+def test_events_sse_snapshot_and_change():
+    from ui.server import _sse_change
+
+    previous = {
+        "front_agent": "agent_a", "running_jobs": 0,
+        "activity_unread": 0, "pending_questions": [], "jobs": [],
+        "tasks": [], "message_count": 0, "last_message": "",
+    }
+    current = dict(previous, activity_unread=2, pending_questions=[{
+        "key": "agent_a|question_1", "agent_id": "agent_a",
+        "agent_name": "小艾", "task_id": "", "question": "继续吗？",
+    }])
+    payload = _sse_change(previous, current)
+    assert payload is not None
+    assert payload["new_questions"][0]["key"] == "agent_a|question_1"
+    assert payload["activity_increased"] == 2
+    assert _sse_change(current, current) is None
+
+
+def test_events_sse_endpoint_streams_snapshot(server):
+    _fake, base = server
+    with urllib.request.urlopen(base + "/api/events", timeout=5) as response:
+        assert response.status == 200
+        content_type = response.headers.get("Content-Type") or ""
+        assert "text/event-stream" in content_type
+        first = response.readline().decode("utf-8")
+        second = response.readline().decode("utf-8")
+    assert first.strip() == "event: snapshot"
+    assert second.startswith("data: ")
+    assert '"pending_questions"' in second
+
+
 def test_task_detail_page_is_served(server):
     _fake, base = server
     status, body = _get(base + "/task.html?task_id=task_1")
@@ -340,6 +457,36 @@ def test_settings_snapshot_and_system_roles_api(server):
     })
     assert status == 200
     assert payload["roles"]["action"] == "upsert"
+
+
+def test_economy_balances_and_topup_api(server):
+    _fake, base = server
+
+    status, body = _get(base + "/api/economy/balances")
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["currency"] == "AIC"
+    assert payload["agents"][0]["agent_id"] == "agent_a"
+    assert payload["agents"][0]["balance"] == 100.0
+
+    status, payload = _post(
+        base + "/api/economy/topup",
+        {"agent_id": "agent_a", "amount": 25.5},
+    )
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["agent_id"] == "agent_a"
+    assert payload["amount"] == 25.5
+    assert payload["balance"] == 125.5
+    assert payload["tx_id"]
+
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _post(
+            base + "/api/economy/topup",
+            {"agent_id": "agent_z", "amount": 10},
+        )
+    assert excinfo.value.code == 400
 
 
 def test_inbox_stats_and_pending_api(server):
@@ -2031,13 +2178,11 @@ def test_follow_up_sends_front_reply(monkeypatch):
     assert task.acceptance["brief"]["front_notes"] == "先看 ui.js 的格子比例。"
 
 
-def test_front_artifact_read_uses_task_workspace(monkeypatch):
-    import work.controller as controller_module
-
+def test_front_artifact_read_uses_task_workdir(monkeypatch):
     task = SimpleNamespace(
-        task_id="task_x", workspace_id="WS-X", creator="agent_b",
-        participants=["agent_b"], status="COMPLETED")
-    gateway = object()
+        task_id="task_x", workspace_id="", creator="agent_b",
+        participants=["agent_b"], status="COMPLETED",
+        acceptance={"workdir": "/tmp/project"})
     runtime = SimpleNamespace(
         directory=_Directory(["agent_a", "agent_b"]),
         economy=SimpleNamespace(agent=lambda aid: SimpleNamespace(
@@ -2046,42 +2191,34 @@ def test_front_artifact_read_uses_task_workspace(monkeypatch):
             get=lambda tid: task if tid == "task_x" else None,
             list_tasks=lambda limit=50: [],
         ),
-        workspace_gateway=gateway,
     )
-    calls = {}
-
-    def fake_read(_gateway, workspace_id, agent_id, path, *,
-                  start_line=None, max_lines=None):
-        calls.update({
-            "gateway": _gateway, "workspace_id": workspace_id,
-            "agent_id": agent_id, "path": path,
-            "start_line": start_line, "max_lines": max_lines,
-        })
-        return {
-            "ok": True, "path": path, "content": "line1\nline2",
-            "revision": 1, "chars": 11, "total_lines": 2,
-        }
-
-    monkeypatch.setattr(controller_module, "read_artifact", fake_read)
     controller = AIEOSController(runtime, front_agent="agent_a")
+    fake_dir = SimpleNamespace(
+        exists=lambda: True,
+        workdir="/tmp/project",
+        read_text=lambda path: (_ for _ in ()).throw(
+            FileNotFoundError(path)) if path != "index.html"
+        else "line1\nline2\nline3",
+    )
+    monkeypatch.setattr(controller, "_task_directory", lambda t: fake_dir)
     try:
         result = controller._front_artifact_read(
             "task_x", "index.html", start_line=1, max_lines=2)
         missing = controller._front_artifact_read(
             "task_missing", "index.html")
+        absent = controller._front_artifact_read(
+            "task_x", "nope.txt")
     finally:
         controller.close()
 
     assert result["ok"] is True
-    assert result["task_id"] == "task_x"
-    assert result["read_as"] == "agent_b"
-    assert calls == {
-        "gateway": gateway, "workspace_id": "WS-X",
-        "agent_id": "agent_b", "path": "index.html",
-        "start_line": 1, "max_lines": 2,
-    }
+    assert result["path"] == "index.html"
+    assert "line1" in result["content"]
+    assert "line3" not in result["content"]
     assert missing["ok"] is False
     assert missing["code"] == "not_found"
+    assert absent["ok"] is False
+    assert absent["code"] == "not_found"
 
 
 def test_front_runtime_exposes_artifact_read():
@@ -2493,6 +2630,20 @@ def test_provider_form_has_safe_defaults_and_opencode_preset():
     assert 'option($("provider-default-model"), "", "(无)")' in block
 
 
+def test_provider_change_syncs_matching_credential():
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parent.parent
+          / "ui" / "static" / "settings.js").read_text(encoding="utf-8")
+    assert "function credentialMatchesProvider(" in js
+    assert "function preferredCredentialForProvider(" in js
+    assert "服务商变化时同步匹配凭据" in js
+    start = js.index('$("agent-detail-provider").addEventListener("change"')
+    block = js[start:js.index('$("agent-detail-model").addEventListener', start)]
+    assert "preferredCredentialForProvider(" in block
+    assert "fillCredentialOptions" in block
+
+
 def test_settings_provider_preview_is_available():
     from pathlib import Path
 
@@ -2560,6 +2711,30 @@ def test_model_editor_exposes_tool_call_format():
     assert "tool_call_format" in save
 
 
+def test_agent_editor_exposes_balance_and_top_up():
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parent.parent / "ui" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    js = (static / "settings.js").read_text(encoding="utf-8")
+
+    for field in (
+        "agent-detail-balance",
+        "agent-topup-amount",
+        "agent-topup-btn",
+    ):
+        assert f'id="{field}"' in html
+    assert "AIC 余额" in html
+    assert "人类充值入口" in html
+    assert "TOP_UP" in html
+
+    assert "function formatBalance(" in js
+    assert "function topUpSelectedAgent(" in js
+    assert "/api/economy/topup" in js
+    assert "agent-detail-balance" in js
+    assert "agent-topup-btn" in js
+
+
 def test_agent_editor_exposes_life_wake_settings():
     from pathlib import Path
 
@@ -2577,13 +2752,19 @@ def test_agent_editor_exposes_life_wake_settings():
         "agent-life-max-tokens",
         "agent-life-max-cost",
         "agent-life-max-conversation",
+        "agent-life-thinking-mode",
     ):
         assert f'id="{field}"' in html
     assert "Life 唤醒" in html
     assert "接受 Front 的委托闹钟" in html
+    assert "Life 唤醒思考强度" in html
+    assert "关闭思考" in html
+    assert "跟随 UI 思考强度" in html
 
     assert "function agentLifeSettings" in js
     assert "agent-life-accept-delegated" in js
+    assert "agent-life-thinking-mode" in js
+    assert "thinking_mode" in js
     assert "lifeChanged" in js
     assert "update.life = life" in js
 
@@ -2693,6 +2874,31 @@ def test_task_timeline_preserves_manual_open_state():
     assert ": false;" in js
 
 
+def test_task_detail_js_patches_incrementally_and_folds_new_rounds():
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parent.parent / "ui" / "static"
+    html = (static / "task.html").read_text(encoding="utf-8")
+    css = (static / "task.css").read_text(encoding="utf-8")
+    js = (static / "task.js").read_text(encoding="utf-8")
+    assert 'id="new-content"' in html
+    assert ".new-content-pill" in css
+    assert "[hidden] { display: none !important; }" in css
+    # 不再清空容器整页重绘；按 key 增量更新并保留交互/滚动状态。
+    assert "innerHTML" not in js
+    assert "syncKeyedChildren" in js
+    assert "updateRoundNode" in js
+    assert "view.timeline.nodes" in js
+    assert "captureViewportSnapshot" in js
+    assert "restoreViewportSnapshot" in js
+    assert "restoreInteractiveState" in js
+    assert "showNewContentPill" in js
+    assert "setupTaskEvents" in js
+    # 新轮次默认折叠（折叠状态仍由 previousOpen 保留）。
+    assert "block.open = previousOpen.has(roundKey)" in js
+    assert ": false;" in js
+
+
 def test_front_inspect_includes_task_workspace_path(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -2705,7 +2911,7 @@ def test_front_inspect_includes_task_workspace_path(monkeypatch, tmp_path):
     controller = AIEOSController(runtime, front_agent="agent_a")
     fake_dir = SimpleNamespace(
         exists=lambda: True,
-        workspace=tmp_path / "tasks" / "task_x" / "workspace",
+        workdir=tmp_path / "tasks" / "task_x" / "workspace",
     )
     monkeypatch.setattr(
         controller, "task_detail",
@@ -2721,22 +2927,29 @@ def test_front_inspect_includes_task_workspace_path(monkeypatch, tmp_path):
     finally:
         controller.close()
 
-    assert facts["task"]["workspace_path"] == str(fake_dir.workspace)
+    assert facts["task"]["workspace_path"] == str(fake_dir.workdir)
 
 
-def test_commit_repo_api_and_selector_html(server):
+def test_workdir_api_and_selector_html(server):
     fake, base = server
+    status, body = _get(base + "/api/workdir")
+    default_dir = json.loads(body)
+    assert status == 200
+    assert default_dir["path"] == "/tmp/aieos-workspace"
+    assert default_dir["is_default"] is True
+
     status, body = _get(base + "/api/workdir?path=/tmp/project")
     workdir = json.loads(body)
     assert status == 200
     assert workdir["is_dir"] is True
     assert workdir["path"] == "/tmp/project"
 
-    status, body = _get(base + "/api/commit/repo")
-    payload = json.loads(body)
-    assert status == 200
-    assert payload["is_git_repo"] is True
-    assert payload["path"] == "/tmp/aieos-output"
+    try:
+        _get(base + "/api/commit/repo")
+        commit_status = 200
+    except Exception as exc:
+        commit_status = getattr(exc, "code", 500)
+    assert commit_status == 404
 
     status, body = _get(base + "/api/fs/dirs?path=/")
     listing = json.loads(body)
@@ -2749,11 +2962,14 @@ def test_commit_repo_api_and_selector_html(server):
     assert status == 200
     assert 'id="workspace-chip"' in html
     assert 'id="workspace-menu"' in html
+    assert 'id="workspace-use-default"' in html
+    assert 'id="workspace-use-task"' not in html
+    assert "交付与提交" not in html
     assert 'id="commit-repo-input"' not in html
     assert 'id="repo-picker-modal"' in html
 
 
-def test_submit_passes_commit_repo(server):
+def test_submit_passes_workdir(server):
     fake, base = server
     status, payload = _post(
         base + "/api/submit",
@@ -2763,7 +2979,6 @@ def test_submit_passes_commit_repo(server):
     assert status == 200
     assert payload["ok"] is True
     assert fake.submitted == ["做个游戏"]
-    assert fake.submitted_repo == "/tmp/other"
     assert fake.submitted_workdir == "/tmp/project"
 
 
@@ -2801,8 +3016,9 @@ def test_pi_task_creation_persists_project_workdir(db, tmp_path):
 
     assert created["ok"] is True, created
     task = store.get(created["task_id"])
-    assert task.acceptance["workspace_mode"] == "project"
-    assert task.acceptance["project_path"] == str(project.resolve())
+    assert task.acceptance["workdir"] == str(project.resolve())
+    assert "workspace_mode" not in task.acceptance
+    assert "project_path" not in task.acceptance
 
 
 def test_memory_api(server):
@@ -2831,3 +3047,46 @@ def test_memory_api(server):
     assert payload["ok"] is True
     assert payload["deleted"]["short_term"] == 1
     assert payload["memory"]["short"]["revision"] == 0
+
+
+def test_forum_board_api_and_detail(server):
+    _fake, base = server
+    status, body = _get(base + "/api/forum?board=work")
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["board"] == "work"
+    assert payload["threads"][0]["thread_id"] == "life_1"
+
+    status, body = _get(base + "/api/forum/thread?thread_id=life_1")
+    detail = json.loads(body)
+    assert status == 200 and detail["ok"] is True
+    assert detail["thread"]["board"] == "life"
+
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(base + "/api/forum/thread?thread_id=missing")
+    assert excinfo.value.code == 404
+
+
+def test_life_log_api_and_detail(server):
+    _fake, base = server
+    status, body = _get(
+        base + "/api/life-log?date=2026-12-27&agent_id=agent_b"
+        "&trigger=discussion")
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["date"] == "2026-12-27"
+    assert payload["trigger"] == "discussion"
+    assert payload["agents"][0]["runs"][0]["trigger_kind"] == "life_cycle"
+
+    status, body = _get(base + "/api/life-log/run/wake_life_1")
+    detail = json.loads(body)
+    assert status == 200 and detail["ok"] is True
+    assert detail["trigger_kind"] == "life_cycle"
+
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(base + "/api/life-log?trigger=bad")
+    assert excinfo.value.code == 400
+
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(base + "/api/life-log/run/wake_missing")
+    assert excinfo.value.code == 404

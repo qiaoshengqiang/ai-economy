@@ -1,10 +1,10 @@
-"""Front 批量 handoff：一次对话派发多个任务给不同 Worker。"""
+"""Front 批量 handoff：根目录下互不重叠的子目录可以并行派发。"""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from front import FrontBrief, FrontDecision, FrontIntent
+from front import FrontBrief, FrontDecision, FrontIntent, FrontTurn
 from work.controller import (
     AIEOSController,
     JobStatus,
@@ -38,7 +38,10 @@ def _controller(tmp_path, ids=("agent_a", "agent_b", "agent_c")):
         directory=_Directory(ids),
         economy=SimpleNamespace(
             agent=lambda aid: SimpleNamespace(has_brain=True, brain=None)),
-        tasks=SimpleNamespace(list_tasks=lambda limit=50: []),
+        tasks=SimpleNamespace(
+            list_tasks=lambda limit=50: [],
+            get=lambda tid: None,
+        ),
     )
     controller = AIEOSController(
         runtime,
@@ -51,104 +54,223 @@ def _controller(tmp_path, ids=("agent_a", "agent_b", "agent_c")):
     return controller, executor
 
 
-def _handoff(goal, *, preferred="", reply=""):
+def _handoff(goal, *, preferred="", reply="", workdir=""):
     return FrontDecision(
         intent=FrontIntent.HANDOFF,
         brief=FrontBrief(goal=goal, task_text=goal),
         preferred_agent=preferred,
         reply=reply,
+        workdir=workdir,
     )
 
 
-def test_batch_dispatches_one_child_job_per_handoff(tmp_path):
+def test_batch_dispatch_uses_distinct_workdirs_and_reserves_workers(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
     controller, executor = _controller(tmp_path)
-    decisions = [
-        _handoff("写前端页面", preferred="agent_b"),
-        _handoff("写后端接口", preferred="agent_c"),
-    ]
-    parent = WorkJob(job_id="job_batch", human_text="做两个页面")
+    parent = WorkJob(
+        job_id="job_batch",
+        human_text="做两个页面",
+        workdir=str(project),
+    )
     try:
-        controller._dispatch_batch(parent, decisions)
+        children = controller._dispatch_batch(parent, [
+            _handoff(
+                "写前端页面", preferred="agent_b",
+                workdir="frontend", reply="前端开始"),
+            _handoff(
+                "写后端接口", preferred="agent_c",
+                workdir="backend/api", reply="后端开始"),
+        ])
 
+        assert children == ["job_batch_b1", "job_batch_b2"]
         assert parent.status == JobStatus.BATCH_DISPATCHED
+        assert parent.batch_id == "job_batch"
         assert parent.batch_size == 2
+        assert parent.front_intent == "batch"
+        assert parent.summary == "已派发 2 个任务"
         assert len(executor.jobs) == 2
-        children = [job for _fn, job in executor.jobs]
-        assert [job.batch_index for job in children] == [1, 2]
-        assert [job.assigned_worker for job in children] == [
-            "agent_b", "agent_c"]
-        assert all(job.parent_job_id == "job_batch" for job in children)
+        front_dir = (project / "frontend").resolve()
+        backend_dir = (project / "backend" / "api").resolve()
+        assert front_dir.is_dir()
+        assert backend_dir.is_dir()
+
+        first = controller._jobs["job_batch_b1"]
+        second = controller._jobs["job_batch_b2"]
+        assert first.workdir == str(front_dir)
+        assert second.workdir == str(backend_dir)
+        assert first.assigned_worker == "agent_b"
+        assert second.assigned_worker == "agent_c"
+        assert first.batch_id == "job_batch"
+        assert first.parent_job_id == "job_batch"
+        assert first.batch_index == 1
+        assert second.batch_index == 2
+        assert first.batch_size == 2
+        assert first.precomputed_decision.brief.task_text == "写前端页面"
         assert controller.availability.state("agent_b") == "WORKING"
         assert controller.availability.state("agent_c") == "WORKING"
+        front_messages = [
+            item["text"] for item in controller._messages
+            if item["role"] == "front"
+        ]
+        assert any(
+            "前端开始" in text
+            and "写前端页面" in text
+            and "写后端接口" in text
+            for text in front_messages)
     finally:
-        controller.availability.release("agent_b")
-        controller.availability.release("agent_c")
         controller.close()
 
 
-def test_batch_assigns_distinct_idle_workers_when_not_preferred(tmp_path):
+def test_batch_reserves_preferred_workers_before_auto_assignment(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
     controller, executor = _controller(tmp_path)
-    decisions = [_handoff("任务一"), _handoff("任务二")]
-    parent = WorkJob(job_id="job_auto", human_text="两个任务")
-    try:
-        controller._dispatch_batch(parent, decisions)
-
-        assert parent.status == JobStatus.BATCH_DISPATCHED
-        workers = [job.assigned_worker for _fn, job in executor.jobs]
-        assert len(set(workers)) == 2
-        assert "agent_a" not in workers
-    finally:
-        for worker in ("agent_b", "agent_c"):
-            controller.availability.release(worker)
-        controller.close()
-
-
-def test_batch_rejects_duplicate_worker(tmp_path):
-    controller, executor = _controller(tmp_path)
-    decisions = [
-        _handoff("任务一", preferred="agent_b"),
-        _handoff("任务二", preferred="agent_b"),
-    ]
-    parent = WorkJob(job_id="job_dup", human_text="重复 worker")
-    try:
-        controller._dispatch_batch(parent, decisions)
-
-        assert parent.status == JobStatus.FAILED
-        assert "duplicate" in parent.error
-        assert executor.jobs == []
-        assert controller.availability.state("agent_b") == "IDLE"
-    finally:
-        controller.close()
-
-
-def test_batch_rejects_when_not_enough_idle_workers(tmp_path):
-    controller, executor = _controller(tmp_path, ids=("agent_a", "agent_b"))
-    decisions = [_handoff("任务一"), _handoff("任务二")]
-    parent = WorkJob(job_id="job_short", human_text="worker 不够")
-    try:
-        controller._dispatch_batch(parent, decisions)
-
-        assert parent.status == JobStatus.FAILED
-        assert "没有足够的空闲 Worker" in parent.error
-        assert executor.jobs == []
-        assert controller.availability.state("agent_b") == "IDLE"
-    finally:
-        controller.close()
-
-
-def test_batch_rejects_project_workdir(tmp_path):
-    controller, executor = _controller(tmp_path)
-    decisions = [_handoff("任务一"), _handoff("任务二")]
     parent = WorkJob(
-        job_id="job_project",
-        human_text="同一项目",
-        workdir=str(tmp_path / "project"),
+        job_id="job_priority", human_text="两个任务",
+        workdir=str(project),
     )
     try:
-        controller._dispatch_batch(parent, decisions)
+        assert controller._dispatch_batch(parent, [
+            _handoff("自动任务", workdir="auto"),
+            _handoff("指定任务", preferred="agent_b", workdir="manual"),
+        ]) == ["job_priority_b1", "job_priority_b2"]
+        children = [job for _fn, job in executor.jobs]
+        assert [job.assigned_worker for job in children] == [
+            "agent_c", "agent_b"]
+    finally:
+        controller.close()
 
+
+def test_batch_dispatch_rejects_missing_workdir(tmp_path):
+    controller, executor = _controller(tmp_path)
+    parent = WorkJob(job_id="job_batch", human_text="做两个页面")
+    try:
+        assert controller._dispatch_batch(parent, [
+            _handoff("写前端页面", preferred="agent_b"),
+            _handoff("写后端接口", preferred="agent_c"),
+        ]) == []
         assert parent.status == JobStatus.FAILED
-        assert "同一项目目录" in parent.error
+        assert "缺少 workdir" in parent.error
+        assert executor.jobs == []
+        assert controller.availability.state("agent_b") == "IDLE"
+        assert controller.availability.state("agent_c") == "IDLE"
+    finally:
+        controller.close()
+
+
+def test_batch_dispatch_rejects_same_or_overlapping_workdirs(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    controller, executor = _controller(tmp_path)
+    try:
+        for first, second in (
+            ("same", "same"),
+            ("frontend", "frontend/sub"),
+            (".", "frontend"),
+        ):
+            parent = WorkJob(
+                job_id="job_overlap", human_text="重叠目录",
+                workdir=str(project),
+            )
+            assert controller._dispatch_batch(parent, [
+                _handoff("任务一", preferred="agent_b", workdir=first),
+                _handoff("任务二", preferred="agent_c", workdir=second),
+            ]) == []
+            assert parent.status == JobStatus.FAILED
+            assert "不能相同或互相包含" in parent.error
+            assert controller.availability.state("agent_b") == "IDLE"
+            assert controller.availability.state("agent_c") == "IDLE"
+            assert executor.jobs == []
+            # 校验失败前不会创建子目录。
+            assert not (project / "same").exists()
+            assert not (project / "frontend").exists()
+    finally:
+        controller.close()
+
+
+def test_batch_dispatch_rejects_invalid_workdir_paths(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (project / "link").symlink_to(outside)
+    (project / "a-file").write_text("x", encoding="utf-8")
+    controller, executor = _controller(tmp_path)
+    try:
+        cases = (
+            ("/abs/path", "必须是相对当前工作目录的路径"),
+            ("../escape", "不能包含 .."),
+            ("link", "超出当前工作目录"),
+            ("link/sub", "超出当前工作目录"),
+            ("a-file", "不是目录"),
+        )
+        for raw, expected in cases:
+            parent = WorkJob(
+                job_id="job_invalid", human_text="非法目录",
+                workdir=str(project),
+            )
+            assert controller._dispatch_batch(parent, [
+                _handoff("任务一", preferred="agent_b", workdir=raw),
+                _handoff("任务二", preferred="agent_c", workdir="other"),
+            ]) == []
+            assert parent.status == JobStatus.FAILED
+            assert expected in parent.error
+            assert controller.availability.state("agent_b") == "IDLE"
+            assert controller.availability.state("agent_c") == "IDLE"
+            assert executor.jobs == []
+            assert not (project / "other").exists()
+    finally:
+        controller.close()
+
+
+def test_batch_dispatch_rejects_duplicate_or_insufficient_workers(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    controller, executor = _controller(
+        tmp_path, ids=("agent_a", "agent_b"))
+    try:
+        parent = WorkJob(
+            job_id="job_workers", human_text="两个任务",
+            workdir=str(project),
+        )
+        assert controller._dispatch_batch(parent, [
+            _handoff("任务一", preferred="agent_b", workdir="one"),
+            _handoff("任务二", preferred="agent_b", workdir="two"),
+        ]) == []
+        assert parent.status == JobStatus.FAILED
+        assert "同一个 Worker" in parent.error
+        assert controller.availability.state("agent_b") == "IDLE"
+        assert executor.jobs == []
+
+        parent = WorkJob(
+            job_id="job_workers", human_text="两个任务",
+            workdir=str(project),
+        )
+        assert controller._dispatch_batch(parent, [
+            _handoff("任务一", workdir="one"),
+            _handoff("任务二", workdir="two"),
+        ]) == []
+        assert parent.status == JobStatus.FAILED
+        assert "没有足够的空闲 Worker" in parent.error
+        assert controller.availability.state("agent_b") == "IDLE"
+        assert executor.jobs == []
+        assert not (project / "one").exists()
+        assert not (project / "two").exists()
+    finally:
+        controller.close()
+
+
+def test_batch_rejects_mixed_execution_actions(tmp_path):
+    controller, executor = _controller(tmp_path)
+    parent = WorkJob(job_id="job_mixed", human_text="混合动作")
+    try:
+        controller._dispatch_batch(parent, [
+            _handoff("任务一", workdir="one"),
+            FrontDecision(intent=FrontIntent.FOLLOW_UP, task_id="task_x"),
+        ])
+        assert parent.status == JobStatus.FAILED
+        assert "只支持 handoff" in parent.error
         assert executor.jobs == []
     finally:
         controller.close()
@@ -189,31 +311,11 @@ def test_child_job_skips_front_and_uses_assigned_worker(tmp_path):
         controller.close()
 
 
-def test_batch_rejects_mixed_execution_actions(tmp_path):
-    controller, executor = _controller(tmp_path)
-    decisions = [
-        _handoff("任务一"),
-        FrontDecision(intent=FrontIntent.FOLLOW_UP, task_id="task_x"),
-    ]
-    parent = WorkJob(job_id="job_mixed", human_text="混合动作")
-    try:
-        controller._dispatch_batch(parent, decisions)
-
-        assert parent.status == JobStatus.FAILED
-        assert "只支持 handoff" in parent.error
-        assert executor.jobs == []
-    finally:
-        controller.close()
-
-
-def test_alarm_work_batch_dispatches_children(tmp_path):
+def test_alarm_work_batch_uses_relative_workdirs_under_default_workspace(
+    tmp_path,
+):
     controller, executor = _controller(
         tmp_path, ids=("agent_a", "agent_b", "agent_c", "agent_d"))
-    decisions = [
-        _handoff("任务一", preferred="agent_b"),
-        _handoff("任务二", preferred="agent_c"),
-        _handoff("任务三", preferred="agent_d"),
-    ]
     parent = WorkJob(
         job_id="job_alarm_batch",
         human_text="",
@@ -221,37 +323,166 @@ def test_alarm_work_batch_dispatches_children(tmp_path):
         wakeup_id="alarm_1",
     )
     try:
-        result = controller._dispatch_alarm_work(parent, decisions)
+        result = controller._dispatch_alarm_work(parent, [
+            _handoff("任务一", preferred="agent_b", workdir="one"),
+            _handoff("任务二", preferred="agent_c", workdir="two/sub"),
+        ])
+        assert result["ok"] is True
+        assert result["mode"] == "batch"
+        assert result["dispatched"] == 2
+        assert result["children"] == [
+            "job_alarm_batch_b1", "job_alarm_batch_b2"]
+        assert parent.status == JobStatus.BATCH_DISPATCHED
+        assert len(executor.jobs) == 2
+        root = (tmp_path / "workspace").resolve()
+        assert controller._jobs["job_alarm_batch_b1"].workdir == str(
+            (root / "one").resolve())
+        assert controller._jobs["job_alarm_batch_b2"].workdir == str(
+            (root / "two" / "sub").resolve())
+        assert controller._jobs["job_alarm_batch_b1"].source == "alarm"
+        assert controller._jobs["job_alarm_batch_b1"].wakeup_id == "alarm_1"
     finally:
         controller.close()
 
-    assert result["ok"] is True
-    assert result["dispatched"] == 3
-    assert parent.status == JobStatus.BATCH_DISPATCHED
-    assert len(executor.jobs) == 3
-    children = [job for _fn, job in executor.jobs]
-    assert [job.source for job in children] == ["alarm"] * 3
-    assert [job.wakeup_id for job in children] == ["alarm_1"] * 3
 
-
-def test_alarm_work_batch_rejects_project_dir(tmp_path):
+def test_alarm_work_batch_still_rejects_overlap(tmp_path):
     controller, executor = _controller(
-        tmp_path, ids=("agent_a", "agent_b", "agent_c"))
+        tmp_path, ids=("agent_a", "agent_b", "agent_c", "agent_d"))
     parent = WorkJob(
-        job_id="job_alarm_project",
+        job_id="job_alarm_batch",
         human_text="",
-        workdir=str(tmp_path),
         source="alarm",
+        wakeup_id="alarm_1",
     )
     try:
         result = controller._dispatch_alarm_work(parent, [
-            _handoff("任务一", preferred="agent_b"),
-            _handoff("任务二", preferred="agent_c"),
+            _handoff("任务一", preferred="agent_b", workdir="one"),
+            _handoff("任务二", preferred="agent_c", workdir="one/sub"),
         ])
+        assert result["ok"] is False
+        assert parent.status == JobStatus.FAILED
+        assert "不能相同或互相包含" in parent.error
+        assert executor.jobs == []
+        assert controller.availability.state("agent_b") == "IDLE"
+        assert controller.availability.state("agent_c") == "IDLE"
     finally:
         controller.close()
 
-    assert result["ok"] is False
-    assert parent.status == JobStatus.FAILED
-    assert "同一项目目录一次只能运行一个任务" in parent.error
-    assert executor.jobs == []
+
+def test_alarm_single_handoff_resolves_workdir_under_default_workspace(
+    tmp_path,
+):
+    controller, executor = _controller(
+        tmp_path, ids=("agent_a", "agent_b", "agent_c"))
+    parent = WorkJob(
+        job_id="job_alarm_one",
+        human_text="",
+        source="alarm",
+        wakeup_id="alarm_1",
+    )
+    try:
+        result = controller._dispatch_alarm_work(parent, [
+            _handoff("任务一", preferred="agent_b", workdir="frontend"),
+        ])
+        assert result["ok"] is True
+        assert result["mode"] == "single"
+        child = controller._jobs["job_alarm_one_w1"]
+        assert child.workdir == str(
+            (tmp_path / "workspace" / "frontend").resolve())
+        assert (tmp_path / "workspace" / "frontend").is_dir()
+        assert len(executor.jobs) == 1
+    finally:
+        controller.close()
+
+
+def test_human_single_handoff_resolves_relative_workdir(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    controller, _executor = _controller(tmp_path)
+
+    class _Front:
+        def decide_turn(self, human_text, **kwargs):
+            return FrontTurn(
+                decisions=[_handoff("写前端页面", workdir="frontend")],
+                raw_output="{}",
+            )
+
+    captured = {}
+
+    def fake_handoff(job, decision, front):
+        captured["workdir"] = job.workdir
+        job.status = JobStatus.COMPLETED
+        return "agent_b", []
+
+    monkeypatch.setattr(controller, "_front_runtime", lambda *_args: _Front())
+    monkeypatch.setattr(controller, "_run_handoff_solo", fake_handoff)
+    job = WorkJob(
+        job_id="job_human_single",
+        human_text="在 frontend 目录写页面",
+        workdir=str(project),
+    )
+    try:
+        controller._run_job(job)
+        assert captured["workdir"] == str(
+            (project / "frontend").resolve())
+        assert (project / "frontend").is_dir()
+        assert job.status == JobStatus.COMPLETED
+    finally:
+        controller.close()
+
+
+def test_human_single_handoff_rejects_escaping_workdir(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    controller, _executor = _controller(tmp_path)
+
+    class _Front:
+        def decide_turn(self, human_text, **kwargs):
+            return FrontTurn(
+                decisions=[_handoff("逃逸", workdir="../outside")],
+                raw_output="{}",
+            )
+
+    called = []
+
+    def fake_handoff(job, decision, front):
+        called.append(job.job_id)
+        return "", []
+
+    monkeypatch.setattr(controller, "_front_runtime", lambda *_args: _Front())
+    monkeypatch.setattr(controller, "_run_handoff_solo", fake_handoff)
+    job = WorkJob(
+        job_id="job_human_escape",
+        human_text="逃逸",
+        workdir=str(project),
+    )
+    try:
+        controller._run_job(job)
+        assert job.status == JobStatus.FAILED
+        assert "不能包含 .." in job.error
+        assert called == []
+    finally:
+        controller.close()
+
+
+def test_open_project_task_detects_parent_child_overlap(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    controller, _executor = _controller(tmp_path)
+    live_task = SimpleNamespace(
+        task_id="task_live",
+        is_open=True,
+        acceptance={"workdir": str(project)},
+    )
+    controller.rt.tasks = SimpleNamespace(
+        list_tasks=lambda limit=200: [live_task])
+    controller._is_live = lambda task_id: task_id == "task_live"
+    try:
+        assert controller._open_project_task(str(project)) is live_task
+        assert controller._open_project_task(
+            str(project / "frontend")) is live_task
+        assert controller._open_project_task(str(other)) is None
+    finally:
+        controller.close()

@@ -41,6 +41,8 @@ class AlarmStore:
         source_message_id: str = "",
         conversation_id: str = "",
         created_by: str = "",
+        kind: str = "alarm",
+        context: Optional[Dict[str, Any]] = None,
     ) -> Alarm:
         now = utc_now_iso()
         alarm_id = f"alarm_{uuid.uuid4().hex[:12]}"
@@ -53,10 +55,10 @@ class AlarmStore:
                      task_ids_json, schedule_kind, interval_seconds,
                      next_fire_at, last_fired_at, fire_count, max_runs,
                      expires_at, dedupe_key, last_error, created_by,
-                     source_message_id, conversation_id, created_at,
-                     updated_at)
+                     source_message_id, conversation_id, kind, context_json,
+                     created_at, updated_at)
                 VALUES (?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?,
-                        ?, '', ?, ?, ?, ?, ?)
+                        ?, '', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     alarm_id, str(agent_id), str(reason),
@@ -64,7 +66,9 @@ class AlarmStore:
                     str(schedule_kind), interval_seconds, str(next_fire_at),
                     max_runs, str(expires_at or ""), str(dedupe_key or ""),
                     creator, str(source_message_id or ""),
-                    str(conversation_id or ""), now, now,
+                    str(conversation_id or ""), str(kind or "alarm"),
+                    json.dumps(dict(context or {}), ensure_ascii=False),
+                    now, now,
                 ),
             )
         return self.get(alarm_id)  # type: ignore[return-value]
@@ -105,6 +109,40 @@ class AlarmStore:
                    AND status IN ('ACTIVE', 'RUNNING', 'PAUSED')
                 """,
                 (now, str(alarm_id)),
+            )
+            return cur.rowcount > 0
+
+    def update_content(
+        self,
+        alarm_id: str,
+        *,
+        reason: Optional[str] = None,
+        instruction: Optional[str] = None,
+    ) -> bool:
+        """更新活动闹钟的展示文案（系统维护生命周期闹钟状态用）。"""
+        current = self.get(str(alarm_id))
+        if current is None:
+            return False
+        new_reason = (
+            str(reason) if reason is not None and str(reason).strip()
+            else current.reason
+        )
+        new_instruction = (
+            str(instruction)
+            if instruction is not None and str(instruction).strip()
+            else current.instruction
+        )
+        if new_reason == current.reason and new_instruction == current.instruction:
+            return True
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                f"""
+                UPDATE {TABLE_AGENT_ALARMS}
+                   SET reason = ?, instruction = ?, updated_at = ?
+                 WHERE alarm_id = ?
+                   AND status IN ('ACTIVE', 'RUNNING', 'PAUSED')
+                """,
+                (new_reason, new_instruction, utc_now_iso(), current.alarm_id),
             )
             return cur.rowcount > 0
 
@@ -159,6 +197,76 @@ class AlarmStore:
         )
         return Alarm.from_row(row) if row is not None else None
 
+    def find_active_dedupe(
+        self, agent_id: str, dedupe_key: str,
+    ) -> Optional[Alarm]:
+        """只查 ACTIVE（待执行）的去重闹钟，不包含 RUNNING/PAUSED。"""
+        key = str(dedupe_key or "").strip()
+        if not key:
+            return None
+        row = self.db.fetchone(
+            f"""
+            SELECT * FROM {TABLE_AGENT_ALARMS}
+             WHERE agent_id = ? AND dedupe_key = ? AND status = 'ACTIVE'
+             ORDER BY created_at ASC LIMIT 1
+            """,
+            (str(agent_id), key),
+        )
+        return Alarm.from_row(row) if row is not None else None
+
+    def update_active_dedupe(
+        self,
+        agent_id: str,
+        dedupe_key: str,
+        *,
+        reason: Optional[str] = None,
+        instruction: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
+        next_fire_at: Optional[str] = None,
+    ) -> Optional[Alarm]:
+        """原地合并一个 ACTIVE 去重闹钟；不取消重建。"""
+        current = self.find_active_dedupe(agent_id, dedupe_key)
+        if current is None:
+            return None
+        now = utc_now_iso()
+        merged_context = dict(current.context or {})
+        if context:
+            merged_context.update(dict(context))
+        new_reason = (
+            str(reason) if reason is not None and str(reason).strip()
+            else current.reason
+        )
+        new_instruction = (
+            str(instruction)
+            if instruction is not None and str(instruction).strip()
+            else current.instruction
+        )
+        new_fire_at = (
+            str(next_fire_at)
+            if next_fire_at is not None and str(next_fire_at).strip()
+            else current.next_fire_at
+        )
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                f"""
+                UPDATE {TABLE_AGENT_ALARMS}
+                   SET reason = ?, instruction = ?, context_json = ?,
+                       next_fire_at = ?, updated_at = ?
+                 WHERE alarm_id = ? AND status = 'ACTIVE'
+                """,
+                (
+                    new_reason,
+                    new_instruction,
+                    json.dumps(merged_context, ensure_ascii=False),
+                    new_fire_at,
+                    now,
+                    current.alarm_id,
+                ),
+            )
+            if cur.rowcount != 1:
+                return None
+        return self.get(current.alarm_id)
+
     def list_for_agent(
         self, agent_id: str, *, include_inactive: bool = False,
     ) -> List[Alarm]:
@@ -202,6 +310,44 @@ class AlarmStore:
             tuple(params),
         )
         return [Alarm.from_row(row) for row in rows]
+
+    def list_active_by_kind(self, kind: str) -> List[Alarm]:
+        rows = self.db.fetchall(
+            f"""
+            SELECT * FROM {TABLE_AGENT_ALARMS}
+             WHERE status IN ('ACTIVE', 'RUNNING', 'PAUSED') AND kind = ?
+             ORDER BY next_fire_at ASC, created_at ASC
+            """,
+            (str(kind or ""),),
+        )
+        return [Alarm.from_row(row) for row in rows]
+
+    def list_active(self) -> List[Alarm]:
+        rows = self.db.fetchall(
+            f"""
+            SELECT * FROM {TABLE_AGENT_ALARMS}
+             WHERE status IN ('ACTIVE', 'RUNNING', 'PAUSED')
+             ORDER BY next_fire_at ASC, created_at ASC
+            """
+        )
+        return [Alarm.from_row(row) for row in rows]
+
+    def cancel_dedupe(self, agent_id: str, dedupe_key: str) -> int:
+        now = utc_now_iso()
+        key = str(dedupe_key or "").strip()
+        if not key:
+            return 0
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                f"""
+                UPDATE {TABLE_AGENT_ALARMS}
+                   SET status = 'CANCELLED', updated_at = ?
+                 WHERE agent_id = ? AND dedupe_key = ?
+                   AND status IN ('ACTIVE', 'RUNNING', 'PAUSED')
+                """,
+                (now, str(agent_id), key),
+            )
+            return max(0, int(cur.rowcount or 0))
 
     def count_active(self, agent_id: str) -> int:
         row = self.db.fetchone(
@@ -312,7 +458,7 @@ class AlarmStore:
             conn.execute(
                 f"""
                 UPDATE {TABLE_AGENT_WAKEUP_RUNS}
-                   SET outcome = 'failed', finished_at = ?,
+                   SET outcome = 'interrupted', finished_at = ?,
                        summary = COALESCE(summary, 'runtime_restart')
                  WHERE outcome = 'running'
                 """,
@@ -441,6 +587,40 @@ class AlarmStore:
             tuple(params),
         )
         return int(row["n"] or 0) if row is not None else 0
+
+
+    def list_runs_between(
+        self, *, since: str, until: str, agent_id: str = "",
+        limit: int = 2000,
+    ) -> List[Dict[str, Any]]:
+        """按时间窗列出唤醒记录（含解析后的 detail），供每日生活日志聚合。"""
+        clauses = ["started_at >= ?", "started_at < ?"]
+        params: List[Any] = [str(since), str(until)]
+        key = str(agent_id or "").strip()
+        if key:
+            clauses.append("agent_id = ?")
+            params.append(key)
+        params.append(max(1, min(int(limit or 2000), 5000)))
+        rows = self.db.fetchall(
+            f"""
+            SELECT * FROM {TABLE_AGENT_WAKEUP_RUNS}
+             WHERE {' AND '.join(clauses)}
+             ORDER BY started_at ASC, run_id ASC
+             LIMIT ?
+            """,
+            tuple(params),
+        )
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            raw = item.pop("detail_json", None)
+            try:
+                parsed = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                parsed = {}
+            item["detail"] = parsed if isinstance(parsed, dict) else {}
+            out.append(item)
+        return out
 
 
 __all__ = ["AlarmStore"]

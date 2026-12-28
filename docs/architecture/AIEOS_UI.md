@@ -101,23 +101,6 @@ Front 还有一个 `set_mode` 控制 intent，可以在对话里修改：
 - 同一回合里先 `set_mode` 再 handoff 时，handoff 按新模式处理；
 - 当前模式会作为只读上下文注入 Front prompt，Front 可以回答“现在是什么模式”。
 
-### Output Commit 确认
-
-Task 完成后，如果配置了输出仓库，Front 会看到待确认提交的短码。
-人类可以用自然语言确认，例如「提交吧」「可以」「就这个」。
-Front 从完成消息与待确认列表推断 `task_id` / `commit_code`；
-多个候选时先追问清楚。
-
-```json
-{"intent":"commit_confirm","task_id":"task_x","commit_code":"abc12345",
- "reply":"已提交"}
-```
-
-- Front 负责转达人类确认；
-- 实际提交由系统 `OutputCommitService` 执行；
-- 提交请求来自人类确认或预授权策略；
-- 提交结果留在 `commit_requests` / 审计 / 输出仓库。
-
 ### 角色约束
 
 - Front Agent **永不创建 Task**；
@@ -139,7 +122,7 @@ LLM → 动作（private_* / draft_*）→ 真实结果回喂
 
 - 可用动作：
   - `artifact_read {task_id, path, start_line?, max_lines?}`：只读
-    Task Workspace 文件内容；不创建 Task，不读宿主绝对路径；
+    该 Task 工作目录中的文件内容；不创建 Task；
   - `project_list {path?, depth?}` /
     `project_read {path, start_line?, max_lines?}`：只读当前选中的
     项目目录；仅在 Human 选择了 `workdir` 时可用；
@@ -163,7 +146,9 @@ LLM → 动作（private_* / draft_*）→ 真实结果回喂
   ]}
   ```
   控制类动作（direct_reply / clarify / cancel / artifacts）按顺序执行；
-  handoff / rework / follow_up 每回合最多一个，并在控制动作之后执行。
+  handoff 可以在同一回合多个批量派发，但每个都必须带不同且互不重叠的
+  相对 `workdir`（解析到用户所选根目录之下），并获得不同的空闲 Worker；
+  rework / follow_up 每回合最多一个，且不能和多个 handoff 混在同一批。
 - 每个最终动作自己的 `decision.reply` 都会显示为 Front 消息；
   cancel 失败时用控制面事实纠正，不照抄可能错误的回复。
 - 每次 decide 的 `FrontDecision`（含 `raw_output`）和动作结果写入
@@ -197,7 +182,7 @@ LLM → 动作（private_* / draft_*）→ 真实结果回喂
 | `rework`，Task 未完成 | 按 `follow_up` 恢复执行 |
 | `cancel`，Task 有 Job 在跑 | 标记停止 → Task `CANCELLED`；Agent 显示 `STOPPING`，当前步骤结束后释放 |
 | `cancel`，Task 没有 Job | 直接把 Task 置为 `CANCELLED` |
-| `artifacts` | 从 DB 读取 Task Workspace → 导出到 `runs/exports/<task_id>/`，回复绝对路径 |
+| `artifacts` | 返回该 Task 的工作目录路径（不再复制导出） |
 
 > `direct_reply` **不能**声称“已经停止”——停止必须由 Front 输出
 > `cancel`，控制面才真的取消 Task 并释放 Agent。
@@ -258,13 +243,13 @@ Workspace 事实重新 read / search。
 | 输出显示框 | Human / Front / 系统消息；Front 回复下方显示本次 **thinking 强度 + 耗时**（Front 决策耗时或整次 Job 耗时） |
 | Task 卡片列表 | task_id · 状态（颜色区分） · 执行 Agent · 参与者 · 迭代 · **Front → Work 提示词前 3 行**（超出省略） |
 | Task 卡片操作 | `⋯` 菜单：归档 / 恢复 / 删除；归档持久化并默认隐藏，删除仅终态任务且需确认；**归档任务不进入 Front 的 active / completed 上下文** |
-| 批量派发 | Front 一次回合可返回多个 `handoff`；每个 Worker 只能接一个执行动作；每个任务独立出现在 Task 卡片，同一项目目录批量直接拒绝 |
+| 批量派发 | Front 一次回合可返回多个 `handoff`；每个任务必须在根目录下指定不同且互不重叠的相对 `workdir`，并分配不同空闲 Worker；每个任务独立出现在 Task 卡片；路径重叠、重复或 Worker 不足时整批拒绝 |
 | 危险操作确认 | 统一 `confirmDialog()` 组件（danger / warning / default），不调用浏览器原生 `confirm()`；默认焦点在「取消」，Esc、关闭按钮和点击遮罩都取消 |
 | Task 卡片点击 | **同一标签页**打开 `/task.html?task_id=...`：任务认知 + 每轮 decision / work / summary 的 thinking、输出、动作与结果；每个 phase 显示 **thinking 强度 + LLM 调用耗时**，round 标题显示本轮总耗时，动作显示**工具执行耗时**；外加执行历史、文件、公共 WM、LLM 汇总（calls / tokens / 总耗时 / 平均耗时 / AIC） |
 | Agent 状态 | `IDLE` / `WORKING` / `STOPPING` · `FRONT` / `WORKER`；Work Agent 卡片可直接切换思考强度（Prototype 固定 max） |
 | Agent 名称 | 显示 canonical `agents.name`（小艾 / 小博 / 小希 / 小迪 / 小伊），`agent_id` 保留用于引用 |
 | Agent 中途提问 | Agent 卡片显示气泡并播放提示音；点击气泡直接回答，不经过 Front；Task 保持 IN_PROGRESS |
-| 设置按钮 | **系统设置**：服务商 / 模型 / API 凭据 / 系统信息；**常规设置**：运行（执行限制 / 交付 / 诊断）、Agent（协作方式 + 主从编辑 + 新增 / 归档）、Worker Roles。详见 [`UI_SETTINGS_DESIGN.md`](UI_SETTINGS_DESIGN.md) |
+| 设置按钮 | **系统设置**：服务商 / 模型 / API 凭据 / 系统信息；**常规设置**：运行（执行限制 / 交付 / 诊断）、Agent（协作方式 + 主从编辑 + 新增 / 归档 + **AIC 余额 / 人类充值**）、Worker Roles。详见 [`UI_SETTINGS_DESIGN.md`](UI_SETTINGS_DESIGN.md) |
 
 ---
 
@@ -279,12 +264,18 @@ work/controller.py    AIEOSController：Front / Worker Agent 编排
 ### API
 
 ```text
-GET  /api/state            前端状态（agents / tasks / jobs / messages / settings）
+GET  /api/state            前端状态（agents 内含 balance / tasks / jobs / messages / settings）
 GET  /api/task/<task_id>   任务详情（执行历史 / 文件 / 公共 WM / LLM 汇总）
 POST /api/submit           {"text": "..."}
 POST /api/settings         {"front_agent": "...", "max_parallel_teams": 3}
+GET  /api/economy/balances Agent AIC 余额快照（账本推导）
+POST /api/economy/topup    {"agent_id": "agent_b", "amount": 100} 人类 / 系统充值入口
 GET  /api/health
 ```
+
+> AIC 充值只走人类侧入口（`Economy.top_up()` → Ledger `TOP_UP`）；它不是
+> Agent 动作，Life 层只允许 Agent 用 `transfer` 在彼此之间转移已有余额。
+> 余额始终由 `ledger_transactions` 推导，不提供直接改余额的接口。
 
 `AIEOSController` 只做编排：
 
@@ -320,6 +311,7 @@ GET  /api/health
   结构化 brief 字段，因为它们不会传给 Worker；
 - 提交时把用户选择的 `workdir` 作为只读项目上下文传给 Front；
   Front 可用 `project_list` / `project_read` 查看当前项目，但不能写；
+  handoff 的 `workdir` 只能是这个根目录内的相对子目录；
 - 输入区麦克风代码保留，但前端开关 `VOICE_INPUT_ENABLED=false` 暂时隐藏；
   细节见 `PLATFORM_COMPATIBILITY.md`；
 - 轮询按内容签名增量重绘：内容没变时不重建 DOM；
@@ -353,7 +345,7 @@ GET  /api/health
 
 > **UI 是入口，不是新的执行框架。**
 
-### 工作目录 chip / 产物仓库
+### 工作目录 chip
 
 任务输入区只保留一个工作目录 chip：
 
@@ -361,16 +353,8 @@ GET  /api/health
 [▰ project-demo ▾] [提交]
 ```
 
-- 只显示路径最后一级目录；
+- 只显示路径最后一级目录；未选择时显示「默认目录」（`<项目根>/workspace/`）；
 - 悬停显示完整路径；
-- 点击打开菜单：更换工作目录 / 使用 Task Workspace；
-- 留空时显示 `Task Workspace`。
-
-任务输入区**不显示**产物仓库选择。
-产物仓库默认值来自 Settings 的 `commit_output_repo`：
-
-- Task Workspace 任务完成后，Output Commit 使用该默认仓库；
-- Project Workdir 任务直接修改项目目录，不创建 Output Commit；
-- 目标必须是现有 Git 仓库，AIEOS 主仓库会被拒绝；
-- 提交结果消息会明确显示：输出仓库路径、仓库内路径
-  `tasks/<task_id>/`、任务分支、commit，以及**是否合并到基线 / 是否检出**。
+- 点击打开菜单：更换工作目录… / 恢复默认目录；
+- Agent 直接在所选目录（或默认 `workspace/`）中工作；
+- 不再有 Task Workspace / Project 切换、输出仓库、提交模式或快照。

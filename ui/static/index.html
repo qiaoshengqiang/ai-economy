@@ -41,6 +41,8 @@
         </svg>
         <span class="activity-badge zero" id="activity-badge">0</span>
       </button>
+      <a class="icon-btn" href="/static/forum.html" target="_blank" rel="noopener" title="Agent 讨论区（生活区 / 工作区）">讨论区</a>
+      <a class="icon-btn" href="/static/life-log.html" target="_blank" rel="noopener" title="Agent 生活日志">生活日志</a>
       <button class="icon-btn" id="settings-btn" title="设置">⚙ 设置</button>
     </div>
   </header>
@@ -76,16 +78,16 @@
               </svg>
             </button>
             <button type="button" class="target-chip" id="workspace-chip"
-              title="AIEOS Task Workspace">
+              title="工作目录">
               <span class="chip-icon">▰</span>
-              <span class="chip-name" id="workspace-name">Task Workspace</span>
+              <span class="chip-name" id="workspace-name">默认工作目录</span>
               <span class="chip-caret">▾</span>
             </button>
             <button class="primary" id="submit-btn">提交</button>
             <div class="workspace-menu" id="workspace-menu" hidden>
-              <div class="menu-path" id="workspace-path">AIEOS Task Workspace</div>
+              <div class="menu-path" id="workspace-path"></div>
               <button type="button" id="workspace-change">更换工作目录…</button>
-              <button type="button" id="workspace-use-task">使用 Task Workspace</button>
+              <button type="button" id="workspace-use-default">恢复默认目录</button>
               <div class="menu-note">只影响新任务；运行中的任务保持创建时的目录。</div>
             </div>
           </div>
@@ -256,7 +258,7 @@
     <div class="modal repo-picker-modal">
       <div class="settings-head">
         <div>
-          <h2 id="repo-picker-title">选择仓库目录</h2>
+          <h2 id="repo-picker-title">选择工作目录</h2>
           <span class="muted" id="repo-picker-status"></span>
         </div>
         <button class="icon-btn" id="repo-picker-close">✕</button>
@@ -269,7 +271,7 @@
       </div>
       <div class="repo-picker-list" id="repo-picker-list"></div>
       <div class="repo-picker-foot">
-        <span class="muted">只列出目录；选择 Git 仓库根目录。</span>
+        <span class="muted">只列出目录；Agent 将直接在这个目录中工作。</span>
         <div class="form-actions">
           <button type="button" class="icon-btn" id="repo-picker-cancel">取消</button>
           <button type="button" class="primary" id="repo-picker-choose">选择此目录</button>
@@ -293,6 +295,7 @@
           <div class="settings-group">系统设置</div>
           <button type="button" data-pane="system-providers">服务商与模型</button>
           <button type="button" data-pane="system-credentials">API 凭据</button>
+          <button type="button" data-pane="system-world">统一提示词</button>
           <button type="button" data-pane="system-info">系统信息</button>
           <div class="settings-group">常规设置</div>
           <button type="button" data-pane="regular-runtime">运行</button>
@@ -479,6 +482,16 @@
                         </span>
                       </label>
                     </div>
+                    <div class="switch-row">
+                      <label class="switch">
+                        <input id="model-image-input" type="checkbox" />
+                        <span class="switch-track"><span class="switch-thumb"></span></span>
+                        <span class="switch-copy">
+                          <b>支持图片输入</b>
+                          <small>模型真实支持图像输入时才开启；开启后 Agent 可读图/截图回喂。</small>
+                        </span>
+                      </label>
+                    </div>
                     <div class="setting-row" style="display:block;">
                       <div class="setting-label" style="margin-bottom:7px;">
                         <span>支持的思考强度</span>
@@ -551,6 +564,31 @@
                     placeholder="留空表示不替换已有值" />
                 </div>
               </div>
+            </section>
+          </section>
+
+          <!-- ================================================== -->
+          <!-- 统一最高层提示词                                    -->
+          <!-- ================================================== -->
+          <section class="settings-pane" data-pane="system-world" hidden>
+            <div class="pane-title-row">
+              <div>
+                <h3>AIEOS 统一提示词</h3>
+                <p>所有 Agent 共享的最高层系统提示词：世界认知与创造者态度。</p>
+              </div>
+              <span class="scope-badge">保存后重启生效</span>
+            </div>
+            <section class="setting-card">
+              <div class="setting-card-head">
+                <div>
+                  <h4>世界与创造者态度</h4>
+                  <p>写入 config/config.yaml 的 system.world_prompt；所有 Agent 每次调用 LLM 都会最先收到它，
+                     单 Agent 的系统提示词与平台规则不能覆盖它。</p>
+                </div>
+              </div>
+              <textarea id="world-prompt" class="prompt-textarea" rows="12"
+                placeholder="你正生活在人类创造者创造的 AIEOS 之中……"></textarea>
+              <p class="helper">保存后需要重启 AIEOS 生效；空值不会保存，恢复默认文本请直接填写默认内容。</p>
             </section>
           </section>
 
@@ -670,95 +708,6 @@
                 </div>
               </div>
               <div class="helper" id="timeout-human" style="padding-bottom:9px;">≈ 2 小时</div>
-            </section>
-
-            <section class="setting-card">
-              <div class="setting-card-head">
-                <div>
-                  <h4>交付与提交</h4>
-                  <p>Task Workspace 的产物仓库，以及提交由谁授权。</p>
-                </div>
-                <span class="scope-badge">新任务生效</span>
-              </div>
-
-              <div class="switch-row">
-                <label class="switch">
-                  <input id="commit-output-enabled" type="checkbox" />
-                  <span class="switch-track"><span class="switch-thumb"></span></span>
-                  <span class="switch-copy">
-                    <b>启用输出仓库</b>
-                    <small>关闭时 Task Workspace 任务只保留工作区，不自动提交。</small>
-                  </span>
-                </label>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-label">
-                  <span>默认产物仓库</span>
-                  <small>独立于 AIEOS 主仓库。</small>
-                </div>
-                <div class="setting-control">
-                  <input id="commit-output-repo" type="text"
-                    placeholder="留空 = 不提交" />
-                  <div class="helper">Project 任务直接写入项目目录，不需要产物仓库。</div>
-                </div>
-              </div>
-
-              <div class="setting-row" style="display:block;">
-                <div class="setting-label" style="margin-bottom:7px;">
-                  <span>提交模式</span>
-                </div>
-                <div class="mode-grid three" id="commit-mode">
-                  <label class="mode-card">
-                    <input type="radio" name="commit-mode" value="manual" checked />
-                    <span class="mode-dot"></span>
-                    <span class="mode-copy">
-                      <b>人类授权</b>
-                      <small>每次提交都需要人类确认</small>
-                    </span>
-                  </label>
-                  <label class="mode-card">
-                    <input type="radio" name="commit-mode" value="limited" />
-                    <span class="mode-dot"></span>
-                    <span class="mode-copy">
-                      <b>有限自主</b>
-                      <small>只在任务分支内自动提交</small>
-                    </span>
-                  </label>
-                  <label class="mode-card">
-                    <input type="radio" name="commit-mode" value="auto" />
-                    <span class="mode-dot"></span>
-                    <span class="mode-copy">
-                      <b>完全自主</b>
-                      <small>可自动合并到基线分支</small>
-                    </span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <div class="setting-label">
-                  <span>基线分支</span>
-                  <small>输出仓库用于对比和合并的分支。</small>
-                </div>
-                <div class="setting-control">
-                  <input id="commit-base-ref" type="text" value="main" />
-                </div>
-              </div>
-
-              <div class="switch-row" id="commit-auto-merge-row">
-                <label class="switch">
-                  <input id="commit-auto-merge" type="checkbox" />
-                  <span class="switch-track"><span class="switch-thumb"></span></span>
-                  <span class="switch-copy">
-                    <b>auto 模式自动合并到基线</b>
-                    <small>只有「完全自主」模式会执行自动合并；其余模式只写任务分支。</small>
-                  </span>
-                </label>
-              </div>
-              <div class="helper" id="commit-auto-merge-hint" style="padding-bottom:9px;">
-                当前模式不会自动合并。
-              </div>
             </section>
 
             <section class="setting-card">
@@ -924,7 +873,7 @@
                   <span>Pi 工作模式</span>
                   <div class="segmented" id="work-mode">
                     <label><input type="radio" name="work-mode" value="autonomous" checked />自主</label>
-                    <label><input type="radio" name="work-mode" value="workflow" />工作流</label>
+                    <label><input type="radio" name="work-mode" value="discussion" />讨论</label>
                   </div>
                 </div>
               </div>
@@ -1012,6 +961,31 @@
                     </div>
                   </div>
 
+                  <div class="setting-row">
+                    <div class="setting-label">
+                      <span>AIC 余额</span>
+                      <small>人类充值入口。充值会写入账本（TOP_UP），不是 Agent 可调用的动作；Agent 之间只能在 Life 层用余额转账。</small>
+                    </div>
+                    <div class="setting-control">
+                      <div class="inline-control">
+                        <b id="agent-detail-balance">—</b>
+                        <input id="agent-topup-amount" type="number"
+                          min="0.0001" step="0.0001" placeholder="充值金额" />
+                        <button type="button" class="mini-btn" id="agent-topup-btn">充值</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="setting-row" style="display:block;">
+                    <div class="setting-label" style="margin-bottom:7px;">
+                      <span>Agent 系统提示词（人设 / 倾向 / 语气）</span>
+                      <small>限制这个 Agent 的性格、倾向与讨论语气，例如「先给结论、语气直接」「谨慎质疑性能风险」。
+                        平台规则、权限边界与统一世界提示词始终优先，不能被这里覆盖。</small>
+                    </div>
+                    <textarea id="agent-system-prompt" class="prompt-textarea" rows="6"
+                      placeholder="例如：你是 小博，一个独立的经济主体。说话简洁直接，重视证据；遇到不同方案先指出风险，再给出建议。"></textarea>
+                  </div>
+
                   <div class="setting-row" style="display:block;">
                     <div class="setting-label" style="margin-bottom:7px;">
                       <span>Life 唤醒</span>
@@ -1056,6 +1030,19 @@
                           <small>关闭后 Front 不能给这个 Agent 设置未来唤醒。</small>
                         </span>
                       </label>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label">
+                      <span>Life 唤醒思考强度</span>
+                      <small>关闭：Life 唤醒不开启模型思考；跟随：使用 Agent 卡片上设置的思考强度（Auto 按默认策略）。</small>
+                    </div>
+                    <div class="setting-control">
+                      <select id="agent-life-thinking-mode">
+                        <option value="off">关闭思考</option>
+                        <option value="follow">跟随 UI 思考强度</option>
+                      </select>
                     </div>
                   </div>
 

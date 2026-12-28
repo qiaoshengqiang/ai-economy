@@ -97,16 +97,14 @@ providers:
     base_url: https://opencode.ai/inference/go/openai/v1
     timeout_seconds: 300
     request:
-      # Go 要求每个对话一个稳定的会话 ID。
-      # Runtime 会自动按 conversation / task / alarm 派生并发送；
+      # Go 要求稳定的会话 ID；每个 Agent 固定一个独立 session ID。
       # 这里只声明 header 名，不再写死具体值。
       session_header: x-opencode-session
 
-# 会话 ID 由 Runtime 自动派生（不要手填）：
-#   Front 对话   front|conv=<conversation_id>|agent=<agent_id>
-#   Task / Pi    task|<task_id>|agent=<agent_id>
-#   闹钟唤醒     alarm|<alarm_id>|agent=<agent_id>
-# 最终值还会拼上 provider + model 再 hash，换模型自动换会话。
+# 会话 ID 由 Runtime 按 agent_id 派生（不要手填）：
+#   agent|agent_b → ses_aieos_<sha256("agent|agent_b")[:24]>
+# 同一 Agent 跨 Front / Life / Discussion / Work / Pi Proxy 都复用这一个 ID；
+# 换模型、换任务、换唤醒都不变；不同 Agent 永不共用。
 
 models:
   opencode_glm:
@@ -337,8 +335,9 @@ Go 端点缺少请求头：
 x-opencode-session: ses_...
 ```
 
-仓库预置的 `opencode` provider 会自动按 conversation / task / alarm
-派生稳定会话 ID。如果你自己新建 provider，只需要声明 header 名：
+仓库预置的 `opencode` provider 会按 **Agent 身份**派生稳定会话 ID：
+同一 Agent 永远只有一个 session ID（只由 `agent_id` 决定），不随模型、任务、
+对话或唤醒变化。如果你自己新建 provider，只需要声明 header 名：
 
 ```json
 {
@@ -347,7 +346,7 @@ x-opencode-session: ses_...
 ```
 
 不要再写死 `extra_headers.x-opencode-session`：固定值不能代表
-per-conversation 会话，Go 的缓存 / 路由优化不会生效。
+per-Agent 会话，Go 的缓存 / 路由优化不会生效，不同 Agent 也无法隔离。
 
 ### 缓存观测
 
@@ -444,7 +443,7 @@ Agent
 - provider 的 `base_url`
 - provider 的 `chat_path`（默认 `/chat/completions`）
 - provider 的 `request.session_header`（例如 OpenCode 的
-  `x-opencode-session`；值由 Runtime 按 Task 派生，不是静态配置）
+  `x-opencode-session`；值由 Runtime 按 Agent 派生，不是静态配置）
 - provider 的 `request.extra_headers`（非会话类静态头）
 - provider 的 `request.max_tokens_field` / `request.extra_body`
 - Agent 自己的 credential

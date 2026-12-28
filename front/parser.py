@@ -31,7 +31,7 @@ from front.contracts import FrontBrief, FrontDecision, FrontIntent
 FRONT_ACTION_NAMES = frozenset({
     "artifact_read",
     "message_send",
-    "project_list", "project_read",
+    "project_list", "project_read", "project_read_image",
     "web_search", "web_fetch",
     "private_read", "private_write", "private_list", "private_delete",
     "draft_read", "draft_write", "draft_append", "draft_list",
@@ -49,9 +49,9 @@ _NATURAL_DECISION_KEYS = frozenset({
     "goal", "brief", "task_text", "front_notes", "question", "reply",
     "reason", "confidence", "deliverables", "constraints",
     "acceptance_expectations", "ambiguities", "non_goals",
-    "context_refs", "files", "role", "work_profile", "preferred_agent",
-    "reply_style", "front_mode", "work_mode", "task_id",
-    "commit_code", "rework_scope",
+    "context_refs", "files", "role", "workdir", "work_profile",
+    "preferred_agent", "reply_style", "front_mode", "work_mode", "task_id",
+    "rework_scope",
 })
 
 
@@ -273,6 +273,7 @@ def parse_front_decision(
                 preferred_agent=str(
                     payload.get("preferred_agent") or "").strip(),
                 role=str(payload.get("role") or "").strip(),
+                workdir=str(payload.get("workdir") or "").strip(),
                 work_profile=str(
                     payload.get("work_profile") or "standard").strip(),
                 confidence=confidence,
@@ -362,21 +363,6 @@ def parse_front_decision(
                 intent=raw_intent,
                 front_mode=front_mode,
                 work_mode=work_mode,
-                reply=str(payload.get("reply") or "").strip(),
-                confidence=confidence,
-                reason=str(payload.get("reason") or "")), ""
-
-        if raw_intent == FrontIntent.COMMIT_CONFIRM:
-            task_id = str(payload.get("task_id") or "").strip()
-            code = str(
-                payload.get("commit_code")
-                or payload.get("code") or "").strip()
-            if task_id not in (active | completed):
-                return None, "commit_confirm_task_not_found"
-            return FrontDecision(
-                intent=raw_intent,
-                task_id=task_id,
-                commit_code=code,
                 reply=str(payload.get("reply") or "").strip(),
                 confidence=confidence,
                 reason=str(payload.get("reason") or "")), ""

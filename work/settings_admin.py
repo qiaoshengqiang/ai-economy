@@ -38,6 +38,7 @@ from core.paths import (
 from core.platform_support import default_platform
 from llm.router import adapter_specs
 from work.life_policy import LifePolicy
+from core.system_prompt import DEFAULT_WORLD_PROMPT, world_prompt as normalize_world_prompt
 
 _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -57,6 +58,7 @@ _AGENT_LIFE_UI_KEYS = (
     "max_tokens_per_turn",
     "max_cost_per_turn",
     "max_conversation_turns",
+    "thinking_mode",
 )
 
 
@@ -139,14 +141,37 @@ def _block_end(
     return limit
 
 
+def _system_prompt_block(content: str, *, key_indent: int = 6) -> List[str]:
+    indent = " " * int(key_indent)
+    body_indent = " " * (int(key_indent) + 2)
+    text = str(content or "").strip()
+    if not text:
+        return [f"{indent}system_prompt: ''"]
+    lines = [f"{indent}system_prompt: |"]
+    for line in text.splitlines():
+        lines.append(f"{body_indent}{line}" if line else "")
+    return lines
+
+
+def _world_prompt_block(content: str, *, key_indent: int = 2) -> List[str]:
+    indent = " " * int(key_indent)
+    body_indent = " " * (int(key_indent) + 2)
+    text = str(content or "").strip()
+    lines = [f"{indent}world_prompt: |"]
+    for line in text.splitlines():
+        lines.append(f"{body_indent}{line}" if line else "")
+    return lines
+
+
 def _patch_agent_brain(
     text: str, agent_id: str, *, model: str, credential: str,
+    system_prompt: Optional[str] = None,
 ) -> str:
-    """只改 `agents.<id>.brain.model / credential`，保留其余文本与注释。
+    """改 `agents.<id>.brain` 的 model / credential / system_prompt，保留其余文本。
 
     为什么不 `yaml.safe_load` + `safe_dump` 整个 config.yaml：
     那会把所有注释、空行和手工排版全部抹掉。配置文件是给人看的，
-    这里只需要替换两行，所以用最小文本补丁。
+    这里只需要替换局部行，所以用最小文本补丁。
     """
     lines = text.splitlines()
     agent_start, agent_end = _agent_block_bounds(lines, agent_id)
@@ -170,18 +195,38 @@ def _patch_agent_brain(
             brain_end = index
             break
 
-    replaced_model = replaced_credential = False
+    replaced_model = replaced_credential = replaced_system = False
     new_brain: List[str] = []
-    for index in range(brain_index + 1, brain_end):
+    index = brain_index + 1
+    while index < brain_end:
         line = lines[index]
         if re.match(r"      model:\s*", line):
             new_brain.append(f"      model: {model}")
             replaced_model = True
-        elif re.match(r"      credential:\s*", line):
+            index += 1
+            continue
+        if re.match(r"      credential:\s*", line):
             new_brain.append(f"      credential: {credential}")
             replaced_credential = True
-        else:
-            new_brain.append(line)
+            index += 1
+            continue
+        if system_prompt is not None and re.match(
+                r"      system_prompt:\s*", line):
+            new_brain.extend(_system_prompt_block(system_prompt))
+            replaced_system = True
+            index += 1
+            while index < brain_end:
+                nxt = lines[index]
+                if not nxt.strip():
+                    index += 1
+                    continue
+                nxt_indent = len(nxt) - len(nxt.lstrip(" "))
+                if nxt_indent <= 6:
+                    break
+                index += 1
+            continue
+        new_brain.append(line)
+        index += 1
 
     prefix: List[str] = []
     if not replaced_model:
@@ -190,6 +235,12 @@ def _patch_agent_brain(
         prefix.append(f"      credential: {credential}")
     if prefix:
         new_brain = prefix + new_brain
+    if system_prompt is not None and not replaced_system:
+        # 插在 brain 段末尾（前面的字段/注释保留）。
+        while new_brain and not new_brain[-1].strip():
+            new_brain.pop()
+        new_brain.extend(_system_prompt_block(system_prompt))
+        new_brain.append("")
     lines[brain_index + 1:brain_end] = new_brain
 
     updated = "\n".join(lines)
@@ -197,6 +248,59 @@ def _patch_agent_brain(
         updated += "\n"
     return updated
 
+
+def _patch_system_world_prompt(text: str, content: str) -> str:
+    """替换 / 写入顶层 `system.world_prompt` 多行块，保留注释与其余配置。"""
+    lines = text.splitlines()
+    section_index = None
+    for index, line in enumerate(lines):
+        if re.fullmatch(r"system:\s*", line):
+            section_index = index
+            break
+    if section_index is None:
+        raise SettingsAdminError("config.yaml 缺少顶层 system: 段。")
+
+    section_end = len(lines)
+    for index in range(section_index + 1, len(lines)):
+        line = lines[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            section_end = index
+            break
+
+    block = _world_prompt_block(content, key_indent=2)
+    replaced = False
+    new_section: List[str] = []
+    index = section_index + 1
+    while index < section_end:
+        line = lines[index]
+        if re.match(r"  world_prompt:\s*", line):
+            new_section.extend(block)
+            replaced = True
+            index += 1
+            while index < section_end:
+                nxt = lines[index]
+                if not nxt.strip():
+                    index += 1
+                    continue
+                nxt_indent = len(nxt) - len(nxt.lstrip(" "))
+                if nxt_indent <= 2:
+                    break
+                index += 1
+            continue
+        new_section.append(line)
+        index += 1
+    if not replaced:
+        while new_section and not new_section[-1].strip():
+            new_section.pop()
+        new_section.extend(block)
+        new_section.append("")
+    lines[section_index + 1:section_end] = new_section
+    updated = "\n".join(lines)
+    if text.endswith("\n"):
+        updated += "\n"
+    return updated
 
 def _patch_agent_life(
     text: str, agent_id: str, life: Mapping[str, Any],
@@ -337,11 +441,18 @@ class SystemConfigAdmin:
             }
             for name, spec in sorted(specs.items())
         ]
+        raw_cfg = _read_yaml(self.config_path)
+        raw_system = raw_cfg.get("system")
+        raw_world = (
+            raw_system.get("world_prompt")
+            if isinstance(raw_system, Mapping) else "")
         return {
             "providers": providers,
             "models": models,
             "credentials": credentials,
             "adapters": adapters,
+            "world_prompt": normalize_world_prompt(raw_world),
+            "world_prompt_default": DEFAULT_WORLD_PROMPT,
             "paths": {
                 "config": str(self.config_path),
                 "llm": str(self.llm_path),
@@ -422,6 +533,8 @@ class SystemConfigAdmin:
             return self._create_agent(payload)
         if action == "agent.update":
             return self._update_agent(payload)
+        if action == "system.prompt.update":
+            return self._update_world_prompt(payload)
         llm = self._llm_data()
         if action == "provider.upsert":
             self._upsert_provider(llm, payload)
@@ -458,6 +571,35 @@ class SystemConfigAdmin:
         except OSError:
             pass
 
+    def _update_world_prompt(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+        raw_prompt = payload.get("world_prompt")
+        if not isinstance(raw_prompt, str):
+            raise SettingsAdminError("world_prompt 必须是字符串。")
+        text = raw_prompt.strip()
+        if not text:
+            raise SettingsAdminError("统一世界提示词不能为空。")
+        if len(text) > 8000:
+            raise SettingsAdminError("统一世界提示词不能超过 8000 字符。")
+        try:
+            original = self.config_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SettingsAdminError(
+                f"读取 {self.config_path} 失败：{exc}") from exc
+        updated = _patch_system_world_prompt(original, text)
+        if updated == original:
+            raise SettingsAdminError("统一世界提示词没有发生变化。")
+        self._backup_config()
+        _atomic_write(self.config_path, updated)
+        try:
+            self._validate(self._llm_data())
+        except Exception:
+            _atomic_write(self.config_path, original)
+            raise
+        self.restart_required = True
+        result = self.snapshot()
+        result["updated_world_prompt"] = True
+        return result
+
     def _create_agent(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
         """新增 Agent：只写 canonical `config.yaml`，重启后装配。"""
         agent_id = str(payload.get("agent_id") or "").strip()
@@ -488,17 +630,25 @@ class SystemConfigAdmin:
         if credential not in (merged.get("credentials") or {}):
             raise SettingsAdminError(f"未知 credential profile：{credential!r}")
 
+        raw_create_prompt = payload.get("system_prompt")
+        if raw_create_prompt is not None and not isinstance(raw_create_prompt, str):
+            raise SettingsAdminError("system_prompt 必须是字符串。")
+        create_prompt = str(raw_create_prompt or "").strip()
+        if len(create_prompt) > 8000:
+            raise SettingsAdminError("Agent 系统提示词不能超过 8000 字符。")
+        if not create_prompt:
+            create_prompt = (
+                f"你是 {name}，一个独立的经济主体。\n"
+                "你有自己的钱包、记忆和声誉。\n"
+                "你的智力来自外部 LLM，但经济决策必须遵守经济系统的规则。\n"
+            )
         block = {
             "name": name,
             "runtime": True,
             "brain": {
                 "model": model,
                 "credential": credential,
-                "system_prompt": (
-                    f"你是 {name}，一个独立的经济主体。\n"
-                    "你有自己的钱包、记忆和声誉。\n"
-                    "你的智力来自外部 LLM，但经济决策必须遵守经济系统的规则。\n"
-                ),
+                "system_prompt": create_prompt,
             },
             "economy": {"initial_balance": balance},
             "capabilities": {"skills": ["generalist"]},
@@ -532,7 +682,7 @@ class SystemConfigAdmin:
         return result
 
     def _update_agent(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
-        """修改 Agent 的模型 / 凭据 / life：只改 canonical `config.yaml`。"""
+        """修改 Agent 的模型 / 凭据 / life / system_prompt：只改 canonical `config.yaml`。"""
         agent_id = str(payload.get("agent_id") or "").strip()
         if not _AGENT_ID_RE.fullmatch(agent_id):
             raise SettingsAdminError("Agent ID 不合法。")
@@ -583,13 +733,24 @@ class SystemConfigAdmin:
                 if key in existing_life:
                     life[key] = normalized[key]
 
+        has_system_prompt = "system_prompt" in payload
+        system_prompt_value: Optional[str] = None
+        if has_system_prompt:
+            raw_prompt = payload.get("system_prompt")
+            if not isinstance(raw_prompt, str):
+                raise SettingsAdminError("system_prompt 必须是字符串。")
+            system_prompt_value = raw_prompt.strip()
+            if len(system_prompt_value) > 8000:
+                raise SettingsAdminError("Agent 系统提示词不能超过 8000 字符。")
+
         try:
             original = self.config_path.read_text(encoding="utf-8")
         except OSError as exc:
             raise SettingsAdminError(
                 f"读取 {self.config_path} 失败：{exc}") from exc
         updated = _patch_agent_brain(
-            original, agent_id, model=model, credential=credential)
+            original, agent_id, model=model, credential=credential,
+            system_prompt=system_prompt_value if has_system_prompt else None)
         if life is not None:
             updated = _patch_agent_life(updated, agent_id, life)
         if updated == original:
@@ -720,6 +881,9 @@ class SystemConfigAdmin:
             "supports_reasoning": bool(payload.get("supports_reasoning")),
             "thinking_levels": levels,
         }
+        if "supports_image_input" in payload:
+            updates["supports_image_input"] = bool(
+                payload.get("supports_image_input"))
         raw_tool_call_format = payload.get("tool_call_format")
         if raw_tool_call_format is not None and str(
                 raw_tool_call_format).strip():

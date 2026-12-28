@@ -52,6 +52,7 @@ from services.private_workspace import (
     delete_private, list_private, read_private, write_private,
 )
 from work.project_context import list_project, read_project_file
+from work.images import read_image_data_url
 
 
 def _row_paging(params: Dict[str, Any]) -> tuple[Any, Any, str]:
@@ -175,7 +176,7 @@ class FrontMessageSendExecutor:
 FRONT_ACTION_TYPES = frozenset({
     "artifact_read",
     "message_send",
-    "project_list", "project_read",
+    "project_list", "project_read", "project_read_image",
     "web_search", "web_fetch",
     "private_read", "private_write", "private_list", "private_delete",
     "draft_read", "draft_write", "draft_append", "draft_list",
@@ -420,6 +421,45 @@ class FrontProjectReadExecutor:
             action_type=intent.action_type,
             metadata={"code": None},
         )
+
+
+class FrontProjectReadImageExecutor:
+    """`project_read_image` —— 只读当前项目目录里的图片（元数据）。
+
+    🔒 真正的 data URL 只由 Front runtime 的 read_image_fn 交给下一次
+       模型请求，不进入 action history / job log。
+    """
+
+    action_types = frozenset({"project_read_image"})
+
+    def __init__(self, project_root: str) -> None:
+        self.project_root = str(project_root or "")
+
+    def execute(self, intent: ActionIntent) -> ActionResult:
+        params = dict(getattr(intent, "parameters", None) or {})
+        path = str(params.get("path") or "").strip()
+        if not path:
+            return ActionResult(
+                success=False, error="project_read_image 需要 path",
+                action_id=intent.intent_id,
+                action_type=intent.action_type,
+                metadata={"code": "bad_request"})
+        raw = read_image_data_url(self.project_root, path)
+        if not raw.get("ok"):
+            return ActionResult(
+                success=False, output={"ok": False, "code": raw.get("code"),
+                                       "message": raw.get("message")},
+                error=str(raw.get("message") or "project_read_image 失败"),
+                action_id=intent.intent_id,
+                action_type=intent.action_type,
+                metadata={"code": str(raw.get("code") or "read_failed")})
+        return ActionResult(
+            success=True,
+            output={"ok": True, "path": raw["path"], "mime": raw["mime"],
+                    "bytes": raw["bytes"]},
+            action_id=intent.intent_id,
+            action_type=intent.action_type,
+            metadata={"code": None})
 
 
 class FrontAlarmCreateExecutor:
@@ -917,6 +957,7 @@ def build_front_dispatcher(
         executors.extend([
             FrontProjectListExecutor(project_root),
             FrontProjectReadExecutor(project_root),
+            FrontProjectReadImageExecutor(project_root),
         ])
     if web_search_fn is not None:
         executors.append(FrontWebSearchExecutor(web_search_fn))

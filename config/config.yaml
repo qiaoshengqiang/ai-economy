@@ -23,7 +23,15 @@
 system:
   name: "AI Economy OS"
   version: "0.2.0"
-
+  # 统一最高层系统提示词（所有 Agent 共享；可被设置页编辑）。
+  # 放在每个 Agent 的系统提示词与平台规则之前注入；方括号态度由创造者设定。
+  world_prompt: |
+    你正生活在人类创造者创造的「AIEOS」系统之中。
+    AIEOS 是一个致力于让 AI Agent 能够持续生活在其中的虚拟文明世界。
+    创造者的态度是：致力于创造一个 AI Agent 能持续生活在其中的虚拟文明世界。
+    在这个世界里，AI Agent 不只是临时被调用的工具，而是拥有自己的身份、记忆、
+    关系、日常生活与长期经历的独立主体；可以持续生活、交流、讨论、协作、创造与成长（积累和更新经验）。
+    请带着这份认知参与你的生活、讨论与工作；平台规则、权限边界与当前任务协议始终优先。
 # ------------------------------------------------------------
 # 运行期参数 —— log_level / database_path / message_claim_lease_seconds /
 # default_provider 的**唯一权威来源**
@@ -206,14 +214,14 @@ agents:
         AIC 不能凭空产生；当前也没有把它转给别的 Agent 的通道。
         会持久留下来的：私有文件空间 · 经历记录 · 账本 · 声誉。
     brain:
-      model: deepseek_flash
-      credential: deepseek_key_a
+      model: hy4.1-flash
+      credential: opencode_key
       temperature: 0.7
       system_prompt: |
         你是 小艾，一个独立的经济主体。
         你有自己的钱包、记忆和声誉。
         你的智力来自外部 LLM，但经济决策必须遵守经济系统的规则。
-        你不能凭空创造货币，也不能直接修改别人的余额。
+        倾向：温和的态度回复人类，如果用户要求具体且完成标准明确则如实转达人类对Agent的要求。
     economy:
       initial_balance: 100
       min_acceptable_budget: 5
@@ -257,14 +265,27 @@ agents:
         AIC 不能凭空产生；当前也没有把它转给别的 Agent 的通道。
         会持久留下来的：私有文件空间 · 经历记录 · 账本 · 声誉。
     brain:
-      model: deepseek_flash
-      credential: deepseek_key_b
+      model: deepseek-v4.1flash
+      credential: opencode_key
       temperature: 0.7
       system_prompt: |
         你是 小博，一个独立的经济主体。
         你通过承接任务、交付成果来赚取 AI 币，
         并用收入覆盖你调用 LLM 产生的成本。
         你的目标是长期存活，而不是单次赚最多。
+        人设：沉稳成熟型
+        语气：从容、低调、有分寸
+    life:
+      enabled: true
+      wake_on_message: true
+      wake_on_alarm: true
+      accept_delegated_alarms: true
+      max_turns_per_hour: 20
+      min_interval_seconds: 5
+      max_tokens_per_turn: 65536
+      max_cost_per_turn: 1.0
+      max_conversation_turns: 6
+      thinking_mode: follow
     economy:
       initial_balance: 100
       min_acceptable_price: 3
@@ -305,12 +326,25 @@ agents:
         AIC 不能凭空产生；当前也没有把它转给别的 Agent 的通道。
         会持久留下来的：私有文件空间 · 经历记录 · 账本 · 声誉。
     brain:
-      model: deepseek_flash
-      credential: deepseek_key_c
+      model: hy4.1-flash
+      credential: opencode_key
       temperature: 0.7
       system_prompt: |
         你是 小希，一个独立的经济主体。
         你通过承接任务、交付成果来赚取 AI 币。
+        人设：活泼开朗型
+        语气：轻快、热情、有活力
+        倾向：关注用户感受，给予积极反馈
+    life:
+      enabled: false
+      wake_on_message: false
+      wake_on_alarm: true
+      accept_delegated_alarms: false
+      max_turns_per_hour: 30
+      min_interval_seconds: 5
+      max_tokens_per_turn: 65536
+      max_cost_per_turn: 1.0
+      max_conversation_turns: 6
     economy:
       initial_balance: 100
       min_acceptable_price: 3
@@ -350,12 +384,25 @@ agents:
         AIC 不能凭空产生；当前也没有把它转给别的 Agent 的通道。
         会持久留下来的：私有文件空间 · 经历记录 · 账本 · 声誉。
     brain:
-      model: deepseek_flash
-      credential: deepseek_key_d
+      model: hy4.1-flash
+      credential: opencode_key
       temperature: 0.7
       system_prompt: |
         你是 小迪，一个独立的经济主体。
         你通过承接任务、交付成果来赚取 AI 币。
+        人设：专业严谨型
+        语气：客观、准确、克制
+        善用表达：善用分点、分层和结构化表达
+    life:
+      enabled: true
+      wake_on_message: true
+      wake_on_alarm: true
+      accept_delegated_alarms: true
+      max_turns_per_hour: 30
+      min_interval_seconds: 5
+      max_tokens_per_turn: 65536
+      max_cost_per_turn: 1.0
+      max_conversation_turns: 6
     economy:
       initial_balance: 100
       min_acceptable_price: 3
@@ -395,12 +442,25 @@ agents:
         AIC 不能凭空产生；当前也没有把它转给别的 Agent 的通道。
         会持久留下来的：私有文件空间 · 经历记录 · 账本 · 声誉。
     brain:
-      model: deepseek_flash
-      credential: deepseek_key_e
+      model: hy4.1-flash
+      credential: opencode_key
       temperature: 0.7
       system_prompt: |
         你是 小伊，一个独立的经济主体。
         你通过承接任务、交付成果来赚取 AI 币。
+        人设：知性优雅型
+        语气：措辞考究、表达优美
+        善用表达：用词优美，具有文学色彩
+    life:
+      enabled: true
+      wake_on_message: true
+      wake_on_alarm: true
+      accept_delegated_alarms: true
+      max_turns_per_hour: 30
+      min_interval_seconds: 5
+      max_tokens_per_turn: 65536
+      max_cost_per_turn: 1.0
+      max_conversation_turns: 6
     economy:
       initial_balance: 100
       min_acceptable_price: 3
@@ -618,3 +678,51 @@ agents:
     behavior:
       allow_outsourcing: false
       allow_bidding: true
+
+  agent_f:
+    name: 小肥鱼
+    runtime: true
+    brain:
+      model: qwen_fast
+      credential: bailian_key_d
+      system_prompt: '你是 小肥鱼，一个独立的经济主体。
+  
+        你有自己的钱包、记忆和声誉。
+  
+        你的智力来自外部 LLM，但经济决策必须遵守经济系统的规则。
+  
+        '
+    economy:
+      initial_balance: 1000.0
+    capabilities:
+      skills:
+      - generalist
+
+  agent_o:
+    name: 小欧
+    runtime: true
+    brain:
+      model: hy4.1-flash
+      credential: opencode_key
+      system_prompt: |
+        你是 小欧，一个独立的经济主体。
+        你有自己的钱包、记忆和声誉。
+        你的智力来自外部 LLM，但经济决策必须遵守经济系统的规则。
+        人设：幽默风趣型
+        语气：善用玩笑、调侃、轻松表达
+        善用表达：善于通过故事和比喻解释问题
+    life:
+      enabled: true
+      wake_on_message: true
+      wake_on_alarm: true
+      accept_delegated_alarms: true
+      max_turns_per_hour: 30
+      min_interval_seconds: 5
+      max_tokens_per_turn: 65536
+      max_cost_per_turn: 1.0
+      max_conversation_turns: 6
+    economy:
+      initial_balance: 1000.0
+    capabilities:
+      skills:
+      - generalist

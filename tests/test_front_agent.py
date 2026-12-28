@@ -337,7 +337,7 @@ def test_front_prompt_is_human_facing_and_does_not_invent_constraints():
     assert "你是面向人类的入口" in prompt
     assert "Front 动作（可选，多步）" in prompt
     assert "artifact_read" in prompt
-    assert "不返回" in prompt
+    assert "不复制导出" in prompt
     assert "private_read" in prompt
     assert "brief.files" in prompt
     assert "task_text：你给 Worker 的任务说明" in prompt
@@ -349,7 +349,8 @@ def test_front_prompt_is_human_facing_and_does_not_invent_constraints():
     assert "优先 message_send 给空闲 Agent" in prompt
     assert "只有需要真实文件交付、代码修改或运行验证时才 handoff" in prompt
     assert "preferred_agent 是路由元数据" in prompt
-    assert "新交付物默认放在当前项目目录下的" in prompt
+    assert "Agent 直接在其工作目录" in prompt
+    assert "workdir（可选）是相对当前根工作目录的子目录" in prompt
     assert "不要因为任务简单就自行加上" in prompt
     assert "最近对话" in prompt
     assert "没有创建 Task 的动作" in prompt
@@ -360,8 +361,9 @@ def test_front_prompt_is_human_facing_and_does_not_invent_constraints():
     assert "不能发给正在执行任务的 Agent" in prompt
     assert "artifacts" in prompt
     assert "一个回合内多个动作" in prompt
-    assert "同一个 Worker 一个回合只能接一个执行动作" in prompt
+    assert "一个回合内可以派发多个 handoff" in prompt
     assert "一次最多 8 个 handoff" in prompt
+    assert "各自不同、互不重叠" in prompt
     # 旧版的强行为约束不应再出现。
     assert "Do not replace the Work Agent" not in prompt
     assert "not the task planner" not in prompt
@@ -384,11 +386,12 @@ def test_front_prompt_includes_project_context_and_task_rules():
         project_context="路径：/tmp/proj\n- index.html | title: Demo")
 
     prompt = captured["prompt"]
-    assert "当前项目目录" in prompt
+    assert "当前工作目录" in prompt
     assert "/tmp/proj" in prompt
     assert "这个项目 / 项目里的网页" in prompt
-    assert "同一项目目录可以先后承载多个 Task" in prompt
+    assert "同一根目录可以先后承载多个 Task" in prompt
     assert "也可以继续已有 Task" in prompt
+    assert "workdir 指定根目录内互不重叠的子目录" in prompt
     assert "inspect 可以读取 Task 的 workspace_path" in prompt
     assert "Worker 会看到 human_text / task_text / front_notes" in prompt
     assert "改项目目录里的文件时用 handoff 创建新任务" not in prompt
@@ -399,9 +402,8 @@ def test_front_prompt_includes_project_context_and_task_rules():
     assert "错字" in prompt
     assert "clarify 可以用来向用户确认目标" in prompt
     assert "standard 是默认值" in prompt
-    assert "artifact_read 的访问范围是 Task Workspace" in prompt
+    assert "artifact_read 的访问范围是该 Task 的工作目录" in prompt
     assert "本地 Task / Workspace 事实由" in prompt
-    assert "待确认请求唯一" in prompt
     assert "普通文本会作为 direct_reply 显示" in prompt
     assert "private_list {}" in prompt
     assert "private_read {path}" in prompt
@@ -491,6 +493,19 @@ def test_decision_validates_required_fields():
 # ============================================================
 # Agent 事实 / preferred_agent / inspect
 # ============================================================
+def test_handoff_parses_relative_workdir():
+    runtime = FrontAgentRuntime(
+        "front", _think_returning({
+            "intent": "handoff",
+            "task_text": "写前端页面",
+            "workdir": "frontend",
+            "reply": "好",
+        }))
+    decision = runtime.decide("在 frontend 目录写页面")
+    assert decision.workdir == "frontend"
+    assert decision.to_dict()["workdir"] == "frontend"
+
+
 def test_handoff_parses_preferred_agent():
     runtime = FrontAgentRuntime(
         "front", _think_returning({
@@ -788,7 +803,7 @@ def test_llm_empty_content_retries_once_then_succeeds():
     assert "上一次没有输出任何内容" in calls[1]
 
 
-def test_llm_empty_content_after_retry_falls_back_to_clarify():
+def test_llm_empty_content_after_retry_is_retryable_error():
     calls = []
 
     def think(prompt):
@@ -796,13 +811,13 @@ def test_llm_empty_content_after_retry_falls_back_to_clarify():
         return ""
 
     runtime = FrontAgentRuntime("front", think, think_retries=1)
-    decision = runtime.decide("你好")
+    with pytest.raises(FrontUnavailableError, match="front_empty_output"):
+        runtime.decide("你好")
 
-    assert decision.intent == FrontIntent.CLARIFY
-    assert len(runtime.last_attempts) == 2
-    assert all(item["raw_output"] == "" for item in runtime.last_attempts)
-    # 2 个外层解析步骤 × 每次 2 个 LLM 尝试。
-    assert len(calls) == 4
+    assert len(calls) == 2
+    assert len(runtime.last_attempts) == 1
+    assert runtime.last_attempts[0]["raw_output"] == ""
+    assert runtime.last_attempts[0]["decision_error"] == "front_empty_output"
 
 
 def test_llm_failure_after_retry_is_retryable_error():
@@ -1001,7 +1016,7 @@ def test_front_relay_mode_prompt_keeps_only_user_content():
     assert "task_text 与用户提出的任务内容一致" in prompt
     assert "front_notes 是你的建议" in prompt
     assert "set_mode" in prompt
-    assert "commit_confirm" in prompt
+    assert "commit_confirm" not in prompt
 
 
 def test_set_mode_decision_parses_both_modes():
@@ -1018,20 +1033,6 @@ def test_set_mode_decision_parses_both_modes():
     assert decision.reply == "已切换"
 
 
-def test_commit_confirm_decision_parses_snapshot_code():
-    decision, error = parse_front_decision(
-        '{"intent":"commit_confirm","task_id":"task_x",'
-        '"commit_code":"abc12345","reply":"提交中"}',
-        human_text="确认提交 abc12345",
-        completed_task_ids=["task_x"],
-    )
-    assert error == ""
-    assert decision is not None
-    assert decision.intent == FrontIntent.COMMIT_CONFIRM
-    assert decision.task_id == "task_x"
-    assert decision.commit_code == "abc12345"
-
-
 def test_front_prompt_explains_role_injection_scope():
     prompts = []
 
@@ -1045,23 +1046,10 @@ def test_front_prompt_explains_role_injection_scope():
     runtime.decide("这个任务用 game_developer 角色")
 
     prompt = prompts[0]
-    assert "只有 Pi 工作模式 = workflow" in prompt
     assert "Pi 工作模式 = autonomous 时" in prompt
+    assert "Pi 工作模式 = discussion（讨论模式）时" in prompt
     assert "内置引擎不读取 Pi 工作模式" in prompt
-    assert "direct 阶段也不注入 Role" in prompt
-
-
-def test_commit_confirm_accepts_natural_language_without_code():
-    decision, error = parse_front_decision(
-        '{"intent":"commit_confirm","task_id":"task_x","reply":"提交中"}',
-        human_text="提交吧",
-        completed_task_ids=["task_x"],
-    )
-    assert error == ""
-    assert decision is not None
-    assert decision.intent == FrontIntent.COMMIT_CONFIRM
-    assert decision.task_id == "task_x"
-    assert decision.commit_code == ""
+    assert "workflow" not in prompt
 
 
 def test_wakeup_prompt_is_system_alarm_not_human_message():
@@ -1095,7 +1083,9 @@ def test_wakeup_prompt_is_system_alarm_not_human_message():
     assert "alarm_cancel" in prompt
     assert "不要从闹钟创建 Task" not in prompt
     assert "一次最多派发 8 个 handoff" in prompt
-    assert "有项目目录时，一次只能派发一个任务" in prompt
+    assert "每个 handoff 可以指定相对根目录的 workdir 子目录" in prompt
+    assert "同一回合多个 handoff" in prompt
+    assert "系统默认工作目录" in prompt
     assert "rework / follow_up 一次只能一个" in prompt
 
 

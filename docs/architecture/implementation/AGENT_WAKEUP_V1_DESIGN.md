@@ -590,9 +590,12 @@ scheduled_for: ...
 - no_notify：不值得打扰人类时
 
 Task 能力的事实边界（由系统强制）：
-- 闹钟唤醒没有项目目录；派发的任务使用 Task Workspace。
-- 没有项目目录时，一次最多派发 8 个 handoff，每个 Worker 一个。
-- 有项目目录时，一次只能派发一个任务。
+- 闹钟唤醒没有用户选中的项目目录；派发的任务以系统默认工作目录
+  workspace/ 为根目录。
+- 每个 handoff 可以指定相对根目录的 workdir 子目录；一次最多派发 8 个
+  handoff，每个 Worker 一个。
+- 同一回合多个 handoff 必须使用不同且互不重叠的 workdir（不能相同，
+  也不能一个是另一个的父目录）；路径重叠、重复或缺少 workdir 时拒绝整批。
 - rework / follow_up 一次只能一个；原 Worker 忙时不会排队。
 - Worker 数量有限：单个 handoff 等待空闲 Worker；批量派发需要
   足够的空闲 Worker，不够时整批失败。
@@ -628,8 +631,10 @@ set_mode       不修改全局模式
 
 | 情况 | 行为 |
 |---|---|
-| 无项目目录 + 多个 handoff | 最多 8 个，每个 Worker 一个 |
-| 有项目目录 + 多个 handoff | 拒绝整批；同一目录只允许一个运行中 Task |
+| 多个 handoff + 各自不同且互不重叠的相对 workdir | 最多 8 个，每个 Worker 一个，解析到根目录下并自动创建子目录 |
+| 多个 handoff 缺少 workdir / 路径重叠 | 拒绝整批；同一 workdir 树只允许一个运行中 Task |
+| 单个 handoff + 相对 workdir | 解析到根目录下并自动创建子目录 |
+| workdir 为绝对路径 / 含 `..` / symlink 逃逸 / 已有文件 | 拒绝整批或单个任务 |
 | rework / follow_up 多个 | 拒绝；一次只能一个 |
 | 空闲 Worker 不足（批量） | 整批失败，不部分派发 |
 | 空闲 Worker 不足（单个 handoff） | 子 Job 进入 `WAITING_FOR_AGENT` 等待 |

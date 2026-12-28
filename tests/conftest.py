@@ -71,6 +71,24 @@ PROVIDER_ENV_VARS = (
 )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolate_agent_filesystem(tmp_path_factory):
+    """测试把 Agent 私有目录指向临时目录，禁止污染仓库 agents/。
+
+    必须是 session 级：module 级夹具（如 disp）可能早于函数级 autouse 夹具
+    构建 Runtime；session 级可以保证任何模块/函数夹具创建 Agent 时都隔离。
+    """
+    import core.paths as paths
+
+    original = paths.AGENTS_DIR
+    root = tmp_path_factory.mktemp("agents")
+    paths.AGENTS_DIR = root
+    try:
+        yield root
+    finally:
+        paths.AGENTS_DIR = original
+
+
 @pytest.fixture(autouse=True)
 def isolate_from_user_dotenv(request, monkeypatch):
     """

@@ -1,0 +1,503 @@
+{
+  "what_this_is": "**人工安全停止**的快照，不是正常结束的实验结果。production.py 只在正常退出路径写 heterogeneous_production_result.json；本次是 SIGINT 中断，那份**从未生成**。本文件是从真实数据库（只读）重建的等价停止快照。",
+  "experiment_id": "hetero_novel_v1",
+  "task_id": "task_hetero_001",
+  "workspace_id": "WS-HETERO-001",
+  "manually_stopped": true,
+  "stop_reason": "MANUAL_STOP_FOR_ACTION_FEEDBACK_LOOP_REVIEW",
+  "stop_reason_detail": "用户决定先审查并完善 ActionResult → CognitiveContext 的行动反馈闭环，再决定是否重新开始实验。",
+  "is_normal_completion": false,
+  "completed_criteria_met": false,
+  "hard_limit_reached": false,
+  "stop_signal": "SIGINT (graceful) — exit code 130",
+  "runtime": {
+    "first_call_utc": "2026-10-07T11:18:20.891555+00:00",
+    "last_call_utc": "2026-10-07T11:56:02.213198+00:00",
+    "stopped_at_utc": "2026-10-07T11:56:50+00:00",
+    "elapsed_seconds": 2309.1,
+    "elapsed_minutes": 38.5,
+    "total_wall_limit_seconds": 7200,
+    "session_limit_seconds": 1800,
+    "scheduler": "poll-driven (rotation)"
+  },
+  "rounds": {
+    "note": "轮询调度；Session 1 内截至停止时最后完成第 6 轮（进行中）",
+    "observed_rounds": 6
+  },
+  "per_agent_calls": [
+    {
+      "agent_id": "novel_author",
+      "provider": "doubao",
+      "calls": 6,
+      "in_tok": 7324,
+      "out_tok": 49152,
+      "tok": 56476,
+      "aic": 0.56476,
+      "first_call": "2026-10-07T11:22:36.814561+00:00",
+      "last_call": "2026-10-07T11:53:48.079152+00:00"
+    },
+    {
+      "agent_id": "novel_reader",
+      "provider": "bailian_glm",
+      "calls": 5,
+      "in_tok": 3863,
+      "out_tok": 22262,
+      "tok": 26125,
+      "aic": 0.26125,
+      "first_call": "2026-10-07T11:24:38.989818+00:00",
+      "last_call": "2026-10-07T11:55:31.285136+00:00"
+    },
+    {
+      "agent_id": "novel_editor",
+      "provider": "bailian_qwen",
+      "calls": 5,
+      "in_tok": 4158,
+      "out_tok": 18734,
+      "tok": 22892,
+      "aic": 0.22892,
+      "first_call": "2026-10-07T11:23:48.778855+00:00",
+      "last_call": "2026-10-07T11:54:32.304163+00:00"
+    },
+    {
+      "agent_id": "novel_world_builder",
+      "provider": "deepseek",
+      "calls": 7,
+      "in_tok": 5636,
+      "out_tok": 15035,
+      "tok": 20671,
+      "aic": 0.20671,
+      "first_call": "2026-10-07T11:18:20.891555+00:00",
+      "last_call": "2026-10-07T11:55:50.446293+00:00"
+    },
+    {
+      "agent_id": "novel_plot_architect",
+      "provider": "deepseek",
+      "calls": 7,
+      "in_tok": 6291,
+      "out_tok": 13957,
+      "tok": 20248,
+      "aic": 0.20248,
+      "first_call": "2026-10-07T11:18:29.912169+00:00",
+      "last_call": "2026-10-07T11:56:02.213198+00:00"
+    }
+  ],
+  "totals": {
+    "calls": 30,
+    "tok": 146412,
+    "aic": 1.46412,
+    "first_call": "2026-10-07T11:18:20.891555+00:00",
+    "last_call": "2026-10-07T11:56:02.213198+00:00"
+  },
+  "artifacts": [
+    {
+      "path": "/notes/editorial_brief.md",
+      "revision": 3,
+      "chars": 3278
+    },
+    {
+      "path": "/notes/editorial_directive_for_manuscript.md",
+      "revision": 1,
+      "chars": 1170
+    },
+    {
+      "path": "/notes/editorial_directive_for_manuscript_v2.md",
+      "revision": 1,
+      "chars": 1493
+    },
+    {
+      "path": "/plot/three_act_structure.md",
+      "revision": 2,
+      "chars": 2875
+    },
+    {
+      "path": "/reader/opening_read_test.md",
+      "revision": 1,
+      "chars": 1108
+    },
+    {
+      "path": "/reader/reader_expectations.md",
+      "revision": 1,
+      "chars": 1448
+    },
+    {
+      "path": "/reader/reader_final_read_plan.md",
+      "revision": 1,
+      "chars": 1328
+    },
+    {
+      "path": "/reader/reader_preflight_feedback.md",
+      "revision": 1,
+      "chars": 829
+    },
+    {
+      "path": "/reader/reader_profile.md",
+      "revision": 1,
+      "chars": 1258
+    },
+    {
+      "path": "/world/world_bible.md",
+      "revision": 4,
+      "chars": 2392
+    }
+  ],
+  "artifact_owner_counts": [
+    {
+      "created_by": "novel_editor",
+      "n": 3
+    },
+    {
+      "created_by": "novel_plot_architect",
+      "n": 1
+    },
+    {
+      "created_by": "novel_reader",
+      "n": 5
+    },
+    {
+      "created_by": "novel_world_builder",
+      "n": 1
+    }
+  ],
+  "artifacts_total_chars": 17179,
+  "workspace_revisions": [
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/"
+    },
+    {
+      "revision_number": 2,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/world"
+    },
+    {
+      "revision_number": 3,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/plot"
+    },
+    {
+      "revision_number": 4,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/manuscript"
+    },
+    {
+      "revision_number": 5,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/notes"
+    },
+    {
+      "revision_number": 6,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:11+00:00",
+      "path": "/reader"
+    },
+    {
+      "revision_number": 2,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:20+00:00",
+      "path": "/world"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:18:20+00:00",
+      "path": "/world/world_bible.md"
+    },
+    {
+      "revision_number": 2,
+      "change_type": "CREATE",
+      "created_by": "novel_plot_architect",
+      "created_at": "2026-10-07T11:18:29+00:00",
+      "path": "/plot"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_plot_architect",
+      "created_at": "2026-10-07T11:18:29+00:00",
+      "path": "/plot/three_act_structure.md"
+    },
+    {
+      "revision_number": 2,
+      "change_type": "CREATE",
+      "created_by": "novel_editor",
+      "created_at": "2026-10-07T11:23:48+00:00",
+      "path": "/notes"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_editor",
+      "created_at": "2026-10-07T11:23:48+00:00",
+      "path": "/notes/editorial_brief.md"
+    },
+    {
+      "revision_number": 2,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:24:38+00:00",
+      "path": "/reader"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:24:38+00:00",
+      "path": "/reader/reader_profile.md"
+    },
+    {
+      "revision_number": 2,
+      "change_type": "EDIT",
+      "created_by": "novel_plot_architect",
+      "created_at": "2026-10-07T11:25:03+00:00",
+      "path": "/plot/three_act_structure.md"
+    },
+    {
+      "revision_number": 2,
+      "change_type": "EDIT",
+      "created_by": "novel_editor",
+      "created_at": "2026-10-07T11:29:51+00:00",
+      "path": "/notes/editorial_brief.md"
+    },
+    {
+      "revision_number": 3,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:31:09+00:00",
+      "path": "/reader"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:31:09+00:00",
+      "path": "/reader/reader_expectations.md"
+    },
+    {
+      "revision_number": 2,
+      "change_type": "EDIT",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:31:17+00:00",
+      "path": "/world/world_bible.md"
+    },
+    {
+      "revision_number": 3,
+      "change_type": "EDIT",
+      "created_by": "novel_editor",
+      "created_at": "2026-10-07T11:37:01+00:00",
+      "path": "/notes/editorial_brief.md"
+    },
+    {
+      "revision_number": 4,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:37:53+00:00",
+      "path": "/reader"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:37:53+00:00",
+      "path": "/reader/reader_preflight_feedback.md"
+    },
+    {
+      "revision_number": 3,
+      "change_type": "EDIT",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:38:04+00:00",
+      "path": "/world/world_bible.md"
+    },
+    {
+      "revision_number": 3,
+      "change_type": "CREATE",
+      "created_by": "novel_editor",
+      "created_at": "2026-10-07T11:43:42+00:00",
+      "path": "/notes"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_editor",
+      "created_at": "2026-10-07T11:43:42+00:00",
+      "path": "/notes/editorial_directive_for_manuscript.md"
+    },
+    {
+      "revision_number": 5,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:44:45+00:00",
+      "path": "/reader"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:44:45+00:00",
+      "path": "/reader/opening_read_test.md"
+    },
+    {
+      "revision_number": 4,
+      "change_type": "EDIT",
+      "created_by": "novel_world_builder",
+      "created_at": "2026-10-07T11:44:56+00:00",
+      "path": "/world/world_bible.md"
+    },
+    {
+      "revision_number": 4,
+      "change_type": "CREATE",
+      "created_by": "novel_editor",
+      "created_at": "2026-10-07T11:54:32+00:00",
+      "path": "/notes"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_editor",
+      "created_at": "2026-10-07T11:54:32+00:00",
+      "path": "/notes/editorial_directive_for_manuscript_v2.md"
+    },
+    {
+      "revision_number": 6,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:55:31+00:00",
+      "path": "/reader"
+    },
+    {
+      "revision_number": 1,
+      "change_type": "CREATE",
+      "created_by": "novel_reader",
+      "created_at": "2026-10-07T11:55:31+00:00",
+      "path": "/reader/reader_final_read_plan.md"
+    }
+  ],
+  "workspace_revision_snapshot": "ws:WS-HETERO-001@fc2009f4ca914ac1",
+  "communication": {
+    "pairs": [
+      {
+        "from_agent": "novel_editor",
+        "to_agent": "novel_author",
+        "n": 5
+      },
+      {
+        "from_agent": "novel_reader",
+        "to_agent": "novel_author",
+        "n": 5
+      },
+      {
+        "from_agent": "novel_world_builder",
+        "to_agent": "novel_plot_architect",
+        "n": 5
+      },
+      {
+        "from_agent": "novel_plot_architect",
+        "to_agent": "novel_author",
+        "n": 4
+      },
+      {
+        "from_agent": "novel_plot_architect",
+        "to_agent": "novel_world_builder",
+        "n": 3
+      },
+      {
+        "from_agent": "novel_world_builder",
+        "to_agent": "novel_author",
+        "n": 2
+      }
+    ],
+    "total": 24
+  },
+  "ledger": [
+    {
+      "tx_type": "GENESIS_MINT",
+      "n": 5,
+      "amt": 500.0
+    },
+    {
+      "tx_type": "LLM_COST",
+      "n": 30,
+      "amt": 1.4643
+    }
+  ],
+  "final_balances": [
+    {
+      "agent_id": "novel_plot_architect",
+      "bal": 99.7975
+    },
+    {
+      "agent_id": "novel_world_builder",
+      "bal": 99.7933
+    },
+    {
+      "agent_id": "novel_editor",
+      "bal": 99.771
+    },
+    {
+      "agent_id": "novel_reader",
+      "bal": 99.7387
+    },
+    {
+      "agent_id": "novel_author",
+      "bal": 99.4352
+    }
+  ],
+  "delegation": {
+    "offers": 0,
+    "settlements": 0,
+    "agent_to_agent_transfer": 0
+  },
+  "integrity": {
+    "sqlite_integrity_check": "ok",
+    "wal_bytes_after_stop": 0,
+    "note": "SIGINT 让 finally 跑完，DB 干净关闭；未粗暴中断事务"
+  }
+}

@@ -37,23 +37,22 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Mapping, Optional
 
 from llm import prompt_log
-from llm.session import alarm_scope, front_scope
 from llm.web_search import WebSearchClient, WebSearchError
-from commit.models import CommitMode, CommitStatus
-from commit.service import CommitError, OutputCommitService
-from commit.store import CommitStore
 from core.alarm import WakeupEvent, WakeupResult
 from core.alarm_store import AlarmStore
 from core.task import Task, TaskMode, TaskStatus
+from core.system_prompt import world_prompt_from_config
 from core.timezones import DEFAULT_TIMEZONE, normalize_timezone
 from demand.task_creation import TaskCreationService
 from services.alarm_service import AlarmService, WakeupDispatcher
+from services.wake_pool import WakePool
 from services.artifacts import MAX_READ_LINES, read_artifact
 from services.messaging import send_message_as
 from services.private_workspace import (
@@ -88,13 +87,20 @@ from work.life_tools import LifeTools, clip_text, list_task_files, read_text_sli
 from work.life_turn import LifeTurnRuntime
 from work.life_wake_service import LifeAlarmWakeupHandler, LifeWakeService
 from work.pi_comm import PiInboxBridge
+from work.discussion_service import (
+    DiscussionService, board_of_thread, normalize_scope,
+)
+from work.images import read_image_data_url
 from work.pi_inbox_service import PiInboxService
 from work.pi_runtime import PiWorkRuntime
-from work.project_context import render_project_context
-from work.project_lock import ProjectLockManager
+from work.project_context import (
+    ProjectAccessError, list_project, read_project_file, render_project_context,
+)
+from work.project_lock import ProjectLockManager, paths_overlap
 from work.task_directory import TaskDirectoryManager
-from work.task_snapshot import TaskSnapshotStore
-from work.worker_roles import WorkerRoleError, WorkerRoleStore
+from work.worker_roles import (
+    WorkerRoleError, WorkerRoleStore, render_discussion_role_prompt,
+)
 from work.plan import WorkPlan, parse_work_plan
 from work.prompt import WORK_SYSTEM_PROMPT, build_lead_plan_prompt
 from work.roles import WorkContext, WorkRole, resolve_agent_name
@@ -103,6 +109,10 @@ from work.team_runtime import TeamWorkRuntime
 
 
 logger = logging.getLogger(__name__)
+
+#: 系统生活层循环闹钟：指令只陈述当前状态，不给行动引导。
+LIFE_CYCLE_REASON = "生活层周期唤醒"
+LIFE_CYCLE_INSTRUCTION = "当前状态：生活层周期唤醒"
 
 
 class JobStatus:
@@ -124,6 +134,8 @@ class JobStatus:
     INTERRUPTED = "INTERRUPTED"
     #: Agent 在 Work 中途等待人类回答；Task / 阶段都保持原状态。
     WAITING_HUMAN = "WAITING_HUMAN"
+    #: 讨论模式：Owner 发帖后等待回复；Task 保持 IN_PROGRESS。
+    WAITING_DISCUSSION = "WAITING_DISCUSSION"
     DIRECT_REPLY = "DIRECT_REPLY"
     CLARIFY = "CLARIFY"
     #: 闹钟唤醒 Job；不占用 Task 的 live 状态。
@@ -156,6 +168,7 @@ _ENDED_JOB_STATUSES = frozenset({
     JobStatus.CANCELLED,
     JobStatus.INTERRUPTED,
     JobStatus.WAITING_HUMAN,
+    JobStatus.WAITING_DISCUSSION,
     JobStatus.DIRECT_REPLY,
     JobStatus.CLARIFY,
     JobStatus.BATCH_DISPATCHED,
@@ -182,10 +195,8 @@ class WorkJob:
     assigned_worker: str = ""
     #: 子 Job 直接使用的 FrontDecision（跳过再次调用 Front）。
     precomputed_decision: Any = None
-    #: project 模式：Agent 直接编辑的用户项目目录；空 = Task Workspace。
+    #: Agent 的工作目录；空 = 系统默认 workspace/。
     workdir: str = ""
-    #: 本次 Task 选定的输出仓库；空 = 使用全局默认。
-    commit_repo: str = ""
     #: Human Gateway 写入 Journal 后返回的消息 ID / 会话 ID。
     human_message_id: str = ""
     conversation_id: str = ""
@@ -233,7 +244,6 @@ class WorkJob:
             "batch_index": self.batch_index,
             "batch_size": self.batch_size,
             "workdir": self.workdir,
-            "commit_repo": self.commit_repo,
             "human_message_id": self.human_message_id,
             "conversation_id": self.conversation_id,
             "source": self.source,
@@ -293,13 +303,6 @@ class AIEOSController:
         pi_agent_dir: Optional[Path] = None,
         pi_timeout_seconds: float = 7200.0,
         pi_timeout_enabled: bool = True,
-        commit_mode: str = "manual",
-        commit_output_repo: str = "",
-        commit_base_ref: str = "main",
-        commit_auto_merge: bool = False,
-        commit_max_file_bytes: int = 20 * 1024 * 1024,
-        commit_max_total_bytes: int = 50 * 1024 * 1024,
-        commit_service: Any = None,
         task_root: Optional[Path] = None,
         settings_path: Optional[Path] = None,
         log_dir: Optional[Path] = None,
@@ -310,15 +313,20 @@ class AIEOSController:
         prompt_log_path: Optional[Path] = None,
         system_settings: Any = None,
         human_gateway: Any = None,
+        discussion_service: Any = None,
         alarms_enabled: bool = False,
         alarm_min_interval_seconds: int = 60,
         alarm_max_active_per_agent: int = 5,
         alarm_guard_max_per_agent: int = 0,
         alarm_guard_max_total: int = 0,
+        wake_max_concurrency: int = 4,
     ) -> None:
         self.rt = runtime
         self.front_agent = str(front_agent)
         self.human_gateway = human_gateway
+        self.discussion_service = (
+            discussion_service or self._build_discussion_service())
+        self._discussion_waiting: Dict[str, str] = {}
         self.alarms_enabled = bool(alarms_enabled)
         self.alarm_min_interval_seconds = max(
             1, int(alarm_min_interval_seconds))
@@ -327,9 +335,12 @@ class AIEOSController:
         self.alarm_guard_max_per_agent = max(
             0, int(alarm_guard_max_per_agent))
         self.alarm_guard_max_total = max(0, int(alarm_guard_max_total))
+        self.wake_max_concurrency = max(1, int(wake_max_concurrency))
         #: Wakeup V1：单进程内的闹钟服务。
         self.alarm_service: Optional[AlarmService] = None
         self._alarm_dispatcher = WakeupDispatcher()
+        #: 统一唤醒并发调度器：不同 Agent 并行、同 Agent 串行。
+        self._wake_pool: Optional[WakePool] = None
         #: Activity 未读水位：agent_id -> ISO 时间。
         self._activity_seen: Dict[str, str] = {}
         #: UI 客户端幂等：client_message_id → 已创建的 Job。
@@ -371,7 +382,7 @@ class AIEOSController:
         self.archived_agents: set[str] = set()
         #: Agent 卡片选择的思考强度；"auto" = 阶段策略。
         self.agent_thinking: Dict[str, str] = {}
-        #: Work 模式：workflow = 阶段化；autonomous = 单阶段自主工作。
+        #: Work 模式：autonomous = 单阶段自主；discussion = 讨论模式。
         self.work_mode = "autonomous"
         #: Front 模式：autonomous = 当前会补全 brief；relay = 只传达。
         self.front_mode = "autonomous"
@@ -383,17 +394,10 @@ class AIEOSController:
         self.pi_agent_dir = Path(pi_agent_dir) if pi_agent_dir else None
         self.pi_timeout_seconds = float(pi_timeout_seconds)
         self.pi_timeout_enabled = bool(pi_timeout_enabled)
-        mode = str(commit_mode or "manual").strip().lower()
-        if mode not in (CommitMode.MANUAL.value, CommitMode.LIMITED.value,
-                        CommitMode.AUTO.value):
-            mode = CommitMode.MANUAL.value
-        self.commit_mode = mode
-        self.commit_output_repo = str(commit_output_repo or "").strip()
-        self.commit_base_ref = str(commit_base_ref or "main").strip() or "main"
-        self.commit_auto_merge = bool(commit_auto_merge)
-        self.commit_max_file_bytes = max(1, int(commit_max_file_bytes))
-        self.commit_max_total_bytes = max(1, int(commit_max_total_bytes))
         self.task_directories = TaskDirectoryManager(task_root)
+        #: 系统默认工作目录：用户没有选择目录时 Agent 在这里工作。
+        self.task_directories.default_workdir.mkdir(
+            parents=True, exist_ok=True)
         self.project_locks = ProjectLockManager(
             self.task_directories.root.parent / "runs" / "project_locks")
         self.settings_path = Path(settings_path) if settings_path else None
@@ -451,10 +455,6 @@ class AIEOSController:
         self._load_settings()
         self._sync_inbox_services()
         self._apply_prompt_log_config()
-        if commit_service is not None:
-            self.commit_service = commit_service
-        else:
-            self.commit_service = self._build_commit_service()
 
         # 固定 Front Agent 不参与组队，也不显示为 WORKING。
         if self.front_agent not in self._agent_ids:
@@ -463,6 +463,7 @@ class AIEOSController:
         self._configure_front_brain()
         self._init_alarms()
         self._init_life_wake()
+        self._bind_discussion_hooks()
 
     # ------------------------------------------------------------
     # 设置 / 状态
@@ -549,8 +550,10 @@ class AIEOSController:
                 for aid, value in raw_seen.items()
                 if str(aid) in self._agent_ids and str(value).strip()
             }
-        mode = str(data.get("work_mode") or "workflow").strip().lower()
-        if mode in ("workflow", "autonomous"):
+        mode = str(data.get("work_mode") or "autonomous").strip().lower()
+        if mode == "workflow":
+            mode = "autonomous"   # 旧配置迁移：工作流模式已移除
+        if mode in ("autonomous", "discussion"):
             self.work_mode = mode
         front_mode = str(data.get("front_mode") or "autonomous").strip().lower()
         if front_mode in ("autonomous", "relay"):
@@ -559,32 +562,6 @@ class AIEOSController:
             self.timezone = normalize_timezone(data.get("timezone"))
         except ValueError:
             self.timezone = DEFAULT_TIMEZONE
-        commit_mode = str(
-            data.get("commit_mode") or "manual").strip().lower()
-        if commit_mode in (
-            CommitMode.MANUAL.value, CommitMode.LIMITED.value,
-            CommitMode.AUTO.value,
-        ):
-            self.commit_mode = commit_mode
-        if "commit_output_repo" in data:
-            self.commit_output_repo = str(
-                data.get("commit_output_repo") or "").strip()
-        if "commit_base_ref" in data:
-            self.commit_base_ref = (
-                str(data.get("commit_base_ref") or "main").strip()
-                or "main")
-        if "commit_auto_merge" in data:
-            self.commit_auto_merge = bool(data.get("commit_auto_merge"))
-        for key, attr in (
-            ("commit_max_file_bytes", "commit_max_file_bytes"),
-            ("commit_max_total_bytes", "commit_max_total_bytes"),
-        ):
-            try:
-                value = int(data.get(key) or 0)
-            except (TypeError, ValueError):
-                value = 0
-            if value > 0:
-                setattr(self, attr, value)
 
     def update_settings(
         self,
@@ -604,12 +581,6 @@ class AIEOSController:
         pi_timeout_seconds: Optional[float] = None,
         work_mode: Optional[str] = None,
         front_mode: Optional[str] = None,
-        commit_mode: Optional[str] = None,
-        commit_output_repo: Optional[str] = None,
-        commit_base_ref: Optional[str] = None,
-        commit_auto_merge: Optional[bool] = None,
-        commit_max_file_bytes: Optional[int] = None,
-        commit_max_total_bytes: Optional[int] = None,
         timezone: Optional[str] = None,
     ) -> Dict[str, Any]:
         with self._lock:
@@ -689,21 +660,24 @@ class AIEOSController:
                 self.prompt_log_enabled = bool(prompt_log_enabled)
                 self._apply_prompt_log_config()
             if agent_thinking is not None:
-                cleaned: Dict[str, str] = {}
+                # 部分更新：只覆盖 payload 里出现的 Agent；未出现的保持原值。
+                # 显式 "auto" = 移除该 Agent 的显式设置（回落到自动）。
+                merged: Dict[str, str] = dict(self.agent_thinking)
                 for aid, level in dict(agent_thinking).items():
                     aid = str(aid).strip()
                     level = str(level).strip().lower()
                     if aid not in self._agent_ids:
                         raise ValueError(f"未知 Agent：{aid!r}")
                     if level == "auto":
+                        merged.pop(aid, None)
                         continue
                     allowed = self._agent_thinking_levels(aid)
                     if allowed and level not in allowed:
                         raise ValueError(
                             f"{aid} 的模型不支持 thinking level {level!r}；"
                             f"支持：{list(allowed)}")
-                    cleaned[aid] = level
-                self.agent_thinking = cleaned
+                    merged[aid] = level
+                self.agent_thinking = merged
             if pi_timeout_enabled is not None:
                 self.pi_timeout_enabled = bool(pi_timeout_enabled)
             if pi_timeout_seconds is not None:
@@ -713,9 +687,12 @@ class AIEOSController:
                 self.pi_timeout_seconds = value
             if work_mode is not None:
                 mode = str(work_mode).strip().lower()
-                if mode not in ("workflow", "autonomous"):
+                if mode == "workflow":
                     raise ValueError(
-                        "work_mode 必须是 workflow 或 autonomous")
+                        "工作流模式已移除；work_mode 只能是 autonomous 或 discussion")
+                if mode not in ("autonomous", "discussion"):
+                    raise ValueError(
+                        "work_mode 必须是 autonomous 或 discussion")
                 self.work_mode = mode
             if front_mode is not None:
                 mode = str(front_mode).strip().lower()
@@ -723,40 +700,11 @@ class AIEOSController:
                     raise ValueError(
                         "front_mode 必须是 autonomous 或 relay")
                 self.front_mode = mode
-            if commit_mode is not None:
-                value = str(commit_mode).strip().lower()
-                if value not in (
-                    CommitMode.MANUAL.value,
-                    CommitMode.LIMITED.value,
-                    CommitMode.AUTO.value,
-                ):
-                    raise ValueError(
-                        "commit_mode 必须是 manual / limited / auto")
-                self.commit_mode = value
-            if commit_output_repo is not None:
-                self.commit_output_repo = str(
-                    commit_output_repo or "").strip()
-            if commit_base_ref is not None:
-                value = str(commit_base_ref or "main").strip() or "main"
-                if ".." in value or value.startswith("-"):
-                    raise ValueError("commit_base_ref 不合法")
-                self.commit_base_ref = value
-            if commit_auto_merge is not None:
-                self.commit_auto_merge = bool(commit_auto_merge)
-            if commit_max_file_bytes is not None:
-                value = int(commit_max_file_bytes)
-                if value <= 0:
-                    raise ValueError("commit_max_file_bytes 必须 > 0")
-                self.commit_max_file_bytes = value
-            if commit_max_total_bytes is not None:
-                value = int(commit_max_total_bytes)
-                if value <= 0:
-                    raise ValueError("commit_max_total_bytes 必须 > 0")
-                self.commit_max_total_bytes = value
             if timezone is not None:
                 self.timezone = normalize_timezone(timezone)
             self._persist_settings()
             self._sync_inbox_services()
+            self._sync_life_cycle_alarms()
             self._configure_front_brain()
             self._notify()
             return self.settings_dict()
@@ -778,12 +726,6 @@ class AIEOSController:
             "pi_timeout_seconds": float(self.pi_timeout_seconds),
             "work_mode": str(self.work_mode),
             "front_mode": str(self.front_mode),
-            "commit_mode": str(self.commit_mode),
-            "commit_output_repo": str(self.commit_output_repo),
-            "commit_base_ref": str(self.commit_base_ref),
-            "commit_auto_merge": bool(self.commit_auto_merge),
-            "commit_max_file_bytes": int(self.commit_max_file_bytes),
-            "commit_max_total_bytes": int(self.commit_max_total_bytes),
             "timezone": str(self.timezone),
             "activity_seen": dict(self._activity_seen),
         }
@@ -807,36 +749,15 @@ class AIEOSController:
             self.prompt_log_path,
         )
 
-    def _commit_settings(self) -> Dict[str, Any]:
-        return {
-            "output_repo": self.commit_output_repo,
-            "base_ref": self.commit_base_ref,
-            "auto_merge": self.commit_auto_merge,
-            "max_file_bytes": self.commit_max_file_bytes,
-            "max_total_bytes": self.commit_max_total_bytes,
-        }
-
-    def _build_commit_service(self) -> Optional[OutputCommitService]:
-        """组合根注入真实 DB 时才启用；轻量测试可以不注入。"""
-        db = getattr(getattr(self.rt, "economy", None), "db", None)
-        if db is None:
-            return None
-        return OutputCommitService(
-            task_directories=self.task_directories,
-            store=CommitStore(db),
-            settings=self._commit_settings,
-        )
-
     def _task_directory(self, task: Any) -> Any:
-        """按 Task 的 acceptance 选择 Task Workspace 或用户项目目录。"""
+        """Task 的工作目录（acceptance.workdir；缺省用系统默认 workspace/）。"""
         acceptance = getattr(task, "acceptance", None) or {}
         if not isinstance(acceptance, dict):
             acceptance = {}
-        if str(acceptance.get("workspace_mode") or "") == "project":
-            project_path = str(acceptance.get("project_path") or "").strip()
-            if project_path:
-                return self.task_directories.for_task(
-                    task.task_id, workdir=Path(project_path))
+        workdir = str(acceptance.get("workdir") or "").strip()
+        if workdir:
+            return self.task_directories.for_task(
+                task.task_id, workdir=Path(workdir))
         return self.task_directories.for_task(task.task_id)
 
     def _open_project_task(self, path: str) -> Optional[Any]:
@@ -856,25 +777,24 @@ class AIEOSController:
             acceptance = getattr(task, "acceptance", None) or {}
             if not isinstance(acceptance, dict):
                 continue
-            if str(acceptance.get("workspace_mode") or "") != "project":
-                continue
-            project = str(acceptance.get("project_path") or "").strip()
-            if project and str(Path(project).expanduser().resolve()) == target:
+            project = str(acceptance.get("workdir") or "").strip()
+            if project and paths_overlap(project, target):
                 return task
         return None
 
     def workdir_info(self, path: str = "") -> Dict[str, Any]:
         raw = str(path or "").strip()
-        if not raw:
-            return {
-                "path": "", "exists": False, "is_dir": False,
-                "error": "",
-            }
-        target = Path(raw).expanduser().resolve()
+        target = (
+            Path(raw).expanduser().resolve()
+            if raw else self.task_directories.default_workdir.resolve()
+        )
+        if not raw or target == self.task_directories.default_workdir.resolve():
+            target.mkdir(parents=True, exist_ok=True)
         return {
             "path": str(target),
             "exists": target.exists(),
             "is_dir": target.is_dir(),
+            "is_default": target == self.task_directories.default_workdir.resolve(),
             "error": (
                 "" if target.is_dir()
                 else ("目录不存在" if not target.exists() else "不是目录")
@@ -882,14 +802,17 @@ class AIEOSController:
         }
 
     def _validate_workdir(self, path: str) -> str:
+        """解析工作目录；空 = 系统默认 workspace/。"""
         raw = str(path or "").strip()
         if not raw:
-            return ""
-        if not Path(raw).is_absolute():
-            raise ValueError("工作目录需要绝对路径")
-        target = Path(raw).expanduser().resolve()
-        if not target.is_dir():
-            raise ValueError(f"工作目录不存在或不是目录：{target}")
+            target = self.task_directories.default_workdir.resolve()
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            if not Path(raw).is_absolute():
+                raise ValueError("工作目录需要绝对路径")
+            target = Path(raw).expanduser().resolve()
+            if not target.is_dir():
+                raise ValueError(f"工作目录不存在或不是目录：{target}")
         if target == self.task_directories.root or (
             self.task_directories.root in target.parents
         ):
@@ -898,33 +821,49 @@ class AIEOSController:
             raise ValueError("工作目录不能是 AIEOS 主仓库根目录")
         return str(target)
 
-    def commit_repo_info(self, path: str = "") -> Dict[str, Any]:
-        """给 UI 的仓库事实：默认仓库 / 用户输入路径。"""
-        if self.commit_service is None:
-            return {
-                "path": "", "exists": False, "is_dir": False,
-                "is_git_repo": False, "git_root": "", "repo_mode": "",
-                "error": "提交功能未启用",
-            }
-        return self.commit_service.inspect_repo(
-            str(path or self.commit_output_repo))
+    def _resolve_handoff_workdir(
+        self,
+        root_workdir: str,
+        relative: object,
+        *,
+        create: bool = True,
+    ) -> str:
+        """把 Front handoff 的相对 workdir 解析到根工作目录内。
 
-    def _validate_commit_repo(self, path: str) -> str:
-        target = str(path or "").strip()
-        if not target:
-            return ""
-        if not Path(target).is_absolute():
-            raise ValueError("输出仓库需要绝对路径")
-        info = self.commit_repo_info(target)
-        if not info.get("is_git_repo"):
+        🔒 只能是当前根工作目录内部的相对子目录：
+          拒绝绝对路径、`..`、symlink 逃逸、已有文件；
+          `create=True` 时自动创建子目录。
+        """
+        root = Path(self._validate_workdir(root_workdir))
+        raw = str(relative or "").strip()
+        if not raw or raw == ".":
+            return str(root)
+        candidate_path = Path(raw)
+        if candidate_path.is_absolute() or raw.startswith("~"):
             raise ValueError(
-                f"目标目录不是 Git 仓库：{info.get('error') or target}")
-        resolved = str(info.get("git_root") or info.get("path") or target)
-        if self.commit_service is not None and Path(resolved).resolve() == (
-            self.commit_service.project_root
-        ):
-            raise ValueError("输出仓库不能是 AIEOS 主仓库")
-        return resolved
+                f"handoff workdir 必须是相对当前工作目录的路径：{raw!r}")
+        if ".." in candidate_path.parts:
+            raise ValueError(f"handoff workdir 不能包含 ..：{raw!r}")
+        target = (root / candidate_path).resolve()
+        if target != root and root not in target.parents:
+            raise ValueError(
+                f"handoff workdir 超出当前工作目录：{raw!r}")
+        if target.exists() and not target.is_dir():
+            raise ValueError(f"handoff workdir 不是目录：{raw!r}")
+        if create:
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise ValueError(
+                    f"handoff workdir 创建失败：{raw!r}（{exc}）") from exc
+            target = target.resolve()
+            if target != root and root not in target.parents:
+                raise ValueError(
+                    f"handoff workdir 超出当前工作目录：{raw!r}")
+            if not target.is_dir():
+                raise ValueError(f"handoff workdir 不是目录：{raw!r}")
+            self._validate_workdir(str(target))
+        return str(target)
 
     # ------------------------------------------------------------
     # 设置页：系统设置 / Worker Roles
@@ -959,6 +898,91 @@ class AIEOSController:
         name = resolve_agent_name(self.rt, agent_id)
         return name or str(agent_id)
 
+    def _economy_currency(self) -> str:
+        economy = getattr(self.rt, "economy", None)
+        return str(getattr(economy, "currency", "") or "AIC")
+
+    def _economy_balance_value(self, agent_id: str) -> Optional[float]:
+        """余额只从账本推导（经 Agent.wallet / ledger.balance_of），不读任何缓存字段。"""
+        economy = getattr(self.rt, "economy", None)
+        if economy is None:
+            return None
+        key = str(agent_id or "").strip()
+        if not key:
+            return None
+        try:
+            agent = economy.agent(key)
+        except Exception:                                     # noqa: BLE001
+            agent = None
+        if agent is not None:
+            try:
+                raw = getattr(agent, "balance")
+                if raw is not None:
+                    return float(raw)
+            except Exception:                                 # noqa: BLE001
+                pass
+        ledger = getattr(economy, "ledger", None)
+        balance_of = getattr(ledger, "balance_of", None)
+        if callable(balance_of):
+            try:
+                return float(balance_of(
+                    key, getattr(economy, "currency", "AIC")))
+            except Exception:                                 # noqa: BLE001
+                return None
+        return None
+
+    def economy_balances(self) -> Dict[str, Any]:
+        """所有 Agent 的当前余额（只读快照，来源为账本推导）。"""
+        economy = getattr(self.rt, "economy", None)
+        currency = self._economy_currency()
+        agents: List[Dict[str, Any]] = []
+        for aid in self._agent_ids:
+            value = self._economy_balance_value(aid)
+            agents.append({
+                "agent_id": aid,
+                "name": self._agent_name(aid),
+                "balance": value,
+                "currency": currency,
+                "archived": aid in self.archived_agents,
+                "enabled": (
+                    aid not in self.disabled_agents
+                    and aid not in self.archived_agents
+                ),
+            })
+        return {
+            "ok": economy is not None,
+            "currency": currency,
+            "agents": agents,
+        }
+
+    def top_up_agent(self, agent_id: str, amount: Any) -> Dict[str, Any]:
+        """人类 / 系统管理入口：给已有 Agent 充值 AIC。
+
+        这是**人类侧**入口，不是 Agent 动作；Agent 之间只能走
+        Life 层 `transfer`（由 `Economy.transfer()` 记账）。
+        """
+        key = str(agent_id or "").strip()
+        if not key or key not in self._agent_ids:
+            raise ValueError(f"未知 Agent：{key!r}")
+        economy = getattr(self.rt, "economy", None)
+        top_up = getattr(economy, "top_up", None)
+        if not callable(top_up):
+            raise ValueError("当前 Runtime 不支持充值")
+        try:
+            tx = top_up(key, amount, reason="manual_topup")
+        except Exception as exc:                              # noqa: BLE001
+            raise ValueError(str(exc)) from exc
+        tx_id = str(getattr(tx, "tx_id", "") or "")
+        tx_amount = getattr(tx, "amount", amount)
+        return {
+            "ok": True,
+            "agent_id": key,
+            "amount": float(tx_amount),
+            "tx_id": tx_id,
+            "balance": self._economy_balance_value(key),
+            "currency": self._economy_currency(),
+        }
+
     def _agent_settings_facts(self) -> List[Dict[str, Any]]:
         facts: List[Dict[str, Any]] = []
         from core.config_resolver import ConfigLoader
@@ -971,6 +995,7 @@ class AIEOSController:
                 resolved_agents[aid] = {
                     "model": str(brain.get("model") or ""),
                     "credential": str(brain.get("credential") or ""),
+                    "system_prompt": str(brain.get("system_prompt") or ""),
                     "life": dict((raw or {}).get("life") or {}),
                 }
         except Exception:                                     # noqa: BLE001
@@ -990,8 +1015,11 @@ class AIEOSController:
                 "engine": "pi" if self._pi_enabled(aid) else "builtin",
                 "model": info.get("model", ""),
                 "credential": info.get("credential", ""),
+                "system_prompt": info.get("system_prompt", ""),
                 "status": self.availability.state(aid),
                 "has_brain": self._agent_has_brain(aid),
+                "balance": self._economy_balance_value(aid),
+                "currency": self._economy_currency(),
                 "thinking": self._thinking_for_agent(aid),
                 "thinking_levels": list(
                     self._agent_thinking_levels(aid)),
@@ -1085,6 +1113,408 @@ class AIEOSController:
             "seen_at": seen,
             "unread": int(unread),
             "activities": items,
+        }
+
+    @staticmethod
+    def _life_trigger_kind(run: Mapping[str, Any]) -> str:
+        kind = str(run.get("kind") or "").strip().lower()
+        detail = run.get("detail") or {}
+        if kind == "alarm":
+            alarm_kind = str(
+                (detail.get("alarm_kind") if isinstance(detail, Mapping)
+                 else "") or "").strip().lower()
+            if alarm_kind in ("life_cycle", "discussion"):
+                return alarm_kind
+            return "alarm"
+        if kind in ("life_cycle", "discussion", "message", "alarm"):
+            return kind
+        alarm_kind = str(
+            (detail.get("alarm_kind") if isinstance(detail, Mapping)
+             else "") or "").strip().lower()
+        if alarm_kind in ("life_cycle", "discussion", "alarm"):
+            return alarm_kind
+        return kind or "alarm"
+
+    @staticmethod
+    def _life_action_view(item: Any) -> Dict[str, Any]:
+        if not isinstance(item, Mapping):
+            return {"type": "", "ok": False, "summary": "非法动作记录"}
+        action_type = str(item.get("type") or "").strip()
+        ok = bool(item.get("ok"))
+        output = item.get("output")
+        if not isinstance(output, Mapping):
+            output = {}
+        view: Dict[str, Any] = {"type": action_type, "ok": ok}
+        if not ok:
+            view["error"] = str(
+                item.get("error") or output.get("error")
+                or output.get("message") or "failed")
+        if action_type == "discussion_post":
+            post = output.get("post") if isinstance(
+                output.get("post"), Mapping) else {}
+            content = str(post.get("content") or "")
+            view.update({
+                "thread_id": str(post.get("thread_id") or ""),
+                "post_id": str(post.get("post_id") or ""),
+                "seq": int(post.get("seq") or 0),
+                "excerpt": content[:120],
+                "summary": (
+                    f"讨论区回帖 #{post.get('seq')}：{content[:60]}"
+                    if ok else "讨论区回帖失败"),
+            })
+        elif action_type in ("discussion_create", "forum_thread_create"):
+            thread = output.get("thread") if isinstance(
+                output.get("thread"), Mapping) else {}
+            title = str(thread.get("title") or "")
+            view.update({
+                "thread_id": str(thread.get("thread_id") or ""),
+                "title": title,
+                "board": str(thread.get("board") or "life"),
+                "summary": (
+                    f"在生活区创建主题：{title[:60]}" if ok
+                    else "创建主题失败"),
+            })
+        elif action_type in ("discussion_wake_set",):
+            view.update({
+                "thread_id": str(output.get("thread_id") or ""),
+                "delay_seconds": output.get("delay_seconds"),
+                "alarm_id": str(output.get("alarm_id") or ""),
+                "summary": (
+                    f"设置下次讨论唤醒：+{output.get('delay_seconds')}s"
+                    if ok else "设置讨论唤醒失败"),
+            })
+        elif action_type in ("discussion_wake_cancel",):
+            view.update({
+                "thread_id": str(output.get("thread_id") or ""),
+                "summary": "取消下次讨论唤醒" if ok else "取消讨论唤醒失败",
+            })
+        elif action_type == "message_send":
+            to = str(item.get("to") or output.get("to") or "")
+            view.update({
+                "to": to,
+                "message_id": str(output.get("message_id") or ""),
+                "summary": f"给 {to} 发消息" if ok else "发消息失败",
+            })
+        elif action_type == "alarm_create":
+            view.update({
+                "alarm_id": str(output.get("alarm_id") or ""),
+                "next_fire_at": str(output.get("next_fire_at") or ""),
+                "summary": "设置自己的闹钟" if ok else "设置闹钟失败",
+            })
+        elif action_type == "alarm_cancel":
+            view.update({
+                "alarm_id": str(output.get("alarm_id") or ""),
+                "summary": "取消自己的闹钟" if ok else "取消闹钟失败",
+            })
+        elif action_type in ("private_write", "private_delete"):
+            path = str(output.get("path") or "")
+            view.update({
+                "path": path,
+                "summary": (
+                    ("写私有空间：" if action_type == "private_write"
+                     else "删除私有空间：") + path[:80]
+                    if ok else "私有空间操作失败"),
+            })
+        elif action_type.startswith("short_term_memory_") or (
+                action_type.startswith("long_term_memory_")):
+            view.update({
+                "summary": (
+                    f"记忆操作：{action_type}" if ok else "记忆操作失败"),
+            })
+        elif action_type in ("forum_post",):
+            post = output.get("post") if isinstance(
+                output.get("post"), Mapping) else {}
+            view.update({
+                "thread_id": str(post.get("thread_id") or ""),
+                "post_id": str(post.get("post_id") or ""),
+                "summary": "论坛回帖" if ok else "论坛回帖失败",
+            })
+        elif action_type == "reply":
+            to = str(item.get("to") or output.get("to") or "")
+            view.update({
+                "to": to,
+                "message_id": str(output.get("message_id") or ""),
+                "summary": f"回复 {to}" if ok else "回复失败",
+            })
+        elif action_type == "no_op":
+            view["summary"] = "no_op"
+        else:
+            view["summary"] = action_type or "未知动作"
+        return view
+
+    @staticmethod
+    def _life_read_views(detail: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for item in (detail.get("reads") or [])[:20]:
+            if not isinstance(item, Mapping):
+                continue
+            output = item.get("output") if isinstance(
+                item.get("output"), Mapping) else {}
+            path = str(output.get("path") or "")
+            entry: Dict[str, Any] = {
+                "type": str(item.get("type") or ""),
+                "ok": bool(item.get("ok")),
+            }
+            if path:
+                entry["path"] = path
+            if not entry["ok"]:
+                entry["error"] = str(
+                    item.get("error") or output.get("error")
+                    or output.get("message") or "failed")
+            out.append(entry)
+        return out
+
+    @staticmethod
+    def _life_factual_summary(
+        action_views: List[Mapping[str, Any]],
+        read_views: List[Mapping[str, Any]],
+        *,
+        outcome: str,
+        stop_reason: str,
+    ) -> str:
+        """列表用系统事实摘要；不使用模型生成的叙事 summary。"""
+        ok_parts = [
+            str(item.get("summary") or item.get("type") or "")
+            for item in action_views if item.get("ok")
+        ]
+        ok_parts = [part for part in ok_parts if part]
+        if ok_parts:
+            return "；".join(ok_parts[:4])
+        if action_views:
+            return "动作失败"
+        if read_views:
+            return f"读取 {len(read_views)} 项"
+        if outcome == "no_op" or outcome == "no_notify":
+            return "无动作"
+        if outcome == "skipped_busy":
+            return "忙碌跳过"
+        if outcome == "cancelled":
+            return "已取消"
+        if outcome == "interrupted":
+            return "已中断"
+        if outcome == "failed":
+            return stop_reason or "失败"
+        return outcome or "无动作"
+
+    def _life_run_summary(
+        self, run: Mapping[str, Any], *, agent_names: Mapping[str, str],
+    ) -> Dict[str, Any]:
+        detail = run.get("detail")
+        if not isinstance(detail, Mapping):
+            detail = {}
+        agent_id = str(run.get("agent_id") or "")
+        action_views = [
+            self._life_action_view(item)
+            for item in (detail.get("actions") or [])
+            if isinstance(item, Mapping)
+        ]
+        read_views = self._life_read_views(detail)
+        errors: List[str] = []
+        raw_errors = detail.get("errors")
+        if isinstance(raw_errors, list):
+            errors.extend(str(item) for item in raw_errors[:10] if item)
+        if detail.get("error"):
+            errors.append(str(detail.get("error")))
+        warnings: List[str] = []
+        raw_warnings = detail.get("warnings")
+        if isinstance(raw_warnings, list):
+            warnings.extend(str(item) for item in raw_warnings[:10] if item)
+        outcome = str(run.get("outcome") or "")
+        stop_reason = str(detail.get("stop_reason") or "")
+        raw_trace = detail.get("trace")
+        trace_steps = len(raw_trace) if isinstance(raw_trace, list) else 0
+        return {
+            "run_id": str(run.get("run_id") or ""),
+            "wakeup_id": str(run.get("wakeup_id") or ""),
+            "agent_id": agent_id,
+            "agent_name": str(agent_names.get(agent_id) or agent_id),
+            "trigger_kind": self._life_trigger_kind(run),
+            "outcome": outcome,
+            "summary": str(run.get("summary") or ""),
+            "action_summary": self._life_factual_summary(
+                action_views, read_views,
+                outcome=outcome, stop_reason=stop_reason),
+            "trace_steps": trace_steps,
+            "started_at": str(run.get("started_at") or ""),
+            "finished_at": str(run.get("finished_at") or ""),
+            "scheduled_for": str(run.get("scheduled_for") or ""),
+            "task_ids": list(detail.get("task_ids") or []),
+            "alarm_id": str(detail.get("alarm_id") or ""),
+            "context": dict(detail.get("context") or {})
+            if isinstance(detail.get("context"), Mapping) else {},
+            "reply": str(detail.get("reply") or ""),
+            "actions": action_views,
+            "reads": read_views,
+            "errors": errors,
+            "warnings": warnings,
+            "llm_calls": int(detail.get("llm_calls") or 0),
+            "tokens": int(detail.get("tokens") or 0),
+            "cost_ai": float(detail.get("cost_ai") or 0.0),
+            "model": str(detail.get("model") or ""),
+            "provider": str(detail.get("provider") or ""),
+            "stop_reason": stop_reason,
+        }
+
+    @staticmethod
+    def _life_empty_agent_summary() -> Dict[str, Any]:
+        return {
+            "runs": 0, "triggers": {}, "outcomes": {},
+            "actions": {}, "posts": 0, "threads_created": 0,
+            "messages_sent": 0, "wake_set": 0, "wake_cancel": 0,
+            "private_writes": 0, "memory_ops": 0,
+            "llm_calls": 0, "tokens": 0, "cost_ai": 0.0,
+        }
+
+    def _life_accumulate(
+        self, summary: Dict[str, Any], item: Mapping[str, Any],
+    ) -> None:
+        summary["runs"] += 1
+        trigger = str(item.get("trigger_kind") or "")
+        outcomes = summary["outcomes"]
+        outcomes[str(item.get("outcome") or "")] = int(
+            outcomes.get(str(item.get("outcome") or ""), 0)) + 1
+        triggers = summary["triggers"]
+        triggers[trigger] = int(triggers.get(trigger, 0)) + 1
+        for action in (item.get("actions") or []):
+            if not action.get("ok"):
+                continue
+            action_type = str(action.get("type") or "")
+            counts = summary["actions"]
+            counts[action_type] = int(counts.get(action_type, 0)) + 1
+            if action_type == "discussion_post":
+                summary["posts"] += 1
+            elif action_type in ("discussion_create", "forum_thread_create"):
+                summary["threads_created"] += 1
+            elif action_type == "message_send":
+                summary["messages_sent"] += 1
+            elif action_type == "discussion_wake_set":
+                summary["wake_set"] += 1
+            elif action_type == "discussion_wake_cancel":
+                summary["wake_cancel"] += 1
+            elif action_type in ("private_write", "private_delete"):
+                summary["private_writes"] += 1
+            elif action_type.startswith(
+                    "short_term_memory_") or action_type.startswith(
+                    "long_term_memory_"):
+                summary["memory_ops"] += 1
+        summary["llm_calls"] += int(item.get("llm_calls") or 0)
+        summary["tokens"] += int(item.get("tokens") or 0)
+        summary["cost_ai"] = round(
+            float(summary["cost_ai"]) + float(item.get("cost_ai") or 0.0), 8)
+
+    def life_log(
+        self,
+        *,
+        date: str = "",
+        agent_id: str = "all",
+        trigger: str = "all",
+    ) -> Dict[str, Any]:
+        """Agent 每日生活层唤醒日志：按控制器时区聚合，不含 Work 执行。"""
+        tz_name = str(self.timezone or DEFAULT_TIMEZONE)
+        try:
+            tz = ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError:
+            tz = timezone.utc
+            tz_name = "UTC"
+        raw_date = str(date or "").strip()
+        if raw_date:
+            try:
+                day = datetime.strptime(raw_date, "%Y-%m-%d").date()
+            except ValueError as exc:
+                raise ValueError("date 必须是 YYYY-MM-DD") from exc
+        else:
+            day = datetime.now(tz).date()
+        start_local = datetime(
+            day.year, day.month, day.day, tzinfo=tz)
+        end_local = start_local + timedelta(days=1)
+        since = start_local.astimezone(timezone.utc).isoformat()
+        until = end_local.astimezone(timezone.utc).isoformat()
+        trigger_key = str(trigger or "all").strip().lower()
+        allowed_triggers = {"all", "life_cycle", "message", "discussion", "alarm"}
+        if trigger_key not in allowed_triggers:
+            raise ValueError(
+                "trigger 必须是 all / life_cycle / message / discussion / alarm")
+        agent_key = str(agent_id or "all").strip()
+        if agent_key in ("", "*"):
+            agent_key = "all"
+        if agent_key != "all" and agent_key not in self._agent_ids:
+            raise ValueError(f"未知 Agent：{agent_key!r}")
+        agent_names = {
+            aid: self._agent_name(aid) for aid in self._agent_ids
+        }
+        runs: List[Dict[str, Any]] = []
+        service = self.alarm_service
+        if service is not None:
+            raw_runs = service.store.list_runs_between(
+                since=since, until=until,
+                agent_id="" if agent_key == "all" else agent_key,
+                limit=3000,
+            )
+            for run in raw_runs:
+                item = self._life_run_summary(run, agent_names=agent_names)
+                if (trigger_key != "all"
+                        and item["trigger_kind"] != trigger_key):
+                    continue
+                runs.append(item)
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for item in runs:
+            grouped.setdefault(str(item.get("agent_id") or ""), []).append(item)
+        agent_ids = [
+            aid for aid in self._agent_ids if aid in grouped
+        ]
+        if agent_key != "all" and agent_key not in agent_ids:
+            agent_ids = [agent_key]
+        agents_out: List[Dict[str, Any]] = []
+        total_summary = self._life_empty_agent_summary()
+        for aid in agent_ids:
+            items = grouped.get(aid, [])
+            summary = self._life_empty_agent_summary()
+            for item in items:
+                self._life_accumulate(summary, item)
+            for key in ("runs", "posts", "threads_created", "messages_sent",
+                        "wake_set", "wake_cancel", "private_writes",
+                        "memory_ops", "llm_calls", "tokens"):
+                total_summary[key] += int(summary[key])
+            total_summary["cost_ai"] = round(
+                float(total_summary["cost_ai"])
+                + float(summary["cost_ai"]), 8)
+            agents_out.append({
+                "agent_id": aid,
+                "name": str(agent_names.get(aid) or aid),
+                "summary": summary,
+                "runs": items,
+            })
+        return {
+            "ok": True,
+            "date": day.isoformat(),
+            "timezone": tz_name,
+            "since": since,
+            "until": until,
+            "agent_id": agent_key,
+            "trigger": trigger_key,
+            "agents": agents_out,
+            "totals": total_summary,
+        }
+
+    def life_log_detail(self, run_id: str) -> Dict[str, Any]:
+        """单条生活唤醒日志完整详情（原始 detail 原样返回）。"""
+        key = str(run_id or "").strip()
+        service = self.alarm_service
+        run = service.run_detail(key) if (service and key) else None
+        if run is None:
+            raise ValueError("生活日志记录不存在")
+        detail = run.get("detail")
+        trace = (
+            detail.get("trace")
+            if isinstance(detail, Mapping)
+            and isinstance(detail.get("trace"), list)
+            else []
+        )
+        return {
+            "ok": True,
+            "activity": run,
+            "trigger_kind": self._life_trigger_kind(run),
+            "trace": trace,
         }
 
     def agent_memory(self, agent_id: str) -> Dict[str, Any]:
@@ -1246,7 +1676,6 @@ class AIEOSController:
         self,
         human_text: str,
         *,
-        commit_repo: str = "",
         workdir: str = "",
         client_message_id: str = "",
     ) -> str:
@@ -1257,9 +1686,6 @@ class AIEOSController:
         # 真正创建 Task 的 handoff 阶段。否则像“提交”这样的控制消息
         # 会因为当前选区里还有未完成项目而被 400 拒绝。
         target_workdir = str(workdir or "").strip()
-        target_repo = str(commit_repo or "").strip()
-        if target_repo:
-            target_repo = self._validate_commit_repo(target_repo)
         client_id = str(client_message_id or "").strip()[:128]
 
         with self._submit_lock:
@@ -1269,7 +1695,6 @@ class AIEOSController:
                     if (
                         existing.get("text") != text
                         or existing.get("workdir") != target_workdir
-                        or existing.get("commit_repo") != target_repo
                     ):
                         raise ValueError(
                             "同一个 client_message_id 不能对应不同的提交内容")
@@ -1279,7 +1704,6 @@ class AIEOSController:
                 job_id=f"job_{uuid.uuid4().hex[:10]}",
                 human_text=text,
                 workdir=target_workdir,
-                commit_repo=target_repo,
                 client_message_id=client_id,
                 created_at=_now(),
                 updated_at=_now(),
@@ -1317,7 +1741,6 @@ class AIEOSController:
                     "job_id": job.job_id,
                     "text": text,
                     "workdir": target_workdir,
-                    "commit_repo": target_repo,
                 }
 
             # Phase 3：Front Inbox 消费到 human_message 后派发 Job。
@@ -1375,11 +1798,6 @@ class AIEOSController:
             })
             try:
                 qpath.unlink()
-            except OSError:
-                pass
-            workspace_question = directory.workspace / "QUESTION.json"
-            try:
-                workspace_question.unlink()
             except OSError:
                 pass
             history_path = directory.aieos / "questions.json"
@@ -1482,7 +1900,7 @@ class AIEOSController:
         finally:
             if worker:
                 self.availability.release(worker)
-                if job.status != JobStatus.WAITING_HUMAN:
+                if job.status not in (JobStatus.WAITING_HUMAN, JobStatus.WAITING_DISCUSSION):
                     self._unbind_agent(worker)
             if admitted:
                 with self._condition:
@@ -1525,9 +1943,6 @@ class AIEOSController:
             self._set_job(job, JobStatus.FRONT_ANALYZING)
             front = self._front_runtime(
                 self._front_project_root(job),
-                llm_session_scope=front_scope(
-                    job.conversation_id or job.job_id,
-                    agent_id=self.front_agent),
             )
             if front is None:
                 self._fail(job, "Front Agent 没有可用的 Brain")
@@ -1617,6 +2032,15 @@ class AIEOSController:
                 return
 
             # ---- handoff ----
+            if (decision.intent == FrontIntent.HANDOFF
+                    and str(getattr(decision, "workdir", "") or "").strip()):
+                try:
+                    job.workdir = self._resolve_handoff_workdir(
+                        str(getattr(job, "workdir", "") or ""),
+                        decision.workdir)
+                except ValueError as exc:
+                    self._fail(job, str(exc))
+                    return
             if self.solo_only:
                 leader, members = self._run_handoff_solo(
                     job, decision, front)
@@ -1722,7 +2146,7 @@ class AIEOSController:
                     self.availability.release(aid)
                     # WAITING_HUMAN 保留 agent→task 绑定，UI 才能继续显示
                     # 气泡并知道回答属于哪个 Task。
-                    if job.status != JobStatus.WAITING_HUMAN:
+                    if job.status not in (JobStatus.WAITING_HUMAN, JobStatus.WAITING_DISCUSSION):
                         self._unbind_agent(aid)
             if admitted:
                 with self._condition:
@@ -1768,10 +2192,8 @@ class AIEOSController:
         return self._web_search_client(agent_id).fetch(url)
 
     def _front_project_root(self, job: WorkJob) -> str:
-        """Front 只读项目能力绑定的目录；无效时返回空字符串。"""
+        """Front 只读项目能力绑定的目录（默认工作目录或用户选择的目录）。"""
         raw = str(getattr(job, "workdir", "") or "").strip()
-        if not raw:
-            return ""
         try:
             return self._validate_workdir(raw)
         except ValueError:
@@ -1888,7 +2310,7 @@ class AIEOSController:
         )
 
     def _front_runtime(
-        self, project_root: str = "", *, llm_session_scope: str = "",
+        self, project_root: str = "",
     ) -> Optional[FrontAgentRuntime]:
         agent = self._agent(self.front_agent)
         if agent is None or not getattr(agent, "has_brain", False):
@@ -1928,8 +2350,35 @@ class AIEOSController:
                 cognitive=False,
                 system=system_prompt,
                 call_purpose="front",
-                llm_session_scope=llm_session_scope,
             )
+
+        def _front_image_think(
+            prompt: str, images: List[Dict[str, Any]],
+        ) -> str:
+            messages = [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": str(prompt or "")},
+                    *list(images or []),
+                ],
+            }]
+            return agent.think(
+                messages,
+                cognitive=False,
+                system=system_prompt,
+                call_purpose="front",
+            )
+
+        def _front_read_image(path: str) -> Dict[str, Any]:
+            if not str(project_root or "").strip():
+                return {"ok": False, "code": "no_workdir",
+                        "message": "当前没有工作目录"}
+            if not self._agent_supports_image_input(self.front_agent):
+                return {
+                    "ok": False, "code": "model_no_image_input",
+                    "message": "当前 Front 模型未开启图片输入（supports_image_input=false）",
+                }
+            return read_image_data_url(project_root, path)
 
         def _execute(actions: List[Dict[str, Any]]) -> str:
             return execute_front_actions(
@@ -1942,11 +2391,19 @@ class AIEOSController:
             roles=self.worker_roles.catalog(),
             execute_actions=_execute,
             action_types=dispatcher.action_types,
+            read_image_fn=_front_read_image,
+            image_think=_front_image_think,
+            think_retries=2,
             front_mode=self.front_mode,
             timezone=self.timezone)
 
     def _pi_enabled(self, agent_id: str) -> bool:
         return str(agent_id or "") in self.pi_work_agents
+
+    def _agent_supports_image_input(self, agent_id: str) -> bool:
+        agent = self._agent(str(agent_id or ""))
+        settings = getattr(getattr(agent, "brain", None), "settings", None)
+        return bool(getattr(settings, "supports_image_input", False))
 
     def _stop_front_inbox(self) -> None:
         consumer = self._front_inbox_consumer
@@ -2153,6 +2610,691 @@ class AIEOSController:
             self._fail(
                 job, f"Front Inbox 派发 Job 失败：{type(exc).__name__}: {exc}")
 
+    def _build_discussion_service(self) -> Optional[DiscussionService]:
+        economy = getattr(self.rt, "economy", None)
+        db = getattr(economy, "db", None)
+        if db is None:
+            return None
+        try:
+            return DiscussionService(db)
+        except Exception:                                     # noqa: BLE001
+            return None
+
+    def _discussion_eligible_agents(self) -> List[str]:
+        """可被邀请 / @ 参与讨论的 Agent：排除 Front、停用、归档。"""
+        return [
+            aid for aid in self._agent_ids
+            if aid != self.front_agent
+            and aid not in self.disabled_agents
+            and aid not in self.archived_agents
+        ]
+
+    def _ensure_task_discussion(self, task: Any) -> Optional[Dict[str, Any]]:
+        service = self.discussion_service
+        if service is None:
+            return None
+        owner = str(
+            getattr(task, "contractor", "") or getattr(task, "creator", "")
+            or "").strip()
+        if not owner:
+            return None
+        title = (str(getattr(task, "description", "") or "")
+                 .strip().splitlines() or [task.task_id])[0][:80]
+        try:
+            return service.ensure_task_thread(task.task_id, owner, title=title)
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("任务讨论区创建失败：%s", exc)
+            return None
+
+    def _close_task_discussion(self, task_id: str) -> None:
+        with self._lock:
+            self._discussion_waiting.pop(str(task_id or ""), None)
+        service = self.discussion_service
+        if service is None:
+            return
+        try:
+            service.close_task_thread(str(task_id or ""))
+        except Exception:                                     # noqa: BLE001
+            logger.warning("任务讨论区关闭失败：%s", task_id, exc_info=True)
+
+    # ------------------------------------------------------------
+    # 统一讨论唤醒：复用 AlarmService（不再有 discussion-wake 轮询线程）
+    # ------------------------------------------------------------
+    def _bind_discussion_hooks(self) -> None:
+        service = self.discussion_service
+        if service is None:
+            return
+        try:
+            service.bind_wake_hooks(
+                scheduler=self._schedule_discussion_wake,
+                cancel_thread=self._cancel_discussion_thread_alarms,
+                cancel_member=self._cancel_discussion_member_alarm,
+            )
+        except Exception:                                     # noqa: BLE001
+            logger.warning("绑定讨论唤醒钩子失败", exc_info=True)
+
+    def _cancel_discussion_thread_alarms(self, thread_id: str) -> int:
+        if self.alarm_service is None:
+            return 0
+        return int(self.alarm_service.cancel_discussion_thread(thread_id) or 0)
+
+    def _cancel_discussion_member_alarm(self, thread_id: str, agent_id: str) -> int:
+        if self.alarm_service is None:
+            return 0
+        return int(
+            self.alarm_service.cancel_discussion_member(thread_id, agent_id) or 0)
+
+    def _schedule_discussion_wake(self, event: Mapping[str, Any]) -> Dict[str, Any]:
+        """DiscussionService 的唤醒事件 → 统一 agent_alarms（kind=discussion）。"""
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        agent_id = str(event.get("agent_id") or "").strip()
+        thread_id = str(event.get("thread_id") or "").strip()
+        task_id = str(event.get("task_id") or "").strip()
+        trigger = str(event.get("trigger") or "").strip()
+        if not agent_id or not thread_id:
+            return {"ok": False, "error": "missing_agent_or_thread"}
+        if (agent_id not in self._agent_ids or agent_id == self.front_agent
+                or agent_id in self.disabled_agents
+                or agent_id in self.archived_agents):
+            return {"ok": False, "error": "agent_unavailable"}
+        thread = service.get_thread(thread_id)
+        if thread is None:
+            return {"ok": False, "error": "thread_not_found"}
+        if str(thread.get("status") or "") != "open":
+            return {"ok": False, "error": "discussion_not_open"}
+        if str(thread.get("scope") or "") == "task":
+            if not task_id:
+                task_id = str(thread.get("task_id") or "")
+            try:
+                task = self.rt.tasks.get(task_id) if task_id else None
+            except Exception:                                 # noqa: BLE001
+                task = None
+            if task is None or not getattr(task, "is_open", False):
+                return {"ok": False, "error": "task_not_open"}
+
+        # Owner 正在等讨论回复：成员新帖/被 @ 直接恢复 Task，不额外跑 Life Turn。
+        if (str(thread.get("scope") or "") == "task" and task_id
+                and trigger in ("member_post", "mention")
+                and agent_id == str(thread.get("owner_agent") or "")):
+            if (self._task_is_waiting_discussion(task_id, thread_id)
+                    and self._discussion_waiting.get(task_id) == thread_id):
+                if (self.availability.is_idle(agent_id)
+                        and self._resume_discussion_task(task_id, thread_id)):
+                    seq = int(event.get("seq") or 0)
+                    if seq:
+                        try:
+                            service.mark_notified(thread_id, agent_id, seq)
+                            service.mark_seen(thread_id, agent_id, seq)
+                        except Exception:                     # noqa: BLE001
+                            pass
+                    return {"ok": True, "resumed": True, "thread_id": thread_id}
+            # Owner 仍在执行该 Task：不制造忙时队列，等它到 wait 后由下次回复恢复。
+            if self._is_live(task_id):
+                return {"ok": False, "error": "owner_live"}
+
+        if self.alarm_service is None:
+            return {"ok": False, "error": "alarm_unavailable"}
+        delay = event.get("delay_seconds")
+        if delay is None:
+            delay = 1  # 立即到期（1 秒内由 AlarmService 调度）
+        try:
+            delay_value = int(delay)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "invalid_delay_seconds"}
+        delay_value = max(1, delay_value)
+        dedupe_key = f"discussion:{thread_id}:{agent_id}"
+        context = {
+            "thread_id": thread_id,
+            "task_id": task_id,
+            "scope": str(thread.get("scope") or ""),
+            "trigger": trigger,
+            "seq": int(event.get("seq") or 0),
+        }
+        reason = str(event.get("reason") or f"讨论唤醒：{trigger}")
+        instruction = str(event.get("instruction") or (
+            "查看你参与的讨论区未读内容，按需要发帖/@ 其他 Agent，"
+            "或设置下次讨论唤醒时间。"))
+        try:
+            # 合并而非取消重建：已有 ACTIVE 待执行时原地更新上下文，
+            # 保留更早的触发时间，避免连续 @ 把上一条唤醒取消掉。
+            active = self.alarm_service.find_active_dedupe(
+                agent_id, dedupe_key)
+            if active is not None:
+                merged = dict(active.context or {})
+                old_seq = int(merged.get("seq") or 0)
+                new_seq = int(context.get("seq") or 0)
+                merged.update(context)
+                if old_seq > new_seq:
+                    merged["seq"] = old_seq
+                updated = self.alarm_service.update_active_dedupe(
+                    agent_id, dedupe_key,
+                    reason=reason, instruction=instruction,
+                    context=merged,
+                    delay_seconds=delay_value,
+                )
+                if updated is not None:
+                    return {
+                        "ok": True,
+                        "alarm_id": str(updated.get("alarm_id") or ""),
+                        "next_fire_at": str(
+                            updated.get("next_fire_at") or ""),
+                        "thread_id": thread_id,
+                        "coalesced": True,
+                    }
+            # 该 Agent 正在执行上一条 discussion 唤醒时，允许创建一个
+            # ACTIVE 后续唤醒（同一 dedupe_key），当前结束后再执行。
+            existing = self.alarm_service.store.find_dedupe(
+                agent_id, dedupe_key)
+            created = self.alarm_service.create(
+                agent_id=agent_id,
+                reason=reason,
+                instruction=instruction,
+                task_ids=[task_id] if task_id else [],
+                schedule="once",
+                delay_seconds=delay_value,
+                dedupe_key=dedupe_key,
+                created_by=str(event.get("actor") or agent_id),
+                kind="discussion",
+                context=context,
+                allow_duplicate=existing is not None,
+            )
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False,
+                    "error": f"{type(exc).__name__}: {exc}"}
+        return {
+            "ok": True,
+            "alarm_id": str(created.get("alarm_id") or ""),
+            "next_fire_at": str(created.get("next_fire_at") or ""),
+            "thread_id": thread_id,
+        }
+
+    def _alarm_precheck(self, event: WakeupEvent) -> tuple:
+        """讨论闹钟在调用 LLM 前检查：讨论区仍开放且目标仍是参与者。"""
+        kind = str(getattr(event, "kind", "") or "")
+        if kind != "discussion":
+            return True, ""
+        context = dict(getattr(event, "context", None) or {})
+        thread_id = str(context.get("thread_id") or "").strip()
+        service = self.discussion_service
+        if not thread_id or service is None:
+            return False, "discussion_context_missing"
+        thread = service.get_thread(thread_id)
+        if thread is None:
+            return False, "thread_not_found"
+        if str(thread.get("status") or "") != "open":
+            return False, "discussion_not_open"
+        if str(thread.get("scope") or "") == "task":
+            task_id = str(thread.get("task_id") or context.get("task_id") or "")
+            try:
+                task = self.rt.tasks.get(task_id) if task_id else None
+            except Exception:                                 # noqa: BLE001
+                task = None
+            if task is None or not getattr(task, "is_open", False):
+                return False, "task_not_open"
+        member = service.get_member(thread_id, str(event.agent_id or ""))
+        if member is None or str(member.get("state") or "") != "active":
+            return False, "not_participant"
+        return True, ""
+
+    def _life_turn_cancel_reason(
+        self, agent_id: str, stimulus: Any, thread_ids: List[str],
+    ) -> str:
+        """统一唤醒的协作取消检查：Agent 停用，或涉及的讨论区/任务不再开放。
+
+        在每次 LLM 调用前与调用返回后检查；任务暂停/完成时能立即停止
+        后续调用与副作用（不等待 Agent 自己结束整轮循环）。
+        """
+        if (agent_id in self.disabled_agents
+                or agent_id in self.archived_agents):
+            return "agent_disabled"
+        service = self.discussion_service
+        if service is None:
+            return ""
+        context = dict(getattr(stimulus, "context", None) or {})
+        ids: List[str] = []
+        for item in list(thread_ids or []) + [
+            context.get("thread_id") or ""
+        ]:
+            value = str(item or "").strip()
+            if value and value not in ids:
+                ids.append(value)
+        for thread_id in ids:
+            thread = service.get_thread(thread_id)
+            if thread is None:
+                return "thread_not_found"
+            status = str(thread.get("status") or "")
+            if status != "open":
+                return f"discussion_{status}"
+            if str(thread.get("scope") or "task") == "task":
+                task_id = str(
+                    thread.get("task_id") or context.get("task_id") or "")
+                try:
+                    task = self.rt.tasks.get(task_id) if task_id else None
+                except Exception:                             # noqa: BLE001
+                    task = None
+                if task is None or not getattr(task, "is_open", False):
+                    return "task_closed"
+        if (not ids
+                and str(getattr(stimulus, "kind", "") or "") == "discussion"):
+            return "discussion_context_missing"
+        return ""
+
+    def _pause_task_discussion(self, task_id: str) -> None:
+        service = self.discussion_service
+        if service is None:
+            return
+        try:
+            service.pause_task_thread(str(task_id or ""))
+        except Exception:                                     # noqa: BLE001
+            logger.warning("任务讨论区暂停失败：%s", task_id, exc_info=True)
+        with self._lock:
+            self._discussion_waiting.pop(str(task_id or ""), None)
+
+    # ------------------------------------------------------------
+    # 讨论上下文（统一唤醒 prompt）与只读项目视图
+    # ------------------------------------------------------------
+    @staticmethod
+    def _format_history_posts(
+        posts: List[Dict[str, Any]], *, max_posts: int = 20,
+        max_chars: int = 6000,
+    ) -> List[str]:
+        selected = list(posts)[-max_posts:]
+        lines: List[str] = []
+        used = 0
+        for item in selected:
+            mentions = item.get("mentions") or []
+            mention_text = (
+                " @ " + ", ".join(str(x) for x in mentions) if mentions else "")
+            text = str(item.get("content") or "")
+            if len(text) > 1500:
+                text = text[:1500] + "…（截断）"
+            line = (
+                f"- #{item.get('seq')} {item.get('author_agent')}"
+                f"{mention_text}：{text}")
+            if used + len(line) > max_chars:
+                lines.insert(0, "…（更早的历史内容已截断）")
+                break
+            lines.append(line)
+            used += len(line)
+        return lines
+
+    def _discussion_workdir(self, thread: Mapping[str, Any]) -> Optional[Path]:
+        task_id = str(thread.get("task_id") or "").strip()
+        if not task_id:
+            return None
+        try:
+            task = self.rt.tasks.get(task_id)
+        except Exception:                                     # noqa: BLE001
+            task = None
+        if task is None:
+            return None
+        try:
+            return Path(self._task_directory(task).workdir)
+        except Exception:                                     # noqa: BLE001
+            return None
+
+    def _discussion_context_for_agent(self, agent_id: str) -> Dict[str, Any]:
+        """构造唤醒用讨论上下文：两区概览（无正文）+ 参与者未读/续接内容。"""
+        service = self.discussion_service
+        if service is None:
+            return {"ok": True, "text": "", "ack": []}
+        try:
+            all_threads = service.list_threads(status="", limit=200)
+        except Exception:                                     # noqa: BLE001
+            return {"ok": True, "text": "", "ack": []}
+
+        # ---- 两区入口概览：只有标题/状态/是否参与，不含任何帖子正文 ----
+        overview: List[str] = [
+            "========== 讨论区入口（生活区 / 工作区） ==========",
+            "生活区：Agent 自己的话题，任何 Agent 都可以查看、回帖（回帖即参与），"
+            "也可以用 discussion_create 发新主题。",
+            "工作区：任务绑定的讨论，任何 Agent 都可以主动查看、回帖；"
+            "任务暂停/关闭后只读。",
+            "以下只列主题元数据；帖子正文请用 discussion_read 主动查看"
+            "（你参与的未读/续接内容会列在下方）。",
+            "注意：未参与的工作区主题这里只显示标题、任务 ID 与任务状态，"
+            "不自动注入任务说明和帖子正文；可用 discussion_read 查看帖子，"
+            "回帖或被 @ 后成为参与者，之后唤醒会获得任务说明、未读/续接回顾"
+            "与工作目录只读能力。",
+        ]
+        life_items: List[str] = []
+        work_items: List[str] = []
+        for thread in all_threads:
+            thread_id = str(thread.get("thread_id") or "")
+            if not thread_id:
+                continue
+            board = board_of_thread(thread)
+            member = service.get_member(thread_id, agent_id)
+            joined = bool(
+                member and str(member.get("state") or "") == "active")
+            title = str(thread.get("title") or thread_id)
+            status = str(thread.get("status") or "")
+            if board == "life":
+                life_items.append(
+                    f"- [{thread_id}] {title} · {status}"
+                    + (" · 已参与" if joined else " · 未参与"))
+            else:
+                task_id = str(thread.get("task_id") or "")
+                task_status = ""
+                try:
+                    task = self.rt.tasks.get(task_id) if task_id else None
+                except Exception:                             # noqa: BLE001
+                    task = None
+                if task is not None:
+                    task_status = str(getattr(task, "status", "") or "")
+                work_items.append(
+                    f"- [{thread_id}] {title} · 讨论:{status}"
+                    + (f" · 任务:{task_id}({task_status})" if task_id else "")
+                    + (" · 已参与" if joined else " · 未参与"))
+        overview.append("生活区主题：")
+        overview.extend(life_items[:10] or ["（暂无主题；可用 discussion_create 创建）"])
+        overview.append("工作区主题：")
+        overview.extend(work_items[:10] or ["（暂无任务讨论）"])
+        overview.append(
+            "可用动作：discussion_list(scope=all|life|work)、discussion_read(thread_id)、"
+            "discussion_post(thread_id, content, mentions)、"
+            "discussion_create(title，仅生活区)、"
+            "discussion_wake_set / discussion_wake_cancel。")
+        eligible = self._discussion_eligible_agents()
+        overview.append(
+            "当前可邀请 / @ 的 Agent：" + (", ".join(eligible) or "（无）")
+            + "。已停用、归档或 Front Agent 不在此列表中，不能邀请或 @。")
+        overview_text = "\n".join(overview)
+
+        # ---- 参与者未读 / 续接上下文（含正文） ----
+        sections: List[str] = []
+        ack: List[Dict[str, Any]] = []
+        total_chars = len(overview_text)
+        for thread in all_threads:
+            if str(thread.get("status") or "") != "open":
+                continue
+            thread_id = str(thread.get("thread_id") or "")
+            if not thread_id:
+                continue
+            scope = str(thread.get("scope") or "task")
+            task_id = str(thread.get("task_id") or "")
+            task = None
+            if scope == "task":
+                try:
+                    task = self.rt.tasks.get(task_id) if task_id else None
+                except Exception:                             # noqa: BLE001
+                    task = None
+                if task is None or not getattr(task, "is_open", False):
+                    continue
+            member = service.get_member(thread_id, agent_id)
+            if member is None or str(member.get("state") or "") != "active":
+                continue
+            epoch = int(thread.get("epoch") or 1)
+            seen_epoch = int(member.get("seen_epoch") or 1)
+            needs_recap = bool(int(member.get("recap_pending") or 0)) or (
+                seen_epoch < epoch)
+            last_seen = int(member.get("last_seen_seq") or 0)
+            try:
+                all_posts = service.list_posts(thread_id, after_seq=0, limit=200)
+            except Exception:                                 # noqa: BLE001
+                continue
+            unread = [
+                item for item in all_posts
+                if int(item.get("seq") or 0) > last_seen
+                and item.get("author_agent") != agent_id
+            ]
+            if not needs_recap and not unread:
+                continue
+            lines: List[str] = [
+                f"========== 讨论区（{'工作区' if scope == 'task' else '生活区'}）："
+                f"{thread.get('title') or thread_id} ==========",
+                f"thread_id: {thread_id} | scope: {scope}"
+                + (f" | task_id: {task_id}" if task_id else "")
+                + f" | 已开启轮次 epoch: {epoch}",
+            ]
+            if scope == "task" and task is not None:
+                description = str(getattr(task, "description", "") or "")
+                if len(description) > 2800:
+                    description = (
+                        description[:900] + "\n…（截断）…\n"
+                        + description[-1800:])
+                lines.extend([
+                    f"任务状态：{getattr(task, 'status', '')}"
+                    f" | iteration: {getattr(task, 'iteration', 1)}",
+                    "当前任务说明（仅参与者可见，只读）：" + description,
+                ])
+            role_id = str(member.get("role_id") or "").strip()
+            if role_id:
+                role_prompt = self._discussion_member_role_prompt(role_id)
+                if role_prompt:
+                    lines.extend(["", role_prompt])
+            if needs_recap:
+                if epoch > 1:
+                    lines.append(
+                        f"【任务已重新开启】这是第 {epoch} 轮讨论；"
+                        "以下回顾来自之前轮次的讨论（历史观点，不是系统事实）。")
+                else:
+                    lines.append(
+                        "【加入讨论】以下是你加入前的近期讨论历史"
+                        "（历史观点，不是系统事实）。")
+                history = [
+                    item for item in all_posts
+                    if int(item.get("seq") or 0) <= last_seen
+                ]
+                if not history:
+                    history = all_posts[-20:]
+                hist_lines = self._format_history_posts(
+                    history, max_posts=20, max_chars=6000)
+                lines.append("---- 历史讨论回顾 ----")
+                lines.extend(hist_lines or ["（没有历史帖子）"])
+                mentioned = [
+                    item for item in history
+                    if agent_id in (item.get("mentions") or [])
+                ]
+                if mentioned:
+                    lines.append("---- 历史中 @ 你的帖子（可能仍需回应） ----")
+                    lines.extend(self._format_history_posts(
+                        mentioned[-8:], max_posts=8, max_chars=2000))
+            if unread:
+                lines.append("---- 未读新帖 ----")
+                lines.extend(self._format_history_posts(
+                    unread, max_posts=20, max_chars=6000))
+            else:
+                lines.append("---- 未读新帖 ----")
+                lines.append("（没有新的未读帖子）")
+            workdir = self._discussion_workdir(thread)
+            if workdir is not None:
+                lines.append(
+                    f"该任务工作目录（只读，仅参与者）：{workdir}；"
+                    "可用 project_list / project_read / project_read_image。")
+            else:
+                lines.append("这是生活区主题，没有任务工作目录。")
+            lines.append(
+                "可用 discussion_post 回帖/@其他 Agent；"
+                "用 discussion_wake_set 设置下次讨论唤醒，"
+                "或用 discussion_wake_cancel 取消。")
+            section = "\n".join(lines)
+            if total_chars + len(section) > 24000 and sections:
+                break
+            if len(section) > 12000:
+                section = section[:12000] + "\n…（讨论上下文已截断）"
+            sections.append(section)
+            total_chars += len(section)
+            snapshot = max(
+                [last_seen] + [
+                    int(item.get("seq") or 0) for item in all_posts
+                ])
+            ack.append({
+                "thread_id": thread_id,
+                "seq": snapshot,
+                "epoch": epoch,
+            })
+        text = overview_text
+        if sections:
+            text += (
+                "\n\n========== 你参与的讨论区（未读 / 续接内容） ==========\n"
+                + "\n\n".join(sections))
+        return {"ok": True, "text": text, "ack": ack}
+
+    def _discussion_ack_for_agent(
+        self, agent_id: str, updates: List[Dict[str, Any]],
+    ) -> None:
+        service = self.discussion_service
+        if service is None:
+            return
+        for item in updates or []:
+            if not isinstance(item, Mapping):
+                continue
+            service.ack_discussion_context(
+                str(item.get("thread_id") or ""),
+                str(agent_id or ""),
+                int(item.get("seq") or 0),
+                int(item.get("epoch") or 1),
+            )
+
+    def _task_is_waiting_discussion(
+        self, task_id: str, thread_id: str,
+    ) -> bool:
+        """内存标记优先；进程重启后从 work_state.json 恢复等待状态。"""
+        with self._lock:
+            if self._discussion_waiting.get(task_id) == thread_id:
+                return True
+        try:
+            task = self.rt.tasks.get(task_id)
+            if task is None:
+                return False
+            directory = self._task_directory(task)
+            state_path = directory.aieos / "work_state.json"
+            if not state_path.is_file():
+                return False
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:                                     # noqa: BLE001
+            return False
+        if not isinstance(state, dict):
+            return False
+        waiting = (
+            str(state.get("status") or "") == "waiting_discussion"
+            or str(state.get("phase_status") or "") == "waiting_discussion")
+        if waiting:
+            with self._lock:
+                self._discussion_waiting[task_id] = thread_id
+        return waiting
+
+    def _discussion_member_role_prompt(self, role_id: str) -> str:
+        role = None
+        if str(role_id or "").strip():
+            role = self.worker_roles.resolve(
+                str(role_id), include_archived=True)
+        if role is None:
+            return ""
+        return render_discussion_role_prompt(role)
+
+    def _resume_discussion_task(self, task_id: str, thread_id: str) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            if self._discussion_waiting.get(task_id) != thread_id:
+                return False
+            job = WorkJob(
+                job_id=f"job_{uuid.uuid4().hex[:10]}",
+                human_text="",
+                task_id=task_id,
+                front_intent="discussion_resume",
+                source="discussion",
+                created_at=_now(),
+                updated_at=_now(),
+            )
+            self._jobs[job.job_id] = job
+            self._job_order.append(job.job_id)
+        try:
+            self._executor.submit(
+                self._run_discussion_resume, job, task_id, thread_id)
+        except Exception:                                     # noqa: BLE001
+            self._fail(job, "讨论恢复 Job 提交失败")
+            return False
+        return True
+
+    def _run_discussion_resume(
+        self, job: WorkJob, task_id: str, thread_id: str,
+    ) -> None:
+        worker = ""
+        admitted = False
+        prompt_log.bind_job(job.job_id)
+        try:
+            if not self._admit_job(job):
+                return
+            admitted = True
+            task = self.rt.tasks.get(task_id)
+            if task is None:
+                self._fail(job, "讨论恢复：找不到 Task")
+                return
+            if not getattr(task, "is_open", False):
+                self._fail(job, "讨论恢复：Task 已结束")
+                return
+            worker = str(task.contractor or task.creator or "")
+            if not worker:
+                self._fail(job, "Task 没有执行 Agent")
+                return
+            with self._condition:
+                while not self._closed:
+                    if self.availability.try_acquire(worker):
+                        break
+                    job.status = JobStatus.WAITING_FOR_AGENT
+                    self._touch(job)
+                    self._condition.wait(timeout=0.5)
+                else:
+                    return
+            with self._lock:
+                if self._discussion_waiting.get(task_id) != thread_id:
+                    self.availability.release(worker)
+                    return
+                self._discussion_waiting.pop(task_id, None)
+            job.leader = worker
+            job.members = [worker]
+            self._bind_agent(worker, job, "LEADER")
+            self._bind_task_to_agents([worker], task_id)
+            self._set_job(job, JobStatus.RUNNING)
+            self._message(
+                "system",
+                f"{worker} 收到讨论区新回复，继续 Task {task_id}。",
+                job_id=job.job_id, task_id=task_id)
+            if not self._pi_enabled(worker):
+                self._fail(job, "讨论模式只支持 Pi Work")
+                return
+            acceptance = getattr(task, "acceptance", None) or {}
+            role_id = str(
+                acceptance.get("role") if isinstance(acceptance, dict) else ""
+            ).strip()
+            role = self.worker_roles.resolve(role_id, include_archived=True)
+            if role is None:
+                role = self.worker_roles.resolve("generalist")
+            role_prompt = self.worker_roles.render(role) if role else ""
+            runner = self._pi_runner(
+                task,
+                round_sink=lambda payload: self._record_round(
+                    task.task_id, payload),
+                should_stop=lambda: job.cancelled,
+                role_prompt=role_prompt,
+                role=role,
+            )
+            result = runner.run()
+            if job.cancelled:
+                self._finish_cancelled(job, task.task_id)
+            else:
+                self._finish_work(job, None, task.task_id, result)
+        except Exception as exc:                              # noqa: BLE001
+            self._fail(job, f"{type(exc).__name__}: {exc}")
+        finally:
+            if worker:
+                self.availability.release(worker)
+                if job.status not in (
+                        JobStatus.WAITING_HUMAN,
+                        JobStatus.WAITING_DISCUSSION):
+                    self._unbind_agent(worker)
+            if admitted:
+                with self._condition:
+                    self._active_jobs = max(0, self._active_jobs - 1)
+            prompt_log.clear_job()
+            self._write_job_log(job)
+            self._notify()
+
     def _pi_runner(
         self,
         task: Any,
@@ -2165,7 +3307,19 @@ class AIEOSController:
         acceptance = getattr(task, "acceptance", None)
         work_mode = (
             acceptance.get("work_mode")
-            if isinstance(acceptance, dict) else "workflow")
+            if isinstance(acceptance, dict) else "autonomous")
+        work_mode = str(work_mode or "autonomous").strip().lower()
+        if work_mode == "workflow":
+            work_mode = "autonomous"
+        if work_mode not in ("autonomous", "discussion"):
+            work_mode = "autonomous"
+        discussion_thread_id = ""
+        discussion_service = None
+        if work_mode == "discussion":
+            discussion_service = self.discussion_service
+            thread = self._ensure_task_discussion(task)
+            if thread is not None:
+                discussion_thread_id = str(thread.get("thread_id") or "")
         return PiWorkRuntime(
             self.rt, task,
             task_directory=self._task_directory(task),
@@ -2188,8 +3342,11 @@ class AIEOSController:
             role=role,
             thinking=self._thinking_for_agent(
                 task.contractor or task.creator),
-            work_mode=str(work_mode or "workflow"),
+            work_mode=work_mode,
             project_lock_manager=self.project_locks,
+            discussion_service=discussion_service,
+            discussion_thread_id=discussion_thread_id,
+            discussion_agents=self._discussion_eligible_agents(),
         )
 
     def _front_turn(
@@ -2203,27 +3360,17 @@ class AIEOSController:
     ) -> FrontTurn:
         """优先走多动作接口；旧 Front 实现仍按单动作兼容。"""
         method = getattr(front, "decide_turn", None)
-        commit_context = ""
-        if self.commit_service is not None:
-            try:
-                commit_context = self.commit_service.front_context(
-                    mode=self.commit_mode)
-            except Exception:                                 # noqa: BLE001
-                commit_context = ""
         context = (
             f"当前 Front 模式：{self.front_mode}\n"
             f"当前 Pi 工作模式：{self.work_mode}（仅 Pi 引擎生效）\n"
             "可用 set_mode 修改；修改后对新任务生效。")
-        if commit_context:
-            context += "\n" + commit_context
-        project_context = "当前没有选择项目目录。"
+        project_context = "当前没有可用的工作目录。"
         workdir = str(getattr(job, "workdir", "") or "").strip()
-        if workdir:
-            try:
-                project_context = render_project_context(
-                    self._validate_workdir(workdir))
-            except ValueError as exc:
-                project_context = f"当前项目目录不可用：{exc}"
+        try:
+            project_context = render_project_context(
+                self._validate_workdir(workdir))
+        except ValueError as exc:
+            project_context = f"当前工作目录不可用：{exc}"
         kwargs = {
             "active_tasks": active,
             "completed_tasks": completed,
@@ -2290,9 +3437,6 @@ class AIEOSController:
         if intent == FrontIntent.SET_MODE:
             self._apply_mode_change(job, decision)
             return
-        if intent == FrontIntent.COMMIT_CONFIRM:
-            self._apply_commit_confirm(job, decision)
-            return
         raise ValueError(f"不支持的 Front 控制动作：{intent!r}")
 
     def _apply_mode_change(self, job: WorkJob, decision: Any) -> None:
@@ -2321,45 +3465,6 @@ class AIEOSController:
                 parts.append(f"Work 模式 → {work_mode}")
             text = "已更新：" + "；".join(parts) + "。"
         self._reply_direct(job, text)
-
-    def _apply_commit_confirm(self, job: WorkJob, decision: Any) -> None:
-        """人类确认提交；Front 只转达，不执行 git。"""
-        task_id = str(getattr(decision, "task_id", "") or "").strip()
-        code = str(getattr(decision, "commit_code", "") or "").strip()
-        if self.commit_service is None:
-            self._reply_system(
-                job, "当前没有配置输出仓库，不能提交。", task_id)
-            return
-        if not task_id:
-            self._reply_system(job, "缺少要提交的 Task。")
-            return
-        try:
-            task = self.rt.tasks.get(task_id)
-        except Exception:                                     # noqa: BLE001
-            task = None
-        if task is None:
-            self._reply_system(
-                job, f"找不到任务 {task_id}。", task_id)
-            return
-        try:
-            request = self.commit_service.confirm(
-                task, code, actor="human")
-        except CommitError as exc:
-            self._reply_system(job, str(exc), task_id)
-            return
-        if request.status == CommitStatus.COMMITTED.value:
-            text = self._format_commit_text(
-                request,
-                heading=(
-                    f"任务 {request.task_id} 已提交到输出仓库的任务分支。"))
-        elif request.status in (
-            CommitStatus.FAILED.value, CommitStatus.BLOCKED.value,
-            CommitStatus.STALE.value,
-        ):
-            text = f"提交未完成：{request.error or request.status}"
-        else:
-            text = f"提交状态：{request.status}"
-        self._reply_system(job, text, task_id)
 
     def _acquire_leader(self, job: WorkJob) -> Optional[str]:
         candidates = [
@@ -2440,7 +3545,7 @@ class AIEOSController:
             return {"error": f"{type(exc).__name__}: {exc}"}
 
         task = dict(detail.get("task") or {})
-        # Inspect 是只读事实入口：把 Task Workspace 的真实宿主机路径
+        # Inspect 是只读事实入口：把 Task 工作目录的真实宿主机路径
         # 一并交给 Front，避免它为了回答“文件在哪”去走 artifacts 导出。
         try:
             try:
@@ -2449,13 +3554,7 @@ class AIEOSController:
             except Exception:                                 # noqa: BLE001
                 task_dir = self.task_directories.for_task(task_id)
             if task_dir is not None and task_dir.exists():
-                workdir = getattr(task_dir, "workdir", None)
-                if workdir is None:
-                    workdir = task_dir.workspace
-                task["workspace_path"] = str(workdir)
-                task["workspace_mode"] = (
-                    "project"
-                    if getattr(task_dir, "project_mode", False) else "task")
+                task["workspace_path"] = str(task_dir.workdir)
         except Exception:                                     # noqa: BLE001
             pass
         job = dict(detail.get("job") or {})
@@ -2539,35 +3638,65 @@ class AIEOSController:
             and self._agent_has_brain(aid)
         ]
 
-    def _dispatch_batch(self, job: WorkJob, decisions: List[Any]) -> None:
-        """一次 Front 回合派发多个 handoff；每个 Worker 只接一个。
+    def _dispatch_batch(
+        self, job: WorkJob, decisions: List[Any],
+    ) -> List[str]:
+        """批量派发 handoff：每个任务使用根目录下互不重叠的子目录。
 
-        🔒 不创建“多 Task Job”。父 Job 只负责派发，子 Job 各走现有
-           `_run_handoff_solo()`，Task Core 仍然是每个 Task 的权威。
+        任何路径校验、Worker 预留或子目录创建失败都整批失败，
+        不部分派发。
         """
         if len(decisions) > MAX_BATCH_TASKS:
             self._fail(
                 job, f"一次最多派发 {MAX_BATCH_TASKS} 个任务")
-            return
+            return []
         if any(item.intent != FrontIntent.HANDOFF for item in decisions):
             self._fail(
                 job, "批量派发只支持 handoff；"
                 "rework / follow_up 一次只能一个")
-            return
+            return []
         if not self.solo_only:
             self._fail(job, "批量 handoff 仅在 Solo 模式可用")
-            return
-        if str(getattr(job, "workdir", "") or "").strip():
-            self._fail(
-                job,
-                "同一项目目录一次只能运行一个任务；"
-                "请拆成多轮，或使用 Task Workspace")
-            return
+            return []
+        root = str(getattr(job, "workdir", "") or "")
+        candidate_dirs: List[str] = []
+        for index, decision in enumerate(decisions, 1):
+            raw = str(getattr(decision, "workdir", "") or "").strip()
+            if not raw:
+                self._fail(
+                    job,
+                    f"第 {index} 个 handoff 缺少 workdir；"
+                    "批量派发时每个任务必须指定独立的相对子目录")
+                return []
+            try:
+                target = self._resolve_handoff_workdir(
+                    root, raw, create=False)
+            except ValueError as exc:
+                self._fail(
+                    job, f"第 {index} 个 handoff 的 workdir 无效：{exc}")
+                return []
+            candidate_dirs.append(target)
+
+        for index, first in enumerate(candidate_dirs):
+            for second in candidate_dirs[index + 1:]:
+                if paths_overlap(first, second):
+                    self._fail(
+                        job,
+                        "批量 handoff 的 workdir 不能相同或互相包含："
+                        f"{first} 与 {second}")
+                    return []
+        for target in candidate_dirs:
+            busy = self._open_project_task(target)
+            if busy is not None:
+                self._fail(
+                    job,
+                    f"工作目录与运行中的任务 {busy.task_id} 重叠：{target}")
+                return []
 
         eligible = self._batch_eligible_workers()
         if not eligible:
             self._fail(job, "没有可用的 Worker")
-            return
+            return []
 
         # 先校验所有 decision，再占用 Worker；避免部分派发。
         preferred: Dict[int, str] = {}
@@ -2578,13 +3707,13 @@ class AIEOSController:
                     job,
                     f"Front 选择了未知 Worker 角色："
                     f"{getattr(item, 'role', '')!r}")
-                return
+                return []
             item.role = role.role_id
             profile = str(
                 getattr(item, "work_profile", "") or "standard").strip()
             if profile not in ("direct", "standard", "creative_product"):
                 self._fail(job, f"未知 work_profile：{profile!r}")
-                return
+                return []
             item.work_profile = profile
 
             agent = str(
@@ -2594,13 +3723,13 @@ class AIEOSController:
             if agent not in eligible:
                 self._fail(
                     job, f"preferred_agent_unavailable: {agent}")
-                return
+                return []
             if agent in preferred.values():
                 self._fail(
                     job,
                     f"preferred_agent_duplicate: {agent}；"
-                    "同一 Worker 一回合只能接一个执行动作")
-                return
+                    "同一个 Worker 不能同时承接多个任务")
+                return []
             preferred[index] = agent
 
         assigned: List[str] = [""] * len(decisions)
@@ -2616,7 +3745,7 @@ class AIEOSController:
         for index, agent_id in preferred.items():
             if not self.availability.try_acquire(agent_id):
                 abort(f"preferred_agent_busy: {agent_id}")
-                return
+                return []
             assigned[index] = agent_id
             acquired.append(agent_id)
 
@@ -2638,14 +3767,62 @@ class AIEOSController:
                 abort(
                     "没有足够的空闲 Worker 承接全部任务；"
                     "请减少任务数或先释放 Worker")
-                return
+                return []
             assigned[index] = chosen
             acquired.append(chosen)
 
+        # 3) 所有校验与 Worker 预留通过后，再创建子目录。
+        resolved_dirs: List[str] = []
+        try:
+            for index, decision in enumerate(decisions, 1):
+                try:
+                    resolved_dirs.append(self._resolve_handoff_workdir(
+                        root, getattr(decision, "workdir", ""),
+                        create=True))
+                except ValueError as exc:
+                    raise ValueError(
+                        f"第 {index} 个 handoff 的 workdir 创建失败：{exc}"
+                    ) from exc
+        except Exception as exc:                              # noqa: BLE001
+            for agent_id in acquired:
+                self.availability.release(agent_id)
+            self._fail(job, str(exc))
+            return []
+
+        batch_size = len(decisions)
+        children: List[WorkJob] = []
+        for index, (decision, worker, workdir) in enumerate(
+                zip(decisions, assigned, resolved_dirs), 1):
+            child = WorkJob(
+                job_id=f"{job.job_id}_b{index}",
+                human_text=job.human_text,
+                status=JobStatus.QUEUED,
+                front_intent=FrontIntent.HANDOFF,
+                batch_id=job.job_id,
+                parent_job_id=job.job_id,
+                batch_index=index,
+                batch_size=batch_size,
+                assigned_worker=worker,
+                precomputed_decision=decision,
+                workdir=workdir,
+                human_message_id=job.human_message_id,
+                conversation_id=job.conversation_id,
+                source=job.source,
+                wakeup_id=job.wakeup_id,
+                front_thinking=job.front_thinking,
+                created_at=_now(),
+                updated_at=_now(),
+            )
+            child.front_decision = decision.to_dict()
+            with self._lock:
+                self._jobs[child.job_id] = child
+                self._job_order.append(child.job_id)
+            children.append(child)
+
         job.status = JobStatus.BATCH_DISPATCHED
         job.batch_id = job.job_id
-        job.batch_size = len(decisions)
-        job.summary = f"已派发 {len(decisions)} 个任务"
+        job.batch_size = batch_size
+        job.summary = f"已派发 {batch_size} 个任务"
         job.front_intent = "batch"
         lines = []
         for index, (item, agent_id) in enumerate(
@@ -2665,38 +3842,12 @@ class AIEOSController:
         self._message(
             "front", headline + "\n\n" + "\n".join(lines),
             job_id=job.job_id)
-
-        for index, (item, agent_id) in enumerate(
-                zip(decisions, assigned), 1):
-            child = WorkJob(
-                job_id=f"{job.job_id}_b{index}",
-                human_text=job.human_text,
-                status=JobStatus.QUEUED,
-                front_intent=FrontIntent.HANDOFF,
-                workdir=job.workdir,
-                commit_repo=job.commit_repo,
-                human_message_id=job.human_message_id,
-                conversation_id=job.conversation_id,
-                batch_id=job.job_id,
-                parent_job_id=job.job_id,
-                batch_index=index,
-                batch_size=len(decisions),
-                assigned_worker=agent_id,
-                precomputed_decision=item,
-                front_thinking=job.front_thinking,
-                source=job.source,
-                wakeup_id=job.wakeup_id,
-                created_at=_now(),
-                updated_at=_now(),
-            )
-            child.front_decision = item.to_dict()
-            with self._lock:
-                self._jobs[child.job_id] = child
-                self._job_order.append(child.job_id)
-            self._executor.submit(self._run_job, child)
-
         self._touch(job)
+        self._write_job_log(job)
         self._notify()
+        for child in children:
+            self._executor.submit(self._run_job, child)
+        return [child.job_id for child in children]
 
     def _dispatch_alarm_work(
         self, job: WorkJob, decisions: List[Any],
@@ -2726,28 +3877,33 @@ class AIEOSController:
             ):
                 self._fail(job, "rework / follow_up 一次只能派发一个")
                 return {"ok": False, "error": job.error, "children": []}
-            self._dispatch_batch(job, decisions)
+            children = self._dispatch_batch(job, decisions)
             if job.status == JobStatus.FAILED:
                 return {"ok": False, "error": job.error, "children": []}
             return {
                 "ok": True,
                 "mode": "batch",
-                "dispatched": len(decisions),
-                "children": [
-                    f"{job.job_id}_b{index}"
-                    for index in range(1, len(decisions) + 1)
-                ],
+                "dispatched": len(children),
+                "children": list(children),
             }
 
         item = decisions[0]
+        workdir = str(getattr(job, "workdir", "") or "")
+        if (item.intent == FrontIntent.HANDOFF
+                and str(getattr(item, "workdir", "") or "").strip()):
+            try:
+                workdir = self._resolve_handoff_workdir(
+                    workdir, item.workdir)
+            except ValueError as exc:
+                self._fail(job, str(exc))
+                return {"ok": False, "error": job.error, "children": []}
         child_id = f"{job.job_id}_w1"
         child = WorkJob(
             job_id=child_id,
             human_text=job.human_text,
             status=JobStatus.QUEUED,
             front_intent=item.intent,
-            workdir=job.workdir,
-            commit_repo=job.commit_repo,
+            workdir=workdir,
             human_message_id=job.human_message_id,
             conversation_id=job.conversation_id,
             parent_job_id=job.job_id,
@@ -2992,7 +4148,7 @@ class AIEOSController:
         worker: str,
         decision: Any,
     ) -> Dict[str, Any]:
-        """Pi Work 的 Task：真实目录；不创建 Shared Context / 逻辑 Workspace。"""
+        """Pi Work 的 Task：真实工作目录（默认 workspace/ 或用户选择）。"""
         try:
             workdir = self._validate_workdir(
                 str(getattr(job, "workdir", "") or ""))
@@ -3001,16 +4157,15 @@ class AIEOSController:
                 "ok": False, "code": "invalid_workdir",
                 "message": str(exc),
             }
-        if workdir:
-            busy = self._open_project_task(workdir)
-            if busy is not None:
-                return {
-                    "ok": False, "code": "project_busy",
-                    "message": (
-                        f"项目还有未完成的任务：{busy.task_id}；"
-                        "请先完成或停止它"),
-                }
-            job.workdir = workdir
+        busy = self._open_project_task(workdir)
+        if busy is not None:
+            return {
+                "ok": False, "code": "project_busy",
+                "message": (
+                    f"这个工作目录还有未完成的任务：{busy.task_id}；"
+                    "请先完成或停止它"),
+            }
+        job.workdir = workdir
         criteria = [_task_text_from_brief(decision.brief)]
         acceptance = {
             "criteria": list(criteria),
@@ -3023,17 +4178,7 @@ class AIEOSController:
                 getattr(decision, "work_profile", "") or "standard"),
             "work_mode": str(self.work_mode),
             "front_mode": str(self.front_mode),
-            "workspace_mode": (
-                "project"
-                if getattr(job, "workdir", "") else "task"),
-            "project_path": str(
-                getattr(job, "workdir", "") or ""),
-            "commit_mode": str(self.commit_mode),
-            "commit_output_repo": str(
-                getattr(job, "commit_repo", "") or ""),
-            "commit_output_repo_mode": (
-                "project"
-                if getattr(job, "commit_repo", "") else "output"),
+            "workdir": workdir,
         }
         try:
             task = Task.create(
@@ -3046,6 +4191,8 @@ class AIEOSController:
             )
             task.claim_producer(worker)
             self.rt.tasks.save(task)
+            if str(acceptance.get("work_mode") or "") == "discussion":
+                self._ensure_task_discussion(task)
             # Work 只负责生产；Task 预算不再是 Pi Work 的前置约束。
         except Exception as exc:                              # noqa: BLE001
             return {
@@ -3372,11 +4519,6 @@ class AIEOSController:
         instruction = str(
             brief_dict.get("task_text") or job.human_text).strip()
         if action == "rework":
-            if self.commit_service is not None:
-                try:
-                    self.commit_service.invalidate_task(task.task_id)
-                except Exception:                             # noqa: BLE001
-                    pass
             turn = int(getattr(task, "iteration", 1) or 1) + 1
             # Reopen 不覆盖旧历史；Task description 只追加本轮**执行说明**。
             # Human 原话 / Front 建议在 acceptance["brief"] 中分层保存。
@@ -3400,6 +4542,17 @@ class AIEOSController:
                 f"任务 {task.task_id} 之前中断了，从现有状态继续。",
                 job_id=job.job_id, task_id=task.task_id)
             reason = ""
+
+        # 返工（rework）与中断续跑（follow_up / resume）都保证讨论区可用：
+        # 已关闭则重新打开；本来就 open 时保留成员轮次计数。
+        if (isinstance(acceptance, dict)
+                and str(acceptance.get("work_mode") or "") == "discussion"
+                and self.discussion_service is not None):
+            try:
+                self.discussion_service.reopen_task_thread(task.task_id)
+            except Exception:                                 # noqa: BLE001
+                logger.warning("任务讨论区重新打开失败：%s", task.task_id,
+                               exc_info=True)
 
         if task.mode == TaskMode.TEAM:
             runner = TeamWorkRuntime(
@@ -3468,6 +4621,28 @@ class AIEOSController:
     ) -> None:
         job.tokens = int(getattr(result, "tokens", 0) or 0)
         job.turns = int(getattr(result, "turns", 0) or 0)
+        if getattr(result, "waiting_discussion", False):
+            thread_id = str(
+                getattr(result, "discussion_thread_id", "") or "")
+            if not thread_id and self.discussion_service is not None:
+                thread = self.discussion_service.get_thread_for_task(task_id)
+                if thread:
+                    thread_id = str(thread.get("thread_id") or "")
+            job.status = JobStatus.WAITING_DISCUSSION
+            job.front_intent = "discussion_wait"
+            job.summary = "等待讨论回复"
+            job.error = ""
+            if thread_id:
+                with self._lock:
+                    self._discussion_waiting[task_id] = thread_id
+            self._message(
+                "system",
+                f"Task {task_id} 的讨论区已发帖，等待回复（{thread_id or '讨论区'}）。",
+                job_id=job.job_id, task_id=task_id,
+                duration_ms=self._job_duration_ms(job))
+            self._write_checkpoint(task_id, result)
+            self._touch(job)
+            return
         if getattr(result, "waiting_human", False):
             question = dict(getattr(result, "question", None) or {})
             job.status = JobStatus.WAITING_HUMAN
@@ -3495,122 +4670,19 @@ class AIEOSController:
         job.summary = front_result.summary or front_result.status
         if result.ok:
             job.status = JobStatus.COMPLETED
+            self._close_task_discussion(task_id)
         elif _is_interruption(result.error):
             # 🔒 中断不是失败：Task 保持 IN_PROGRESS，
-            #    Human 可以 follow_up 续跑。
+            #    Human 可以 follow_up 续跑；讨论区暂停（不能发帖/@/设唤醒）。
             job.status = JobStatus.INTERRUPTED
             job.error = result.error or "任务被中断"
+            self._pause_task_discussion(task_id)
         else:
             job.status = JobStatus.FAILED
             job.error = result.error or f"Task {task_id} 未完成"
+            self._close_task_discussion(task_id)
         self._write_checkpoint(task_id, result)
         self._touch(job)
-        if result.ok:
-            self._after_task_completed(job, task_id)
-
-    @staticmethod
-    def _format_commit_text(
-        request: Any, *, heading: str, awaiting: bool = False,
-    ) -> str:
-        """把 Output Commit 结果写成不含歧义的人类可读文本。
-
-        🔒 明确区分：
-            · 输出仓库路径
-            · 输出仓库内的任务子树路径
-            · 任务分支
-            · 是否合并到基线 / 是否检出到仓库工作区
-        """
-        target = (
-            str(getattr(request, "target_ref", "") or "")
-            .removeprefix("refs/heads/") or "main")
-        task_id = str(getattr(request, "task_id", "") or "")
-        lines = [
-            heading,
-            f"输出仓库：{getattr(request, 'output_repo', '')}",
-            f"仓库内路径：tasks/{task_id}/",
-            f"任务分支：{getattr(request, 'branch', '')}",
-        ]
-        if awaiting:
-            lines.append(f"快照：{getattr(request, 'code', '')}")
-            lines.append("需要提交时直接说“提交”即可。")
-            return "\n".join(lines)
-        sha = str(getattr(request, "commit_sha", "") or "")
-        if sha:
-            lines.append(f"提交：{sha[:8]}")
-        merge_sha = str(getattr(request, "merge_sha", "") or "")
-        if merge_sha:
-            lines.append(
-                f"已合并到基线：{target}（{merge_sha[:8]}）")
-        else:
-            lines.append(
-                f"未合并到基线 {target}；任务分支也未检出到仓库目录，"
-                "所以仓库目录里暂时看不到这些文件。")
-        return "\n".join(lines)
-
-    def _after_task_completed(self, job: WorkJob, task_id: str) -> None:
-        """Task COMPLETED 之后触发提交请求；失败不回滚 Task。"""
-        if self.commit_service is None:
-            return
-        try:
-            task = self.rt.tasks.get(task_id)
-        except Exception:                                     # noqa: BLE001
-            return
-        if task is None or task.status != TaskStatus.COMPLETED:
-            return
-        acceptance = getattr(task, "acceptance", None) or {}
-        if not isinstance(acceptance, dict):
-            acceptance = {}
-        # Project 模式已经直接修改用户目录；不再把同一批变更复制到
-        # Output Repo。项目分支/提交属于 Project Repo Mode（FUTURE）。
-        if str(acceptance.get("workspace_mode") or "") == "project":
-            return
-        mode = str(
-            acceptance.get("commit_mode") or self.commit_mode
-        ).strip().lower()
-        target_repo = str(
-            acceptance.get("commit_output_repo") or "").strip()
-        repo_mode = str(
-            acceptance.get("commit_output_repo_mode")
-            or ("project" if target_repo else "output")
-        ).strip().lower()
-        try:
-            request = self.commit_service.on_task_completed(
-                task, mode=mode, output_repo=target_repo,
-                repo_mode=repo_mode)
-        except Exception as exc:                              # noqa: BLE001
-            self._message(
-                "system",
-                f"任务 {task_id} 的提交请求失败："
-                f"{type(exc).__name__}: {exc}",
-                job_id=job.job_id, task_id=task_id)
-            return
-        if request is None:
-            return
-        if request.status == CommitStatus.AWAITING_HUMAN.value:
-            self._message(
-                "system",
-                self._format_commit_text(
-                    request,
-                    heading=(
-                        f"任务 {task_id} 已完成，结果待提交。"),
-                    awaiting=True),
-                job_id=job.job_id, task_id=task_id)
-        elif request.status == CommitStatus.COMMITTED.value:
-            self._message(
-                "system",
-                self._format_commit_text(
-                    request,
-                    heading=(
-                        f"任务 {task_id} 已提交到输出仓库的任务分支。")),
-                job_id=job.job_id, task_id=task_id)
-        elif request.status in (
-            CommitStatus.FAILED.value, CommitStatus.BLOCKED.value,
-            CommitStatus.STALE.value,
-        ):
-            self._message(
-                "system",
-                f"任务 {task_id} 提交未完成：{request.error or request.status}",
-                job_id=job.job_id, task_id=task_id)
 
     def _reply_direct(
         self, job: WorkJob, text: str, task_id: str = "",
@@ -3666,6 +4738,10 @@ class AIEOSController:
             )
             return
 
+        # 🔒 第一时间暂停讨论区并取消全部讨论闹钟：不等待 Owner 当前步骤结束，
+        #    也不等仍处于 WAITING_DISCUSSION 的 Job 自然退出。
+        self._pause_task_discussion(task.task_id)
+
         target = None
         with self._lock:
             for other in self._jobs.values():
@@ -3673,7 +4749,8 @@ class AIEOSController:
                     continue
                 if other.task_id != task.task_id:
                     continue
-                if other.status in _RUNNING_JOB_STATUSES:
+                if (other.status in _RUNNING_JOB_STATUSES
+                        or other.status == JobStatus.WAITING_DISCUSSION):
                     target = other
                     break
 
@@ -3688,7 +4765,21 @@ class AIEOSController:
 
         target.cancelled = True
         target.stop_mode = "interrupt"
-        self._set_job(target, JobStatus.CANCELLING)
+        if target.status == JobStatus.WAITING_DISCUSSION:
+            # 等待讨论的 Job 没有协程在跑：立即落为 INTERRUPTED。
+            with self._lock:
+                target.status = JobStatus.INTERRUPTED
+                target.summary = "任务已中断，可以继续"
+                target.error = ""
+                self._discussion_waiting.pop(task.task_id, None)
+                self._touch(target)
+                for aid in {target.leader, *list(target.members or [])}:
+                    if aid:
+                        self._unbind_agent(aid)
+            self._write_job_log(target)
+            self._notify()
+        else:
+            self._set_job(target, JobStatus.CANCELLING)
         self._reply_direct(
             job,
             self._front_reply_text(
@@ -3728,7 +4819,8 @@ class AIEOSController:
                     continue
                 if other.task_id != task.task_id:
                     continue
-                if other.status in _RUNNING_JOB_STATUSES:
+                if (other.status in _RUNNING_JOB_STATUSES
+                        or other.status == JobStatus.WAITING_DISCUSSION):
                     target = other
                     break
 
@@ -3751,6 +4843,27 @@ class AIEOSController:
 
         target.cancelled = True
         target.stop_mode = "cancel"
+        if target.status == JobStatus.WAITING_DISCUSSION:
+            self._mark_task_cancelled(
+                task, reason=f"Human: {job.human_text}")
+            with self._lock:
+                target.status = JobStatus.CANCELLED
+                target.summary = "任务已停止"
+                target.error = ""
+                self._discussion_waiting.pop(task.task_id, None)
+                self._touch(target)
+                for aid in {target.leader, *list(target.members or [])}:
+                    if aid:
+                        self._unbind_agent(aid)
+            self._write_job_log(target)
+            self._notify()
+            self._reply_direct(
+                job,
+                self._front_reply_text(
+                    decision, f"任务 {task.task_id} 已停止。"),
+                task.task_id,
+            )
+            return
         self._set_job(target, JobStatus.CANCELLING)
         self._mark_task_cancelled(
             task, reason=f"Human: {job.human_text}")
@@ -3774,30 +4887,10 @@ class AIEOSController:
                 job, "找不到这个任务，无法导出产物。", task_id)
             return
         job.task_id = task.task_id
-        # Pi Work 的真实目录：直接复制 workspace / 变更文件到 export 根。
-        try:
-            task_dir = self._task_directory(task)
-        except Exception:                                     # noqa: BLE001
-            task_dir = None
-        if task_dir is not None and task_dir.exists():
-            destination = self.export_root / task.task_id
-            try:
-                if task_dir.project_mode:
-                    files = self._project_changed_files(task_dir)
-                    for item in files:
-                        source = task_dir.workdir / item["path"]
-                        target = destination / item["path"]
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(source, target)
-                else:
-                    shutil.copytree(
-                        task_dir.workspace, destination, dirs_exist_ok=True)
-                    files = task_dir.list_files()
-            except Exception as exc:                          # noqa: BLE001
-                self._reply_direct(
-                    job, f"产物导出失败：{type(exc).__name__}: {exc}",
-                    task.task_id)
-                return
+        acceptance = getattr(task, "acceptance", None) or {}
+        if isinstance(acceptance, dict) and str(
+                acceptance.get("workdir") or "").strip():
+            workdir = str(acceptance.get("workdir")).strip()
             reply = str(getattr(decision, "reply", "") or "").strip()
             if reply:
                 self._message(
@@ -3805,14 +4898,9 @@ class AIEOSController:
                     job_id=job.job_id, task_id=task.task_id,
                     duration_ms=self._job_duration_ms(job),
                     thinking=job.front_thinking)
-            lines = [
-                f"产物已从 Task 目录导出到宿主机目录：\n{destination}",
-                "",
-                f"共 {len(files)} 个文件：",
-            ]
-            lines.extend(f"- {item['path']}" for item in files)
-            self._reply_direct(job, "\n".join(lines), task.task_id)
-            job.summary = str(destination)
+            text = f"这个任务的成果直接在工作目录中：\n{workdir}"
+            self._reply_direct(job, text, task.task_id)
+            job.summary = workdir
             return
         actor = task.creator or (
             task.participants[0] if task.participants else "")
@@ -3877,6 +4965,7 @@ class AIEOSController:
             else:
                 return False
             self.rt.tasks.save(task)
+            self._close_task_discussion(getattr(task, "task_id", ""))
             return True
         except Exception as exc:                              # noqa: BLE001
             self._message(
@@ -3892,6 +4981,7 @@ class AIEOSController:
             job.status = JobStatus.INTERRUPTED
             job.summary = "任务已中断，可以继续"
             job.error = ""
+            self._pause_task_discussion(task_id)
             self._message(
                 "system",
                 f"任务 {task_id} 已中断；状态保持 IN_PROGRESS，"
@@ -3902,6 +4992,7 @@ class AIEOSController:
         job.status = JobStatus.CANCELLED
         job.summary = "任务已停止"
         job.error = ""
+        self._close_task_discussion(task_id)
         self._message(
             "system", f"任务 {task_id} 已停止。",
             job_id=job.job_id, task_id=task_id)
@@ -3968,6 +5059,8 @@ class AIEOSController:
                     "role": role,
                     "task_id": task.get("task_id", ""),
                     "has_brain": self._agent_has_brain(aid),
+                    "balance": self._economy_balance_value(aid),
+                    "currency": self._economy_currency(),
                     "enabled": (
                         aid not in self.disabled_agents
                         and aid not in self.archived_agents
@@ -4011,6 +5104,61 @@ class AIEOSController:
                     )
                 ),
             }
+
+    def event_snapshot(self) -> Dict[str, Any]:
+        """供 `/api/events` SSE 使用的轻量状态快照（只读、可比较）。"""
+        state = self.state()
+        pending_questions: List[Dict[str, Any]] = []
+        for agent in state.get("agents") or []:
+            question = agent.get("question")
+            if not isinstance(question, dict):
+                continue
+            agent_id = str(agent.get("agent_id") or "")
+            task_id = str(question.get("task_id") or "")
+            asked_at = str(question.get("asked_at") or "")
+            question_text = str(question.get("question") or "")
+            pending_questions.append({
+                "key": "|".join((agent_id, task_id, asked_at, question_text)),
+                "agent_id": agent_id,
+                "agent_name": str(agent.get("name") or agent_id),
+                "task_id": task_id,
+                "question": question_text[:300],
+            })
+        jobs = []
+        for job in (state.get("jobs") or [])[:12]:
+            jobs.append({
+                key: job.get(key)
+                for key in (
+                    "job_id", "status", "task_id", "leader", "summary",
+                )
+            })
+        tasks = []
+        for task in (state.get("tasks") or [])[:30]:
+            tasks.append({
+                key: task.get(key)
+                for key in (
+                    "task_id", "status", "iteration", "updated_at", "live",
+                )
+            })
+        messages = state.get("messages") or []
+        last_message = ""
+        if messages:
+            last = messages[-1] if isinstance(messages[-1], dict) else {}
+            last_message = "|".join(str(part) for part in (
+                last.get("message_id") or last.get("id") or "",
+                last.get("at") or "",
+                str(last.get("text") or "")[:120],
+            ))
+        return {
+            "front_agent": str(state.get("front_agent") or ""),
+            "running_jobs": int(state.get("running_jobs") or 0),
+            "activity_unread": int(state.get("activity_unread") or 0),
+            "pending_questions": pending_questions,
+            "jobs": jobs,
+            "tasks": tasks,
+            "message_count": len(messages),
+            "last_message": last_message,
+        }
 
     def task_detail(self, task_id: str) -> Dict[str, Any]:
         """任务卡片点击后的日志数据。"""
@@ -4057,9 +5205,7 @@ class AIEOSController:
                 "contractor": task.contractor,
                 "participants": list(task.participants or []),
                 "workspace_id": task.workspace_id,
-                "workspace_mode": str(
-                    acceptance.get("workspace_mode") or "task"),
-                "project_path": str(acceptance.get("project_path") or ""),
+                "workdir": str(self._task_directory(task).workdir),
                 "role": str(acceptance.get("role") or ""),
                 "work_profile": str(acceptance.get("work_profile") or ""),
                 "description": task.description,
@@ -4068,15 +5214,93 @@ class AIEOSController:
             },
             "job": job,
             "executions": executions,
-            "workspace_files": self._workspace_files(task),
+            "workspace_files": [],
             "public_memory": self._public_memory_text(task),
             "llm": calls,
             "rounds": self._rounds(task_id),
+            "discussion": self._task_discussion_detail(task_id),
             "messages": [
                 message for message in self._messages
                 if message.get("task_id") == task_id
             ],
         }
+
+    def _task_discussion_detail(self, task_id: str) -> Optional[Dict[str, Any]]:
+        service = self.discussion_service
+        if service is None:
+            return None
+        try:
+            thread = service.get_thread_for_task(str(task_id or ""))
+            if thread is None:
+                return None
+            return self._discussion_payload(thread["thread_id"])
+        except Exception:                                     # noqa: BLE001
+            return None
+
+    def _discussion_payload(self, thread_id: str) -> Optional[Dict[str, Any]]:
+        service = self.discussion_service
+        if service is None:
+            return None
+        thread = service.get_thread(thread_id)
+        if thread is None:
+            return None
+        return {
+            "thread": thread,
+            "members": service.list_members(thread_id),
+            "posts": service.list_posts(thread_id, after_seq=0, limit=200),
+            "rendered": service.render_thread(thread_id, limit_posts=200),
+        }
+
+    def _forum_thread_summary(self, thread: Mapping[str, Any]) -> Dict[str, Any]:
+        item = dict(thread)
+        board = board_of_thread(thread)
+        task_id = str(thread.get("task_id") or "")
+        task_status = ""
+        if board == "work":
+            try:
+                task = self.rt.tasks.get(task_id) if task_id else None
+            except Exception:                                 # noqa: BLE001
+                task = None
+            if task is not None:
+                task_status = str(getattr(task, "status", "") or "")
+        item.update({
+            "board": board,
+            "scope": normalize_scope(thread.get("scope")) or "life",
+            "can_post": str(thread.get("status") or "") == "open",
+            "task_status": task_status,
+        })
+        return item
+
+    def forum_list(self, board: str = "all") -> Dict[str, Any]:
+        """讨论区列表：生活区 / 工作区（含暂停/关闭，只读可见）。"""
+        service = self.discussion_service
+        if service is None:
+            return {"ok": True, "board": board or "all", "threads": []}
+        key = str(board or "all").strip().lower()
+        if key in ("", "all"):
+            scope = ""
+        else:
+            scope = normalize_scope(key)
+        threads = service.list_threads(scope=scope, status="", limit=200)
+        return {
+            "ok": True,
+            "board": key if key in ("life", "work") else "all",
+            "threads": [self._forum_thread_summary(item) for item in threads],
+        }
+
+    def forum_detail(self, thread_id: str) -> Dict[str, Any]:
+        """讨论区详情：生活区/工作区任意主题均可只读查看。"""
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "forum_unavailable"}
+        thread = service.get_thread(thread_id)
+        if thread is None:
+            return {"ok": False, "error": "thread_not_found"}
+        payload = self._discussion_payload(thread_id)
+        if payload is None:
+            return {"ok": False, "error": "thread_not_found"}
+        payload["thread"] = self._forum_thread_summary(thread)
+        return {"ok": True, **payload}
 
     def _checkpoint_path(self, task_id: str) -> Optional[Path]:
         if self.round_log is None:
@@ -4098,7 +5322,7 @@ class AIEOSController:
         except Exception:                                     # noqa: BLE001
             task = None
         rounds = self._rounds(task_id)
-        files = self._workspace_files(task) if task is not None else []
+        files: List[Dict[str, Any]] = []
         checkpoint = checkpoint_from_rounds(
             task_id,
             rounds,
@@ -4206,94 +5430,9 @@ class AIEOSController:
             "cost_ai": round(float(row["cost_ai"] or 0), 4),
         }
 
-    def _project_changed_files(
-        self, task_dir: Any,
-    ) -> List[Dict[str, Any]]:
-        """project 模式只返回 baseline → final 的变更文件。"""
-        try:
-            snapshots = TaskSnapshotStore(task_dir)
-            records = snapshots.list()
-            if len(records) < 2:
-                return []
-            changed = snapshots.changed_files(
-                records[0].seq, records[-1].seq)
-        except Exception:                                     # noqa: BLE001
-            return []
-        files: List[Dict[str, Any]] = []
-        for item in changed:
-            if str(item.get("status") or "") == "D":
-                continue
-            path = str(item.get("path") or "")
-            if not path:
-                continue
-            target = task_dir.workdir / path
-            try:
-                stat = target.stat()
-            except OSError:
-                continue
-            try:
-                chars: Optional[int] = len(
-                    target.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError):
-                chars = None
-            files.append({
-                "path": path,
-                "chars": chars,
-                "bytes": stat.st_size,
-                "status": item.get("status") or "M",
-            })
-        return files
-
     def _workspace_files(self, task: Any) -> List[Dict[str, Any]]:
-        # Pi Work 的真实目录优先；旧 Task 继续走逻辑 Workspace。
-        try:
-            task_dir = self._task_directory(task)
-            if task_dir.project_mode:
-                return self._project_changed_files(task_dir)
-            if task_dir.exists():
-                return task_dir.list_files()
-        except Exception:                                     # noqa: BLE001
-            pass
-        workspace_id = task.workspace_id or ""
-        agent_id = task.creator or (
-            task.participants[0] if task.participants else "")
-        if not workspace_id or not agent_id:
-            return []
-        gateway = getattr(self.rt, "workspace_gateway", None)
-        if gateway is None:
-            return []
-        files: List[Dict[str, Any]] = []
-
-        def walk(path: str, depth: int) -> None:
-            if len(files) >= 100:
-                return
-            try:
-                result = gateway.list(workspace_id, path, agent_id)
-            except Exception:                                 # noqa: BLE001
-                return
-            if not getattr(result, "success", False):
-                return
-            payload = getattr(result, "result", None) or {}
-            for entry in payload.get("entries", []) or []:
-                name = str(entry.get("name") or "")
-                if not name:
-                    continue
-                child = (
-                    f"{path.rstrip('/')}/{name}" if path not in ("", "/")
-                    else name)
-                if str(entry.get("type") or "") == "directory":
-                    if depth < 4:
-                        walk(child, depth + 1)
-                else:
-                    files.append({
-                        "path": child,
-                        "revision": entry.get("revision"),
-                        "chars": entry.get("chars"),
-                        "type": entry.get("type") or "file",
-                    })
-
-        walk("/", 0)
-        return files
+        """不再跟踪变更文件 / 交付清单。"""
+        return []
 
     def _public_memory_text(self, task: Any) -> str:
         service = getattr(self.rt, "public_working_memory", None)
@@ -4403,10 +5542,9 @@ class AIEOSController:
                 "members": list(task.participants or []),
                 "front_mode": str(acceptance.get("front_mode") or ""),
                 "work_mode": str(acceptance.get("work_mode") or ""),
-                "workspace_mode": str(
-                    acceptance.get("workspace_mode") or "task"),
-                "project_path": str(
-                    acceptance.get("project_path") or ""),
+                "workdir": str(
+                    acceptance.get("workdir")
+                    or self.task_directories.default_workdir),
                 "updated_at": task.updated_at,
                 "archived": task.task_id in self._archived_tasks,
                 "live": self._is_live(task.task_id),
@@ -4662,6 +5800,14 @@ class AIEOSController:
         with self._lock:
             self._agent_tasks.pop(aid, None)
 
+    def _ensure_wake_pool(self) -> WakePool:
+        if self._wake_pool is None:
+            self._wake_pool = WakePool(
+                max_concurrency=self.wake_max_concurrency,
+                thread_name_prefix="aieos-wake",
+            )
+        return self._wake_pool
+
     def _init_alarms(self) -> None:
         """V1：单进程内启动一个 deadline-driven AlarmScheduler。"""
         if not self.alarms_enabled:
@@ -4675,6 +5821,7 @@ class AIEOSController:
             # 第一次启用 Activity：历史记录不算「未读」，从这一刻开始计。
             self._activity_seen[self.front_agent] = _now()
             self._persist_settings()
+        coordinator = self._ensure_wake_pool()
         service = AlarmService(
             AlarmStore(db),
             self._alarm_dispatcher,
@@ -4683,12 +5830,17 @@ class AIEOSController:
             task_status_fn=self._alarm_task_status,
             guard_max_per_agent=self.alarm_guard_max_per_agent,
             guard_max_total=self.alarm_guard_max_total,
+            coordinator=coordinator,
         )
         self._alarm_dispatcher.register(
             self.front_agent,
             FrontWakeupHandler(self.run_front_wakeup),
         )
         self.alarm_service = service
+        # 先在当前线程完成讨论钩子/生活循环闹钟的写入，再启动后台线程，
+        # 避免内存库测试或共享连接上与 Life 扫描线程并发争用事务。
+        self._bind_discussion_hooks()
+        self._sync_life_cycle_alarms()
         # Life 唤醒服务需要在 AlarmService 启动前注册 Worker handler。
         self._init_life_wake()
         self._register_life_alarm_handlers()
@@ -4784,27 +5936,13 @@ class AIEOSController:
                     "message": "这个任务不存在，或你不在参与方中",
                 }
             directory = self._task_directory(task)
-            aieos = directory.aieos
-            plan = _read_json(aieos / "workspace_plan.json") or {}
-            state = _read_json(aieos / "work_state.json") or {}
-            manifest = _read_json(aieos / "manifest.json") or {}
-            snapshots = _read_json(aieos / "snapshots.json") or {}
+            state = _read_json(directory.aieos / "work_state.json") or {}
             acceptance = getattr(task, "acceptance", None) or {}
             if not isinstance(acceptance, Mapping):
                 acceptance = {}
             criteria = acceptance.get("criteria") or []
             if not isinstance(criteria, list):
                 criteria = [criteria]
-            manifest_files = manifest.get("files") or []
-            if not isinstance(manifest_files, list):
-                manifest_files = []
-            snapshot = manifest.get("snapshot") or {}
-            if isinstance(snapshot, Mapping):
-                snapshot = {
-                    key: snapshot.get(key)
-                    for key in ("label", "created_at", "files", "bytes",
-                                "commit", "tree")
-                }
             rounds: List[Dict[str, Any]] = []
             for item in self._rounds(task.task_id)[-5:]:
                 if not isinstance(item, Mapping):
@@ -4832,18 +5970,6 @@ class AIEOSController:
                     checkpoint_data.get("error"), 600)
                 checkpoint_data["files"] = list(
                     checkpoint_data.get("files") or [])[:20]
-            snapshot_records = snapshots.get("snapshots") or []
-            if not isinstance(snapshot_records, list):
-                snapshot_records = []
-            snapshot_records = [
-                {
-                    key: item.get(key)
-                    for key in ("label", "phase", "files", "bytes",
-                                "created_at")
-                }
-                for item in snapshot_records[-3:]
-                if isinstance(item, Mapping)
-            ]
             return {
                 "ok": True,
                 "task": {
@@ -4857,8 +5983,7 @@ class AIEOSController:
                     "updated_at": task.updated_at,
                     "description": clip_text(task.description, 2000),
                     "acceptance": {
-                        "workspace_mode": acceptance.get("workspace_mode"),
-                        "project_path": acceptance.get("project_path"),
+                        "workdir": str(directory.workdir),
                         "work_mode": acceptance.get("work_mode"),
                         "front_mode": acceptance.get("front_mode"),
                         "role": acceptance.get("role"),
@@ -4870,30 +5995,16 @@ class AIEOSController:
                     },
                 },
                 "workspace": {
-                    "mode": (
-                        "project" if directory.project_mode else "task"),
                     "workdir": str(directory.workdir),
-                    "target": directory.project_target or ".",
-                    "plan": plan,
                     "work_state": {
                         key: state.get(key)
                         for key in (
                             "phase", "status", "last_error",
                             "open_issues", "updated_at",
-                            "workspace_target", "workspace_mode",
                         )
                     },
                     "work_history": list(
                         state.get("history") or [])[-5:],
-                    "manifest": {
-                        "files": len(manifest_files),
-                        "paths": [
-                            item.get("path") for item in manifest_files[:50]
-                            if isinstance(item, Mapping)
-                        ],
-                        "snapshot": snapshot,
-                    },
-                    "snapshots": snapshot_records,
                 },
                 "rounds": rounds,
                 "checkpoint": checkpoint_data,
@@ -4909,11 +6020,7 @@ class AIEOSController:
                     "message": "这个任务不存在，或你不在参与方中",
                 }
             directory = self._task_directory(task)
-            manifest = _read_json(
-                directory.aieos / "manifest.json") or {}
-            files = manifest.get("files") if isinstance(
-                manifest, Mapping) else None
-            return list_task_files(directory.workdir, files)
+            return list_task_files(directory.workdir)
 
         def task_read(
             agent_id: str, task_id: str, path: str,
@@ -5115,6 +6222,386 @@ class AIEOSController:
                 "short_term_memory": remaining.to_dict(),
             }
 
+        def forum_list(agent_id: str, limit: int = 10) -> Dict[str, Any]:
+            """旧名兼容：列出生活区开放主题。"""
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "forum_unavailable"}
+            try:
+                threads = service.list_threads(
+                    scope="life", status="open",
+                    limit=max(1, min(int(limit or 10), 30)))
+            except Exception as exc:                          # noqa: BLE001
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            return {"ok": True, "threads": [
+                {
+                    "thread_id": item.get("thread_id"),
+                    "title": item.get("title"),
+                    "owner_agent": item.get("owner_agent"),
+                    "updated_at": item.get("updated_at"),
+                    "board": "life",
+                    "scope": "life",
+                    "status": item.get("status") or "open",
+                } for item in threads
+            ]}
+
+        def forum_read(
+            agent_id: str, thread_id: str, limit: int = 30,
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "forum_unavailable"}
+            thread = service.get_thread(str(thread_id or ""))
+            if thread is None:
+                return {"ok": False, "error": "forum_thread_not_found"}
+            return {
+                "ok": True,
+                "thread": thread,
+                "members": service.list_members(thread["thread_id"]),
+                "posts": service.list_posts(
+                    thread["thread_id"], after_seq=0,
+                    limit=max(1, min(int(limit or 30), 100))),
+                "rendered": service.render_thread(
+                    thread["thread_id"], viewer=agent_id,
+                    limit_posts=max(1, min(int(limit or 30), 100))),
+            }
+
+        def forum_thread_create(
+            agent_id: str, title: str,
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "forum_unavailable"}
+            try:
+                thread = service.create_life_thread(agent_id, title)
+            except Exception as exc:                          # noqa: BLE001
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            return {"ok": True, "thread": thread}
+
+        def forum_post(
+            agent_id: str, thread_id: str, content: str,
+            mentions: List[str],
+        ) -> Dict[str, Any]:
+            return discussion_post(
+                agent_id, thread_id, content, mentions)
+
+        # ---- 统一讨论区 / 参与者只读项目工具（供统一唤醒运行时使用） ----
+        def discussion_context(agent_id: str) -> Dict[str, Any]:
+            return self._discussion_context_for_agent(agent_id)
+
+        def discussion_ack(
+            agent_id: str, updates: List[Dict[str, Any]],
+        ) -> None:
+            self._discussion_ack_for_agent(agent_id, updates)
+
+        def _discussion_thread_view(
+            agent_id: str, thread: Mapping[str, Any],
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            board = board_of_thread(thread)
+            member = (
+                service.get_member(thread["thread_id"], agent_id)
+                if service is not None else None)
+            task_id = str(thread.get("task_id") or "")
+            task_status = ""
+            if board == "work" and task_id:
+                try:
+                    task = self.rt.tasks.get(task_id)
+                except Exception:                             # noqa: BLE001
+                    task = None
+                if task is not None:
+                    task_status = str(getattr(task, "status", "") or "")
+            return {
+                "thread_id": thread.get("thread_id"),
+                "board": board,
+                "scope": normalize_scope(thread.get("scope")) or "life",
+                "task_id": task_id,
+                "task_status": task_status,
+                "title": thread.get("title"),
+                "owner_agent": thread.get("owner_agent"),
+                "status": thread.get("status"),
+                "can_post": str(thread.get("status") or "") == "open",
+                "epoch": int(thread.get("epoch") or 1),
+                "updated_at": thread.get("updated_at"),
+                "participant": bool(
+                    member and str(member.get("state") or "") == "active"),
+                "latest_seq": (
+                    service.latest_seq(thread["thread_id"])
+                    if service is not None else 0),
+            }
+
+        def discussion_list(
+            agent_id: str, limit: int = 20, scope: str = "all",
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "discussion_unavailable"}
+            board = str(scope or "all").strip().lower()
+            if board not in ("all", "life", "work", "task", "public"):
+                return {"ok": False, "error": "invalid_scope"}
+            query_scope = "" if board == "all" else normalize_scope(board)
+            try:
+                threads = service.list_threads(
+                    scope=query_scope, status="",
+                    limit=max(1, min(int(limit or 20), 50)))
+            except Exception as exc:                          # noqa: BLE001
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            return {
+                "ok": True,
+                "scope": "all" if board == "all" else (
+                    "work" if query_scope == "task" else "life"),
+                "threads": [
+                    _discussion_thread_view(agent_id, item)
+                    for item in threads
+                ],
+            }
+
+        def discussion_read(
+            agent_id: str, thread_id: str, limit: int = 30,
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "discussion_unavailable"}
+            thread = service.get_thread(str(thread_id or ""))
+            if thread is None:
+                return {"ok": False, "error": "thread_not_found"}
+            try:
+                posts = service.list_posts(
+                    thread["thread_id"], after_seq=0,
+                    limit=max(1, min(int(limit or 30), 100)))
+                rendered = service.render_thread(
+                    thread["thread_id"], viewer=agent_id,
+                    limit_posts=max(1, min(int(limit or 30), 100)))
+            except Exception as exc:                          # noqa: BLE001
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            member = service.get_member(thread["thread_id"], agent_id)
+            return {
+                "ok": True,
+                "thread": thread,
+                "participant": bool(
+                    member and str(member.get("state") or "") == "active"),
+                "members": service.list_members(thread["thread_id"]),
+                "posts": posts,
+                "rendered": rendered,
+            }
+
+        def discussion_post(
+            agent_id: str, thread_id: str, content: str,
+            mentions: List[str],
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "discussion_unavailable"}
+            if agent_id not in self._agent_ids:
+                return {"ok": False, "error": "unknown_agent"}
+            clean_mentions = [
+                str(item) for item in (mentions or []) if str(item or "").strip()
+            ]
+            unknown = [
+                item for item in clean_mentions if item not in self._agent_ids
+            ]
+            if unknown:
+                return {"ok": False, "error": f"unknown_agents: {unknown}"}
+            eligible = set(self._discussion_eligible_agents())
+            unavailable = [
+                item for item in clean_mentions
+                if item in self._agent_ids and item not in eligible
+            ]
+            if unavailable:
+                return {
+                    "ok": False,
+                    "error": f"agents_unavailable: {unavailable}",
+                    "message": (
+                        "这些 Agent 已停用、归档或为 Front Agent，"
+                        "不能被 @ 唤醒参与讨论。可 @ 的 Agent："
+                        + ", ".join(sorted(eligible))
+                    ),
+                }
+            thread = service.get_thread(str(thread_id or ""))
+            if thread is None:
+                return {"ok": False, "error": "thread_not_found"}
+            try:
+                post = service.post(
+                    thread["thread_id"], agent_id, content,
+                    mentions=clean_mentions)
+            except Exception as exc:                          # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "post": post}
+
+        def discussion_create(
+            agent_id: str, title: str,
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "discussion_unavailable"}
+            if agent_id not in self._agent_ids:
+                return {"ok": False, "error": "unknown_agent"}
+            try:
+                thread = service.create_life_thread(agent_id, title)
+            except Exception as exc:                          # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "thread": _discussion_thread_view(
+                agent_id, thread)}
+
+        def discussion_wake_set(
+            agent_id: str, thread_id: str, delay_seconds: Any = None,
+            reason: str = "",
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "discussion_unavailable"}
+            return service.schedule_self_wake(
+                str(thread_id or ""), agent_id, delay_seconds,
+                reason=str(reason or ""))
+
+        def discussion_wake_cancel(
+            agent_id: str, thread_id: str,
+        ) -> Dict[str, Any]:
+            service = self.discussion_service
+            if service is None:
+                return {"ok": False, "error": "discussion_unavailable"}
+            return service.cancel_self_wake(
+                str(thread_id or ""), agent_id)
+
+        def _project_access(
+            agent_id: str, thread_id: str,
+        ) -> tuple:
+            service = self.discussion_service
+            if service is None:
+                return None, "", "discussion_unavailable"
+            thread = service.get_thread(str(thread_id or ""))
+            if thread is None:
+                return None, "", "thread_not_found"
+            if str(thread.get("scope") or "") != "task":
+                return None, "", "no_workdir"
+            member = service.get_member(thread["thread_id"], agent_id)
+            if member is None or str(member.get("state") or "") != "active":
+                return None, "", "not_participant"
+            if str(thread.get("status") or "") != "open":
+                return None, "", "discussion_not_open"
+            task_id = str(thread.get("task_id") or "")
+            try:
+                task = self.rt.tasks.get(task_id) if task_id else None
+            except Exception:                                 # noqa: BLE001
+                task = None
+            if task is None or not getattr(task, "is_open", False):
+                return None, "", "task_not_open"
+            workdir = self._discussion_workdir(thread)
+            if workdir is None:
+                return None, "", "no_workdir"
+            return thread, workdir, ""
+
+        def project_list(
+            agent_id: str, thread_id: str, path: str = "", depth: int = 1,
+        ) -> Dict[str, Any]:
+            _thread, workdir, error = _project_access(agent_id, thread_id)
+            if error:
+                return {"ok": False, "error": error}
+            try:
+                return list_project(workdir, path or "", depth or 1)
+            except (ProjectAccessError, ValueError, OSError) as exc:
+                return {"ok": False, "error": str(exc)}
+
+        def project_read(
+            agent_id: str, thread_id: str, path: str,
+            start_line: int = 1, max_lines: int = 200,
+        ) -> Dict[str, Any]:
+            _thread, workdir, error = _project_access(agent_id, thread_id)
+            if error:
+                return {"ok": False, "error": error}
+            try:
+                return read_project_file(
+                    workdir, path or "",
+                    start_line=start_line, max_lines=max_lines)
+            except (ProjectAccessError, ValueError, OSError) as exc:
+                return {"ok": False, "error": str(exc)}
+
+        def project_read_image(
+            agent_id: str, thread_id: str, path: str,
+        ) -> Dict[str, Any]:
+            _thread, workdir, error = _project_access(agent_id, thread_id)
+            if error:
+                return {"ok": False, "error": error}
+            agent = self._agent(agent_id)
+            settings = getattr(getattr(agent, "brain", None), "settings", None)
+            if not bool(getattr(settings, "supports_image_input", False)):
+                return {
+                    "ok": False, "code": "model_no_image_input",
+                    "message": "当前模型未开启图片输入",
+                }
+            image = read_image_data_url(workdir, path or "")
+            if not image.get("ok"):
+                return {
+                    "ok": False, "code": image.get("code"),
+                    "message": image.get("message"),
+                }
+            return {
+                "ok": True,
+                "path": image.get("path"),
+                "mime": image.get("mime"),
+                "bytes": image.get("bytes"),
+                "_image_data_url": image.get("data_url"),
+            }
+
+        def balance_of(agent_id: str) -> Dict[str, Any]:
+            key = str(agent_id or "").strip()
+            if key not in self._agent_ids:
+                return {"ok": False, "error": "unknown_agent"}
+            value = self._economy_balance_value(key)
+            if value is None:
+                return {"ok": False, "error": "balance_unavailable"}
+            return {
+                "ok": True,
+                "agent_id": key,
+                "balance": value,
+                "currency": self._economy_currency(),
+            }
+
+        def transfer(
+            agent_id: str, to_agent: str, amount: float, reason: str = "",
+        ) -> Dict[str, Any]:
+            economy = getattr(self.rt, "economy", None)
+            if economy is None or not callable(
+                    getattr(economy, "transfer", None)):
+                return {"ok": False, "error": "economy_unavailable"}
+            unavailable = self._life_agent_unavailable_reason(agent_id)
+            if unavailable:
+                return {"ok": False, "error": unavailable,
+                        "message": unavailable}
+            unavailable = self._life_agent_unavailable_reason(to_agent)
+            if unavailable:
+                return {"ok": False, "error": unavailable,
+                        "message": unavailable}
+            try:
+                tx = economy.transfer(
+                    from_agent_id=agent_id,
+                    to_agent_id=to_agent,
+                    amount=amount,
+                    reason=str(reason or "life_transfer"),
+                )
+            except Exception as exc:                          # noqa: BLE001
+                message = str(exc)
+                return {
+                    "ok": False,
+                    "error": message,
+                    "message": message,
+                    "code": type(exc).__name__,
+                }
+            tx_id = getattr(tx, "tx_id", "")
+            if not tx_id and isinstance(tx, Mapping):
+                tx_id = tx.get("tx_id", "")
+            tx_amount = getattr(tx, "amount", amount)
+            if tx_amount is None and isinstance(tx, Mapping):
+                tx_amount = tx.get("amount", amount)
+            return {
+                "ok": True,
+                "tx_id": str(tx_id or ""),
+                "to": to_agent,
+                "amount": float(tx_amount),
+                "balance": self._economy_balance_value(agent_id),
+                "currency": self._economy_currency(),
+            }
+
         return LifeTools(
             short_term_render=short_term_render,
             long_term_render=long_term_render,
@@ -5135,6 +6622,23 @@ class AIEOSController:
             long_term_search=long_term_search,
             long_term_read=long_term_read,
             long_term_consolidate=long_term_consolidate,
+            forum_list=forum_list,
+            forum_read=forum_read,
+            forum_thread_create=forum_thread_create,
+            forum_post=forum_post,
+            discussion_context=discussion_context,
+            discussion_ack=discussion_ack,
+            discussion_list=discussion_list,
+            discussion_read=discussion_read,
+            discussion_post=discussion_post,
+            discussion_create=discussion_create,
+            discussion_wake_set=discussion_wake_set,
+            discussion_wake_cancel=discussion_wake_cancel,
+            project_list=project_list,
+            project_read=project_read,
+            project_read_image=project_read_image,
+            balance_of=balance_of,
+            transfer=transfer,
         )
 
     def _init_life_wake(self) -> None:
@@ -5142,16 +6646,15 @@ class AIEOSController:
         if self._life_wake is not None:
             return
         resolved = getattr(self.rt, "resolved_config", None)
-        if resolved is None:
-            return
         enabled = [
             aid for aid in self._agent_ids
             if aid != self.front_agent and self._life_policy(aid).enabled
         ]
-        if not enabled:
+        # 普通 life 唤醒要求至少一个 Agent opt-in；开启统一闹钟时
+        # 仍需统一唤醒服务来执行讨论闹钟（即使所有 Agent 都关了 life）。
+        if not enabled and not self.alarms_enabled:
             return
-        communication = getattr(self.rt, "communication", None)
-        if communication is None:
+        if resolved is None and not self.alarms_enabled:
             return
         turn = LifeTurnRuntime(
             agent_lookup=self._agent,
@@ -5160,7 +6663,10 @@ class AIEOSController:
             agent_exists_fn=lambda aid: aid in self._agent_ids,
             agent_unavailable_reason_fn=self._life_agent_unavailable_reason,
             system_prompt_fn=self._life_system_prompt,
+            world_prompt_fn=self._world_system_prompt,
+            agent_thinking_fn=self._thinking_for_agent,
             tools=self._life_tools(),
+            cancel_check_fn=self._life_turn_cancel_reason,
         )
         self._life_wake = LifeWakeService(
             policy_fn=self._life_policy,
@@ -5178,6 +6684,8 @@ class AIEOSController:
                 self.alarm_service.store if self.alarm_service else None),
             disabled_fn=lambda aid: (
                 aid in self.disabled_agents or aid in self.archived_agents),
+            alarm_precheck_fn=self._alarm_precheck,
+            wake_pool=self._ensure_wake_pool(),
         )
         self._life_wake.start()
 
@@ -5185,13 +6693,92 @@ class AIEOSController:
         if self._life_wake is None:
             return
         handler = LifeAlarmWakeupHandler(self._life_wake)
+        # 讨论唤醒对未开启 life.enabled 的参与者也可用（由 run_alarm 区分 kind）；
+        # 因此只要统一 LifeWakeService 存在，就给所有非 Front Agent 注册。
         for agent_id in self._agent_ids:
             if agent_id == self.front_agent:
                 continue
-            policy = self._life_policy(agent_id)
-            if not policy.enabled or not policy.wake_on_alarm:
+            if agent_id in self.disabled_agents or agent_id in self.archived_agents:
                 continue
             self._alarm_dispatcher.register(agent_id, handler)
+
+    def _sync_life_cycle_alarms(self) -> None:
+        """为开启生活层唤醒的 Agent 确保一个循环闹钟（kind=life_cycle）。"""
+        if self.alarm_service is None:
+            return
+        store = self.alarm_service.store
+        desired: Dict[str, int] = {}
+        for agent_id in self._agent_ids:
+            if agent_id == self.front_agent:
+                continue
+            if (agent_id in self.disabled_agents
+                    or agent_id in self.archived_agents):
+                continue
+            policy = self._life_policy(agent_id)
+            if not policy.enabled:
+                continue
+            interval = int(getattr(policy, "cycle_interval_seconds", 0) or 0)
+            if interval <= 0:
+                continue
+            desired[agent_id] = max(
+                60, interval, int(self.alarm_min_interval_seconds))
+        existing = store.list_active_by_kind("life_cycle")
+        by_agent: Dict[str, List[Any]] = {}
+        for alarm in existing:
+            by_agent.setdefault(alarm.agent_id, []).append(alarm)
+        for agent_id, interval in desired.items():
+            alarms = by_agent.get(agent_id, [])
+            keep = next(
+                (item for item in alarms
+                 if item.schedule_kind == "every"
+                 and int(item.interval_seconds or 0) == interval
+                 and item.status == "ACTIVE"),
+                None)
+            for item in alarms:
+                if keep is not None and item.alarm_id == keep.alarm_id:
+                    continue
+                try:
+                    store.cancel(agent_id, item.alarm_id)
+                except Exception:                             # noqa: BLE001
+                    pass
+            if keep is not None:
+                # 旧版本创建的活动闹钟可能带引导式指令；同步为纯状态描述。
+                if (keep.reason != LIFE_CYCLE_REASON
+                        or keep.instruction != LIFE_CYCLE_INSTRUCTION):
+                    try:
+                        store.update_content(
+                            keep.alarm_id,
+                            reason=LIFE_CYCLE_REASON,
+                            instruction=LIFE_CYCLE_INSTRUCTION,
+                        )
+                    except Exception:                         # noqa: BLE001
+                        logger.warning(
+                            "更新生活层循环闹钟失败：%s",
+                            agent_id, exc_info=True)
+                continue
+            try:
+                self.alarm_service.create(
+                    agent_id=agent_id,
+                    reason=LIFE_CYCLE_REASON,
+                    instruction=LIFE_CYCLE_INSTRUCTION,
+                    schedule="every",
+                    interval_seconds=interval,
+                    dedupe_key=f"system:life_cycle:{agent_id}",
+                    created_by="system",
+                    kind="life_cycle",
+                )
+            except Exception:                                 # noqa: BLE001
+                logger.warning(
+                    "创建生活层循环闹钟失败：%s", agent_id, exc_info=True)
+        # 不再需要循环闹钟的 Agent：清理旧闹钟。
+        for agent_id, alarms in by_agent.items():
+            if agent_id in desired:
+                continue
+            for item in alarms:
+                try:
+                    store.cancel(agent_id, item.alarm_id)
+                except Exception:                             # noqa: BLE001
+                    pass
 
     def _life_agent_unavailable_reason(self, agent_id: str) -> str:
         key = str(agent_id or "").strip()
@@ -5209,6 +6796,11 @@ class AIEOSController:
             return str(resolved.agent(agent_id).system_prompt or "")
         except Exception:                                     # noqa: BLE001
             return ""
+
+    def _world_system_prompt(self, agent_id: str = "") -> str:
+        """所有 Agent 共享的统一最高层世界提示词（system.world_prompt）。"""
+        return world_prompt_from_config(
+            getattr(self.rt, "resolved_config", None))
 
     def _life_pi_bridge(self, agent_id: str) -> Any:
         service = self._pi_inbox_service
@@ -5375,11 +6967,7 @@ class AIEOSController:
     def _run_front_wakeup(self, job: WorkJob) -> WakeupResult:
         prompt_log.bind_job(job.job_id)
         try:
-            front = self._front_runtime(
-                "",
-                llm_session_scope=alarm_scope(
-                    job.wakeup_id, agent_id=self.front_agent),
-            )
+            front = self._front_runtime("")
             if front is None:
                 self._fail(job, "Front Agent 没有可用的 Brain")
                 return WakeupResult(
@@ -5560,7 +7148,7 @@ class AIEOSController:
         offset: Any = None,
         limit: Any = None,
     ) -> Dict[str, Any]:
-        """Front 只读一个 Task Workspace 文件；不创建 Task、不读宿主路径。
+        """Front 只读 Task 工作目录中的一个文件；不创建 Task。
 
         `start_line` / `max_lines` 的**单位是行**；`offset` / `limit`
         仅保留为旧别名，新 prompt 不再使用。
@@ -5709,6 +7297,9 @@ class AIEOSController:
         if self.alarm_service is not None:
             self.alarm_service.stop()
             self.alarm_service = None
+        if self._wake_pool is not None:
+            self._wake_pool.shutdown(wait=False)
+            self._wake_pool = None
         if self._pi_inbox_service is not None:
             self._pi_inbox_service.stop_all()
             self._pi_inbox_service = None

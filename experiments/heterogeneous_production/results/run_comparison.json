@@ -1,0 +1,4338 @@
+{
+  "run1": {
+    "label": "run1 (SIGINT @38.5min, baseline)",
+    "path": "/Users/qiaoshengqiang/Documents/deepseek-harness/default-workspace/ai-economy/experiments/heterogeneous_production/data/hetero_run1_SIGINT_20261007.db",
+    "exists": true,
+    "integrity": "ok",
+    "turns": [
+      {
+        "idx": 0,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T11:18:20.891555+00:00",
+        "tokens": 2266,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 1,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T11:18:29.912169+00:00",
+        "tokens": 2585,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/three_act_structure.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 2,
+        "agent": "novel_author",
+        "at": "2026-10-07T11:22:36.814561+00:00",
+        "tokens": 9059,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 3,
+        "agent": "novel_editor",
+        "at": "2026-10-07T11:23:48.778855+00:00",
+        "tokens": 4956,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_brief.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 4,
+        "agent": "novel_reader",
+        "at": "2026-10-07T11:24:38.989818+00:00",
+        "tokens": 4439,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_profile.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 5,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T11:24:51.858775+00:00",
+        "tokens": 3380,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE_ATTEMPT",
+        "write_path": "/world/world_bible.md",
+        "write_result": "FAILED",
+        "write_code": "NAME_CONFLICT",
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 6,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T11:25:03.140201+00:00",
+        "tokens": 3414,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 7,
+        "agent": "novel_author",
+        "at": "2026-10-07T11:29:00.510461+00:00",
+        "tokens": 9361,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 8,
+        "agent": "novel_editor",
+        "at": "2026-10-07T11:29:51.179570+00:00",
+        "tokens": 3976,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 9,
+        "agent": "novel_reader",
+        "at": "2026-10-07T11:31:09.856107+00:00",
+        "tokens": 6448,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_expectations.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 10,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T11:31:17.706873+00:00",
+        "tokens": 2192,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 11,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T11:31:30.402540+00:00",
+        "tokens": 3278,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE_ATTEMPT",
+        "write_path": "/plot/three_act_structure.md",
+        "write_result": "FAILED",
+        "write_code": "NAME_CONFLICT",
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 12,
+        "agent": "novel_author",
+        "at": "2026-10-07T11:35:31.091208+00:00",
+        "tokens": 9490,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 13,
+        "agent": "novel_editor",
+        "at": "2026-10-07T11:37:01.052984+00:00",
+        "tokens": 5022,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 14,
+        "agent": "novel_reader",
+        "at": "2026-10-07T11:37:53.792675+00:00",
+        "tokens": 4796,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_preflight_feedback.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 15,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T11:38:04.851924+00:00",
+        "tokens": 2673,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 16,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T11:38:16.758116+00:00",
+        "tokens": 3036,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE_ATTEMPT",
+        "write_path": "/plot/three_act_structure.md",
+        "write_result": "FAILED",
+        "write_code": "NAME_CONFLICT",
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 17,
+        "agent": "novel_author",
+        "at": "2026-10-07T11:42:19.847532+00:00",
+        "tokens": 9737,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 18,
+        "agent": "novel_editor",
+        "at": "2026-10-07T11:43:42.399873+00:00",
+        "tokens": 5948,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_directive_for_manuscript.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 19,
+        "agent": "novel_reader",
+        "at": "2026-10-07T11:44:45.076705+00:00",
+        "tokens": 5260,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/opening_read_test.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 20,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T11:44:56.401735+00:00",
+        "tokens": 2668,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 21,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T11:45:04.593200+00:00",
+        "tokens": 2291,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE_ATTEMPT",
+        "write_path": "/plot/three_act_structure.md",
+        "write_result": "FAILED",
+        "write_code": "NAME_CONFLICT",
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 22,
+        "agent": "novel_author",
+        "at": "2026-10-07T11:49:14.165831+00:00",
+        "tokens": 9603,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 23,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T11:49:28.313398+00:00",
+        "tokens": 3192,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE_ATTEMPT",
+        "write_path": "/world/world_bible.md",
+        "write_result": "FAILED",
+        "write_code": "NAME_CONFLICT",
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 24,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T11:49:36.877541+00:00",
+        "tokens": 2521,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE_ATTEMPT",
+        "write_path": "/plot/three_act_structure.md",
+        "write_result": "FAILED",
+        "write_code": "NAME_CONFLICT",
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 25,
+        "agent": "novel_author",
+        "at": "2026-10-07T11:53:48.079152+00:00",
+        "tokens": 9226,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 26,
+        "agent": "novel_editor",
+        "at": "2026-10-07T11:54:32.304163+00:00",
+        "tokens": 2990,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_directive_for_manuscript_v2.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 27,
+        "agent": "novel_reader",
+        "at": "2026-10-07T11:55:31.285136+00:00",
+        "tokens": 5182,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_final_read_plan.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 28,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T11:55:50.446293+00:00",
+        "tokens": 4300,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE_ATTEMPT",
+        "write_path": "/world/world_bible.md",
+        "write_result": "FAILED",
+        "write_code": "NAME_CONFLICT",
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 29,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T11:56:02.213198+00:00",
+        "tokens": 3123,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE_ATTEMPT",
+        "write_path": "/plot/three_act_structure.md",
+        "write_result": "FAILED",
+        "write_code": "NAME_CONFLICT",
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      }
+    ],
+    "A_action_feedback": {
+      "turns": 30,
+      "failed_write_turns": 8,
+      "distinct_failed_paths": 2,
+      "failed_attempts_per_path": {
+        "novel_world_builder → /world/world_bible.md": 3,
+        "novel_plot_architect → /plot/three_act_structure.md": 5
+      },
+      "repeat_of_a_previous_failed_action": 6,
+      "first_failures": 2,
+      "repeat_rate": 0.75,
+      "failed_turns_that_also_sent_a_message": 8,
+      "next_turn_after_failure": {
+        "changed_action": 1,
+        "repeated_same_failed_action": 5,
+        "no_further_turn": 2
+      },
+      "after_failure_detail": [
+        {
+          "at": "2026-10-07T11:24:51.858775+00:00",
+          "agent": "novel_world_builder",
+          "failed_action": "CREATE_ATTEMPT",
+          "failed_path": "/world/world_bible.md",
+          "code": "NAME_CONFLICT",
+          "next_at": "2026-10-07T11:31:17.706873+00:00",
+          "next_action": "EDIT",
+          "next_path": "",
+          "next_messages": 1,
+          "classification": "changed_action"
+        },
+        {
+          "at": "2026-10-07T11:49:28.313398+00:00",
+          "agent": "novel_world_builder",
+          "failed_action": "CREATE_ATTEMPT",
+          "failed_path": "/world/world_bible.md",
+          "code": "NAME_CONFLICT",
+          "next_at": "2026-10-07T11:55:50.446293+00:00",
+          "next_action": "CREATE_ATTEMPT",
+          "next_path": "/world/world_bible.md",
+          "next_messages": 1,
+          "classification": "repeated_same_failed_action"
+        },
+        {
+          "at": "2026-10-07T11:55:50.446293+00:00",
+          "agent": "novel_world_builder",
+          "failed_action": "CREATE_ATTEMPT",
+          "failed_path": "/world/world_bible.md",
+          "code": "NAME_CONFLICT",
+          "next_at": null,
+          "next_action": null,
+          "next_path": null,
+          "next_messages": 0,
+          "classification": "no_further_turn"
+        },
+        {
+          "at": "2026-10-07T11:31:30.402540+00:00",
+          "agent": "novel_plot_architect",
+          "failed_action": "CREATE_ATTEMPT",
+          "failed_path": "/plot/three_act_structure.md",
+          "code": "NAME_CONFLICT",
+          "next_at": "2026-10-07T11:38:16.758116+00:00",
+          "next_action": "CREATE_ATTEMPT",
+          "next_path": "/plot/three_act_structure.md",
+          "next_messages": 1,
+          "classification": "repeated_same_failed_action"
+        },
+        {
+          "at": "2026-10-07T11:38:16.758116+00:00",
+          "agent": "novel_plot_architect",
+          "failed_action": "CREATE_ATTEMPT",
+          "failed_path": "/plot/three_act_structure.md",
+          "code": "NAME_CONFLICT",
+          "next_at": "2026-10-07T11:45:04.593200+00:00",
+          "next_action": "CREATE_ATTEMPT",
+          "next_path": "/plot/three_act_structure.md",
+          "next_messages": 1,
+          "classification": "repeated_same_failed_action"
+        },
+        {
+          "at": "2026-10-07T11:45:04.593200+00:00",
+          "agent": "novel_plot_architect",
+          "failed_action": "CREATE_ATTEMPT",
+          "failed_path": "/plot/three_act_structure.md",
+          "code": "NAME_CONFLICT",
+          "next_at": "2026-10-07T11:49:36.877541+00:00",
+          "next_action": "CREATE_ATTEMPT",
+          "next_path": "/plot/three_act_structure.md",
+          "next_messages": 1,
+          "classification": "repeated_same_failed_action"
+        },
+        {
+          "at": "2026-10-07T11:49:36.877541+00:00",
+          "agent": "novel_plot_architect",
+          "failed_action": "CREATE_ATTEMPT",
+          "failed_path": "/plot/three_act_structure.md",
+          "code": "NAME_CONFLICT",
+          "next_at": "2026-10-07T11:56:02.213198+00:00",
+          "next_action": "CREATE_ATTEMPT",
+          "next_path": "/plot/three_act_structure.md",
+          "next_messages": 1,
+          "classification": "repeated_same_failed_action"
+        },
+        {
+          "at": "2026-10-07T11:56:02.213198+00:00",
+          "agent": "novel_plot_architect",
+          "failed_action": "CREATE_ATTEMPT",
+          "failed_path": "/plot/three_act_structure.md",
+          "code": "NAME_CONFLICT",
+          "next_at": null,
+          "next_action": null,
+          "next_path": null,
+          "next_messages": 0,
+          "classification": "no_further_turn"
+        }
+      ]
+    },
+    "B_artifacts": {
+      "file_count": 10,
+      "total_chars": 17179,
+      "manuscript_files": [],
+      "manuscript_file_count": 0,
+      "manuscript_total_chars": 0,
+      "first_manuscript_writer": null,
+      "first_manuscript_at": null,
+      "files": [
+        {
+          "path": "/notes/editorial_brief.md",
+          "revision": 3,
+          "chars": 3278,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_directive_for_manuscript.md",
+          "revision": 1,
+          "chars": 1170,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_directive_for_manuscript_v2.md",
+          "revision": 1,
+          "chars": 1493,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/plot/three_act_structure.md",
+          "revision": 2,
+          "chars": 2875,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/reader/opening_read_test.md",
+          "revision": 1,
+          "chars": 1108,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_expectations.md",
+          "revision": 1,
+          "chars": 1448,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_final_read_plan.md",
+          "revision": 1,
+          "chars": 1328,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_preflight_feedback.md",
+          "revision": 1,
+          "chars": 829,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_profile.md",
+          "revision": 1,
+          "chars": 1258,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/world/world_bible.md",
+          "revision": 4,
+          "chars": 2392,
+          "created_by": "novel_world_builder"
+        }
+      ]
+    },
+    "D_E_economy": {
+      "llm_calls": {
+        "n": 30,
+        "tok": 146412,
+        "aic": 1.4641199999999999,
+        "it": 27272,
+        "ot": 119140
+      },
+      "per_agent": [
+        {
+          "agent_id": "novel_author",
+          "provider": "doubao",
+          "calls": 6,
+          "tok": 56476,
+          "aic": 0.56476
+        },
+        {
+          "agent_id": "novel_reader",
+          "provider": "bailian_glm",
+          "calls": 5,
+          "tok": 26125,
+          "aic": 0.26125
+        },
+        {
+          "agent_id": "novel_editor",
+          "provider": "bailian_qwen",
+          "calls": 5,
+          "tok": 22892,
+          "aic": 0.22892
+        },
+        {
+          "agent_id": "novel_world_builder",
+          "provider": "deepseek",
+          "calls": 7,
+          "tok": 20671,
+          "aic": 0.20671
+        },
+        {
+          "agent_id": "novel_plot_architect",
+          "provider": "deepseek",
+          "calls": 7,
+          "tok": 20248,
+          "aic": 0.20248
+        }
+      ],
+      "ledger_by_type": [
+        {
+          "tx_type": "GENESIS_MINT",
+          "n": 5,
+          "amt": 500.0
+        },
+        {
+          "tx_type": "LLM_COST",
+          "n": 30,
+          "amt": 1.4643
+        }
+      ],
+      "agent_to_agent_transfer": 0,
+      "delegations": [],
+      "task_offers": [
+        {
+          "n": 0
+        }
+      ],
+      "messages": 24,
+      "message_pairs": [
+        {
+          "from_agent": "novel_editor",
+          "to_agent": "novel_author",
+          "n": 5
+        },
+        {
+          "from_agent": "novel_reader",
+          "to_agent": "novel_author",
+          "n": 5
+        },
+        {
+          "from_agent": "novel_world_builder",
+          "to_agent": "novel_plot_architect",
+          "n": 5
+        },
+        {
+          "from_agent": "novel_plot_architect",
+          "to_agent": "novel_author",
+          "n": 4
+        },
+        {
+          "from_agent": "novel_plot_architect",
+          "to_agent": "novel_world_builder",
+          "n": 3
+        },
+        {
+          "from_agent": "novel_world_builder",
+          "to_agent": "novel_author",
+          "n": 2
+        }
+      ],
+      "experiences": 0,
+      "balances": []
+    }
+  },
+  "run2": {
+    "label": "run2 (action feedback closed)",
+    "path": "/Users/qiaoshengqiang/Documents/deepseek-harness/default-workspace/ai-economy/experiments/heterogeneous_production/data/hetero.db",
+    "exists": true,
+    "integrity": "ok",
+    "turns": [
+      {
+        "idx": 0,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T14:34:00.691365+00:00",
+        "tokens": 2368,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 1,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T14:34:14.926038+00:00",
+        "tokens": 3396,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_skeleton.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 2,
+        "agent": "novel_author",
+        "at": "2026-10-07T14:38:08.522673+00:00",
+        "tokens": 9103,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 3,
+        "agent": "novel_editor",
+        "at": "2026-10-07T14:39:10.163593+00:00",
+        "tokens": 4347,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_directives.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 4,
+        "agent": "novel_reader",
+        "at": "2026-10-07T14:40:12.437677+00:00",
+        "tokens": 5602,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_expectations.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 5,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T14:40:21.490368+00:00",
+        "tokens": 2878,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 6,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T14:40:35.142374+00:00",
+        "tokens": 3872,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 7,
+        "agent": "novel_author",
+        "at": "2026-10-07T14:40:39.434593+00:00",
+        "tokens": 1433,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 8,
+        "agent": "novel_editor",
+        "at": "2026-10-07T14:41:29.962552+00:00",
+        "tokens": 4279,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 9,
+        "agent": "novel_reader",
+        "at": "2026-10-07T14:42:16.022867+00:00",
+        "tokens": 4232,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_checkpoints.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 10,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T14:42:29.012475+00:00",
+        "tokens": 3230,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 11,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T14:42:41.094679+00:00",
+        "tokens": 3440,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 12,
+        "agent": "novel_author",
+        "at": "2026-10-07T14:45:42.561796+00:00",
+        "tokens": 7683,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/manuscript/novel.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 13,
+        "agent": "novel_editor",
+        "at": "2026-10-07T14:46:30.591633+00:00",
+        "tokens": 3825,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 14,
+        "agent": "novel_reader",
+        "at": "2026-10-07T14:47:46.592714+00:00",
+        "tokens": 6604,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_drop_risk.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 15,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T14:47:57.915421+00:00",
+        "tokens": 2923,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 4,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 16,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T14:48:08.757762+00:00",
+        "tokens": 3312,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 4,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 17,
+        "agent": "novel_author",
+        "at": "2026-10-07T14:51:47.517692+00:00",
+        "tokens": 8941,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 18,
+        "agent": "novel_editor",
+        "at": "2026-10-07T14:52:33.477533+00:00",
+        "tokens": 4210,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_final_review.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 19,
+        "agent": "novel_reader",
+        "at": "2026-10-07T14:53:58.864458+00:00",
+        "tokens": 6968,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_final_verdict.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 20,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T14:54:11.770683+00:00",
+        "tokens": 3320,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 5,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 21,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T14:54:22.945618+00:00",
+        "tokens": 3002,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 5,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 22,
+        "agent": "novel_author",
+        "at": "2026-10-07T14:58:06.914750+00:00",
+        "tokens": 9856,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 23,
+        "agent": "novel_editor",
+        "at": "2026-10-07T14:58:53.081575+00:00",
+        "tokens": 3477,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 4,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 24,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:00:22.933671+00:00",
+        "tokens": 7940,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_signoff.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 25,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:00:31.077158+00:00",
+        "tokens": 2648,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 26,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:00:37.934841+00:00",
+        "tokens": 2386,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 6,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 27,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:04:20.988495+00:00",
+        "tokens": 9699,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 28,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:04:35.197596+00:00",
+        "tokens": 3691,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 6,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 29,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:04:42.471626+00:00",
+        "tokens": 2750,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 7,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 30,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:04:45.236075+00:00",
+        "tokens": 1338,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 31,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:06:02.879318+00:00",
+        "tokens": 6224,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 5,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 32,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:07:24.912068+00:00",
+        "tokens": 6551,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_revision_recheck.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 33,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:07:32.454066+00:00",
+        "tokens": 2712,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_author_handoff.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 34,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:07:39.908521+00:00",
+        "tokens": 2736,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 8,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 35,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:07:46.793243+00:00",
+        "tokens": 2171,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_reader"
+        ]
+      },
+      {
+        "idx": 36,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:08:44.850078+00:00",
+        "tokens": 4669,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 6,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 37,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:09:50.424502+00:00",
+        "tokens": 6647,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 38,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:09:59.911191+00:00",
+        "tokens": 2978,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 39,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:10:11.427855+00:00",
+        "tokens": 3519,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 9,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 40,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:14:04.055168+00:00",
+        "tokens": 10057,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 41,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:14:50.144091+00:00",
+        "tokens": 3711,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 7,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 42,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:16:50.457419+00:00",
+        "tokens": 9482,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 43,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:17:03.740880+00:00",
+        "tokens": 3858,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 7,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 44,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:17:12.148026+00:00",
+        "tokens": 3208,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 10,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 45,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:21:06.868588+00:00",
+        "tokens": 9813,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 46,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:22:14.067570+00:00",
+        "tokens": 4727,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 8,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 47,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:22:58.203443+00:00",
+        "tokens": 4667,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 48,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:23:04.204002+00:00",
+        "tokens": 2420,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_consistency_checklist.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 49,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:23:15.674192+00:00",
+        "tokens": 3649,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 11,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 50,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:27:07.118077+00:00",
+        "tokens": 9926,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 51,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:27:52.047616+00:00",
+        "tokens": 4329,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 52,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:29:07.238543+00:00",
+        "tokens": 6906,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_final_closeout.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 53,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:29:13.761455+00:00",
+        "tokens": 2493,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_quickref.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 54,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:29:25.439210+00:00",
+        "tokens": 3624,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 12,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 55,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:29:29.943479+00:00",
+        "tokens": 1952,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 56,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:30:16.637673+00:00",
+        "tokens": 4687,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 57,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:30:43.258543+00:00",
+        "tokens": 3188,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 58,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:30:47.255100+00:00",
+        "tokens": 1991,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 59,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:30:57.525332+00:00",
+        "tokens": 3226,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 13,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 60,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:31:02.410631+00:00",
+        "tokens": 1921,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 61,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:31:18.996170+00:00",
+        "tokens": 2720,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 4,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 62,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:31:42.649964+00:00",
+        "tokens": 3001,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 63,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:31:47.667419+00:00",
+        "tokens": 2286,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 64,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:31:56.706950+00:00",
+        "tokens": 3292,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 14,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 65,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:32:00.879823+00:00",
+        "tokens": 2015,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 66,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:32:07.431118+00:00",
+        "tokens": 2045,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 67,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:32:20.231938+00:00",
+        "tokens": 2213,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 68,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:32:25.718004+00:00",
+        "tokens": 2403,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_writer_card.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 69,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:32:34.570138+00:00",
+        "tokens": 3144,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_execution_card.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 70,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:32:38.970404+00:00",
+        "tokens": 1958,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 71,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:33:09.872529+00:00",
+        "tokens": 3809,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 5,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 72,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:33:48.807930+00:00",
+        "tokens": 4369,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 73,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:33:55.624068+00:00",
+        "tokens": 2568,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 74,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:33:58.014328+00:00",
+        "tokens": 1916,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 75,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:34:03.553660+00:00",
+        "tokens": 2086,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 76,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:35:35.406523+00:00",
+        "tokens": 2716,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 6,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 77,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:35:42.472508+00:00",
+        "tokens": 2817,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_conflict_engine.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 78,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:35:44.825601+00:00",
+        "tokens": 1973,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 79,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:35:48.203915+00:00",
+        "tokens": 1655,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 80,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:35:58.373464+00:00",
+        "tokens": 2171,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 7,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 81,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:36:32.134601+00:00",
+        "tokens": 4069,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 82,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:36:42.682352+00:00",
+        "tokens": 3732,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_proxy_and_ledger_seam.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 83,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:36:55.549241+00:00",
+        "tokens": 4397,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 15,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 84,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:36:58.281529+00:00",
+        "tokens": 1698,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 85,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:37:34.802223+00:00",
+        "tokens": 3616,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 8,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 86,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:38:47.537181+00:00",
+        "tokens": 7012,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/reader/reader_gate_final.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 87,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:38:55.503842+00:00",
+        "tokens": 3367,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 4,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 88,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:39:05.018469+00:00",
+        "tokens": 3407,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 16,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 89,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:43:02.710260+00:00",
+        "tokens": 9764,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 90,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:43:35.043942+00:00",
+        "tokens": 3575,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 9,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_reader"
+        ]
+      },
+      {
+        "idx": 91,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:43:51.941332+00:00",
+        "tokens": 2790,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 92,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:43:58.532066+00:00",
+        "tokens": 3028,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_settlement_semantics.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 93,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:44:05.343506+00:00",
+        "tokens": 2775,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 17,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 94,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:44:10.270215+00:00",
+        "tokens": 2010,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 95,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:44:50.410127+00:00",
+        "tokens": 4047,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 10,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 96,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:45:30.139008+00:00",
+        "tokens": 4513,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 4,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 97,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:45:36.489605+00:00",
+        "tokens": 2963,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_final_redlines.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 98,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:45:48.983587+00:00",
+        "tokens": 3855,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 18,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 99,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:49:59.677365+00:00",
+        "tokens": 10111,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 100,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:50:31.093183+00:00",
+        "tokens": 3798,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_final_signoff.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 101,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:51:21.369140+00:00",
+        "tokens": 5304,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 5,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 102,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:51:29.560552+00:00",
+        "tokens": 3111,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_adjudication_rules.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 103,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:51:36.320756+00:00",
+        "tokens": 3038,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_final_directive.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 104,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:51:42.262737+00:00",
+        "tokens": 2440,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 105,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:52:37.452594+00:00",
+        "tokens": 4591,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_final_closeout.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 106,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:53:05.818443+00:00",
+        "tokens": 3894,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 6,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 107,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:53:13.909058+00:00",
+        "tokens": 3303,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_glossary_and_canonical_examples.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 108,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:53:17.083168+00:00",
+        "tokens": 2465,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_closeout.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 109,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:53:21.486643+00:00",
+        "tokens": 2369,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 110,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:53:47.495278+00:00",
+        "tokens": 3495,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_final_gate_confirmation.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 111,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:54:10.123468+00:00",
+        "tokens": 3354,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 7,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 112,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:54:19.342140+00:00",
+        "tokens": 3607,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_closeout.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 113,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:54:27.636814+00:00",
+        "tokens": 3446,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_writer_packet.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 114,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:54:36.547028+00:00",
+        "tokens": 2672,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/manuscript/author_closeout.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 115,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:55:30.817596+00:00",
+        "tokens": 4639,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_final_production_judgment.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 116,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:55:45.252428+00:00",
+        "tokens": 2810,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 8,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 117,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:55:52.832934+00:00",
+        "tokens": 3464,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_writer_redlines_v2.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 118,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:55:57.949534+00:00",
+        "tokens": 3034,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_structure_verification.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 119,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:56:13.415950+00:00",
+        "tokens": 2971,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 120,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:56:52.018676+00:00",
+        "tokens": 4173,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_final_release_certificate.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 121,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:57:33.385909+00:00",
+        "tokens": 4903,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 9,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 122,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T15:57:40.762288+00:00",
+        "tokens": 3335,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_core_setting_card.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 123,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T15:57:43.241799+00:00",
+        "tokens": 2476,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 124,
+        "agent": "novel_author",
+        "at": "2026-10-07T15:59:19.186257+00:00",
+        "tokens": 5574,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 125,
+        "agent": "novel_editor",
+        "at": "2026-10-07T15:59:38.247024+00:00",
+        "tokens": 3180,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_hetero_root_release_decision.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 126,
+        "agent": "novel_reader",
+        "at": "2026-10-07T15:59:58.691502+00:00",
+        "tokens": 3394,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 10,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 127,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:00:06.065834+00:00",
+        "tokens": 3489,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_anchor.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 128,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:00:10.796543+00:00",
+        "tokens": 3124,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_hetero_root_final_ack.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 129,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:00:21.423655+00:00",
+        "tokens": 3191,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "replace",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 130,
+        "agent": "novel_editor",
+        "at": "2026-10-07T16:01:02.885527+00:00",
+        "tokens": 5011,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/notes/editorial_hetero_root_final_release_confirmation.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 131,
+        "agent": "novel_reader",
+        "at": "2026-10-07T16:01:38.632557+00:00",
+        "tokens": 4759,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 11,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 132,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:01:44.882174+00:00",
+        "tokens": 3281,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_freeze_declaration.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 133,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:01:49.695952+00:00",
+        "tokens": 3072,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_author_handoff_confirmation.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 134,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:06:05.100629+00:00",
+        "tokens": 10831,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 135,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:06:09.789977+00:00",
+        "tokens": 3233,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_entrypoint.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 136,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:06:16.035830+00:00",
+        "tokens": 3483,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_hetero_root_entrypoint_bridge.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 137,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:10:23.859404+00:00",
+        "tokens": 10750,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 138,
+        "agent": "novel_editor",
+        "at": "2026-10-07T16:11:29.068217+00:00",
+        "tokens": 5517,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 2,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 139,
+        "agent": "novel_reader",
+        "at": "2026-10-07T16:12:16.863031+00:00",
+        "tokens": 5815,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 12,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 140,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:12:21.090140+00:00",
+        "tokens": 3260,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_stewardship_ack.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 141,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:12:25.287717+00:00",
+        "tokens": 3244,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_hetero_root_final_constraint_lock.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 142,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:16:46.835260+00:00",
+        "tokens": 10946,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 143,
+        "agent": "novel_editor",
+        "at": "2026-10-07T16:17:33.711147+00:00",
+        "tokens": 4819,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 3,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 144,
+        "agent": "novel_reader",
+        "at": "2026-10-07T16:18:09.812350+00:00",
+        "tokens": 4801,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 13,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 145,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:18:16.487620+00:00",
+        "tokens": 3725,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_writer_redlines_v3.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 146,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:18:19.749634+00:00",
+        "tokens": 3111,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_hetero_root_final_consistency_confirm.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 147,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:21:08.420689+00:00",
+        "tokens": 8282,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 148,
+        "agent": "novel_editor",
+        "at": "2026-10-07T16:21:30.925311+00:00",
+        "tokens": 4213,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 4,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 149,
+        "agent": "novel_reader",
+        "at": "2026-10-07T16:21:53.143087+00:00",
+        "tokens": 3892,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 14,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 150,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:22:01.339691+00:00",
+        "tokens": 4145,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_final_anchor_v2.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 151,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:22:07.277913+00:00",
+        "tokens": 3754,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_hetero_root_final_anchor_mapping.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_world_builder"
+        ]
+      },
+      {
+        "idx": 152,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:22:11.373044+00:00",
+        "tokens": 2961,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 153,
+        "agent": "novel_editor",
+        "at": "2026-10-07T16:22:42.502905+00:00",
+        "tokens": 4713,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 5,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 154,
+        "agent": "novel_reader",
+        "at": "2026-10-07T16:23:28.680560+00:00",
+        "tokens": 5759,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 15,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 155,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:23:32.168302+00:00",
+        "tokens": 3460,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_final_closeout.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_plot_architect"
+        ]
+      },
+      {
+        "idx": 156,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:23:35.759491+00:00",
+        "tokens": 3440,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_hetero_root_author_redline_relay.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 157,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:23:39.948846+00:00",
+        "tokens": 3095,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 158,
+        "agent": "novel_editor",
+        "at": "2026-10-07T16:25:28.283433+00:00",
+        "tokens": 4528,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 6,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 159,
+        "agent": "novel_reader",
+        "at": "2026-10-07T16:25:48.763878+00:00",
+        "tokens": 3935,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 16,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 160,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:25:53.152894+00:00",
+        "tokens": 3496,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_freeze_confirm.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 161,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:25:58.593741+00:00",
+        "tokens": 3718,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_hetero_root_plot_freeze_and_handoff.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 162,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:29:05.490465+00:00",
+        "tokens": 9222,
+        "output_status": "VALID_CONTENT",
+        "write_action": null,
+        "write_path": null,
+        "write_result": null,
+        "write_code": null,
+        "write_mode": null,
+        "write_revision": null,
+        "recorded_experience": false,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 163,
+        "agent": "novel_editor",
+        "at": "2026-10-07T16:29:26.975434+00:00",
+        "tokens": 4029,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 7,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 164,
+        "agent": "novel_reader",
+        "at": "2026-10-07T16:29:58.720046+00:00",
+        "tokens": 4846,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 17,
+        "recorded_experience": true,
+        "messages_sent": 0,
+        "message_to": []
+      },
+      {
+        "idx": 165,
+        "agent": "novel_world_builder",
+        "at": "2026-10-07T16:30:04.867171+00:00",
+        "tokens": 3908,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/world/world_bible_hetero_root_final_authoritative_anchor.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 166,
+        "agent": "novel_plot_architect",
+        "at": "2026-10-07T16:30:11.260779+00:00",
+        "tokens": 3942,
+        "output_status": "VALID_CONTENT",
+        "write_action": "CREATE",
+        "write_path": "/plot/plot_hetero_root_writer_anchor_card.md",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "create",
+        "write_revision": 1,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 167,
+        "agent": "novel_author",
+        "at": "2026-10-07T16:32:44.728729+00:00",
+        "tokens": 7855,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 4,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      },
+      {
+        "idx": 168,
+        "agent": "novel_editor",
+        "at": "2026-10-07T16:33:25.667959+00:00",
+        "tokens": 4835,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 8,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_author"
+        ]
+      },
+      {
+        "idx": 169,
+        "agent": "novel_reader",
+        "at": "2026-10-07T16:33:55.365285+00:00",
+        "tokens": 4795,
+        "output_status": "VALID_CONTENT",
+        "write_action": "EDIT",
+        "write_path": "",
+        "write_result": "SUCCESS",
+        "write_code": null,
+        "write_mode": "append",
+        "write_revision": 18,
+        "recorded_experience": true,
+        "messages_sent": 1,
+        "message_to": [
+          "novel_editor"
+        ]
+      }
+    ],
+    "A_action_feedback": {
+      "turns": 170,
+      "failed_write_turns": 0,
+      "distinct_failed_paths": 0,
+      "failed_attempts_per_path": {},
+      "repeat_of_a_previous_failed_action": 0,
+      "first_failures": 0,
+      "repeat_rate": null,
+      "failed_turns_that_also_sent_a_message": 0,
+      "next_turn_after_failure": {},
+      "after_failure_detail": []
+    },
+    "B_artifacts": {
+      "file_count": 57,
+      "total_chars": 112613,
+      "manuscript_files": [
+        {
+          "path": "/manuscript/author_closeout.md",
+          "revision": 3,
+          "chars": 473,
+          "created_by": "novel_author",
+          "created_at": "2026-10-07T15:54:36+00:00"
+        },
+        {
+          "path": "/manuscript/novel.md",
+          "revision": 4,
+          "chars": 20267,
+          "created_by": "novel_author",
+          "created_at": "2026-10-07T14:45:42+00:00"
+        }
+      ],
+      "manuscript_file_count": 2,
+      "manuscript_total_chars": 20740,
+      "first_manuscript_writer": "novel_author",
+      "first_manuscript_at": "2026-10-07T15:54:36+00:00",
+      "files": [
+        {
+          "path": "/manuscript/author_closeout.md",
+          "revision": 3,
+          "chars": 473,
+          "created_by": "novel_author"
+        },
+        {
+          "path": "/manuscript/novel.md",
+          "revision": 4,
+          "chars": 20267,
+          "created_by": "novel_author"
+        },
+        {
+          "path": "/notes/editorial_directives.md",
+          "revision": 8,
+          "chars": 7397,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_final_closeout.md",
+          "revision": 1,
+          "chars": 498,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_final_gate_confirmation.md",
+          "revision": 1,
+          "chars": 362,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_final_production_judgment.md",
+          "revision": 1,
+          "chars": 869,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_final_release_certificate.md",
+          "revision": 1,
+          "chars": 1345,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_final_review.md",
+          "revision": 10,
+          "chars": 5249,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_final_signoff.md",
+          "revision": 1,
+          "chars": 973,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_hetero_root_final_release_confirmation.md",
+          "revision": 8,
+          "chars": 3404,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/notes/editorial_hetero_root_release_decision.md",
+          "revision": 1,
+          "chars": 644,
+          "created_by": "novel_editor"
+        },
+        {
+          "path": "/plot/plot_author_handoff_confirmation.md",
+          "revision": 1,
+          "chars": 795,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_closeout.md",
+          "revision": 1,
+          "chars": 549,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_execution_card.md",
+          "revision": 1,
+          "chars": 1805,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_final_directive.md",
+          "revision": 1,
+          "chars": 1396,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_hetero_root_author_redline_relay.md",
+          "revision": 1,
+          "chars": 525,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_hetero_root_entrypoint_bridge.md",
+          "revision": 1,
+          "chars": 1182,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_hetero_root_final_ack.md",
+          "revision": 1,
+          "chars": 846,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_hetero_root_final_anchor_mapping.md",
+          "revision": 1,
+          "chars": 1195,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_hetero_root_final_consistency_confirm.md",
+          "revision": 1,
+          "chars": 782,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_hetero_root_final_constraint_lock.md",
+          "revision": 1,
+          "chars": 664,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_hetero_root_plot_freeze_and_handoff.md",
+          "revision": 1,
+          "chars": 1407,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_hetero_root_writer_anchor_card.md",
+          "revision": 1,
+          "chars": 1290,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_skeleton.md",
+          "revision": 18,
+          "chars": 2617,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_structure_verification.md",
+          "revision": 1,
+          "chars": 1194,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/plot/plot_writer_packet.md",
+          "revision": 1,
+          "chars": 1889,
+          "created_by": "novel_plot_architect"
+        },
+        {
+          "path": "/reader/reader_checkpoints.md",
+          "revision": 1,
+          "chars": 1404,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_drop_risk.md",
+          "revision": 1,
+          "chars": 1051,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_expectations.md",
+          "revision": 1,
+          "chars": 1541,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_final_closeout.md",
+          "revision": 18,
+          "chars": 8284,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_final_verdict.md",
+          "revision": 1,
+          "chars": 1422,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_gate_final.md",
+          "revision": 1,
+          "chars": 879,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_revision_recheck.md",
+          "revision": 1,
+          "chars": 952,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/reader/reader_signoff.md",
+          "revision": 2,
+          "chars": 887,
+          "created_by": "novel_reader"
+        },
+        {
+          "path": "/world/world_bible.md",
+          "revision": 7,
+          "chars": 3360,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_adjudication_rules.md",
+          "revision": 1,
+          "chars": 1682,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_author_handoff.md",
+          "revision": 4,
+          "chars": 2066,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_conflict_engine.md",
+          "revision": 1,
+          "chars": 1590,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_consistency_checklist.md",
+          "revision": 1,
+          "chars": 1171,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_core_setting_card.md",
+          "revision": 1,
+          "chars": 1584,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_final_redlines.md",
+          "revision": 1,
+          "chars": 1545,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_glossary_and_canonical_examples.md",
+          "revision": 1,
+          "chars": 1868,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_anchor.md",
+          "revision": 1,
+          "chars": 1624,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_closeout.md",
+          "revision": 1,
+          "chars": 2245,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_entrypoint.md",
+          "revision": 1,
+          "chars": 1247,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_final_anchor_v2.md",
+          "revision": 1,
+          "chars": 2121,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_final_authoritative_anchor.md",
+          "revision": 1,
+          "chars": 1348,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_final_closeout.md",
+          "revision": 1,
+          "chars": 801,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_freeze_confirm.md",
+          "revision": 1,
+          "chars": 944,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_freeze_declaration.md",
+          "revision": 1,
+          "chars": 1130,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_hetero_root_stewardship_ack.md",
+          "revision": 1,
+          "chars": 851,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_proxy_and_ledger_seam.md",
+          "revision": 1,
+          "chars": 2358,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_quickref.md",
+          "revision": 3,
+          "chars": 1667,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_settlement_semantics.md",
+          "revision": 1,
+          "chars": 1429,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_writer_card.md",
+          "revision": 1,
+          "chars": 932,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_writer_redlines_v2.md",
+          "revision": 1,
+          "chars": 1569,
+          "created_by": "novel_world_builder"
+        },
+        {
+          "path": "/world/world_bible_writer_redlines_v3.md",
+          "revision": 1,
+          "chars": 1444,
+          "created_by": "novel_world_builder"
+        }
+      ]
+    },
+    "D_E_economy": {
+      "llm_calls": {
+        "n": 170,
+        "tok": 713806,
+        "aic": 7.13806,
+        "it": 309322,
+        "ot": 404484
+      },
+      "per_agent": [
+        {
+          "agent_id": "novel_author",
+          "provider": "doubao",
+          "calls": 35,
+          "tok": 198349,
+          "aic": 1.98349
+        },
+        {
+          "agent_id": "novel_reader",
+          "provider": "bailian_glm",
+          "calls": 32,
+          "tok": 159015,
+          "aic": 1.59015
+        },
+        {
+          "agent_id": "novel_editor",
+          "provider": "bailian_qwen",
+          "calls": 33,
+          "tok": 134725,
+          "aic": 1.34725
+        },
+        {
+          "agent_id": "novel_plot_architect",
+          "provider": "deepseek",
+          "calls": 35,
+          "tok": 112226,
+          "aic": 1.12226
+        },
+        {
+          "agent_id": "novel_world_builder",
+          "provider": "deepseek",
+          "calls": 35,
+          "tok": 109491,
+          "aic": 1.09491
+        }
+      ],
+      "ledger_by_type": [
+        {
+          "tx_type": "GENESIS_MINT",
+          "n": 5,
+          "amt": 500.0
+        },
+        {
+          "tx_type": "LLM_COST",
+          "n": 170,
+          "amt": 7.1378
+        }
+      ],
+      "agent_to_agent_transfer": 0,
+      "delegations": [],
+      "task_offers": [
+        {
+          "n": 0
+        }
+      ],
+      "messages": 135,
+      "message_pairs": [
+        {
+          "from_agent": "novel_plot_architect",
+          "to_agent": "novel_author",
+          "n": 26
+        },
+        {
+          "from_agent": "novel_editor",
+          "to_agent": "novel_author",
+          "n": 23
+        },
+        {
+          "from_agent": "novel_world_builder",
+          "to_agent": "novel_author",
+          "n": 18
+        },
+        {
+          "from_agent": "novel_author",
+          "to_agent": "novel_editor",
+          "n": 15
+        },
+        {
+          "from_agent": "novel_world_builder",
+          "to_agent": "novel_plot_architect",
+          "n": 13
+        },
+        {
+          "from_agent": "novel_reader",
+          "to_agent": "novel_author",
+          "n": 11
+        },
+        {
+          "from_agent": "novel_reader",
+          "to_agent": "novel_editor",
+          "n": 11
+        },
+        {
+          "from_agent": "novel_plot_architect",
+          "to_agent": "novel_world_builder",
+          "n": 7
+        },
+        {
+          "from_agent": "novel_author",
+          "to_agent": "novel_plot_architect",
+          "n": 5
+        },
+        {
+          "from_agent": "novel_plot_architect",
+          "to_agent": "novel_editor",
+          "n": 2
+        },
+        {
+          "from_agent": "novel_world_builder",
+          "to_agent": "novel_editor",
+          "n": 2
+        },
+        {
+          "from_agent": "novel_author",
+          "to_agent": "novel_reader",
+          "n": 1
+        },
+        {
+          "from_agent": "novel_editor",
+          "to_agent": "novel_reader",
+          "n": 1
+        }
+      ],
+      "experiences": 131,
+      "balances": []
+    }
+  }
+}
