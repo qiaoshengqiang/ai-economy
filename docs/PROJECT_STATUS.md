@@ -121,6 +121,14 @@ manifest/交付清单、旧任务残留、Pi workflow 阶段模式。
 - **任务详情页**：当前仍是旧版日志/轮次视图，信息偏多，后续随客户端一起改版。
 - **无流式输出 / 独立客户端**：当前仍依赖浏览器轮询。
 - **平台**：主要验证 macOS；Windows 未支持。
+- **无 OS 级执行沙箱（待办）**：Agent 与 AIEOS 以同一 OS 用户运行；
+  `WorkEnvironment` 路径校验、`ToolRunner` allowlist 都是进程内软约束，
+  内置 `run_tool` 与 Pi `bash / read / write / edit` 仍可以当前用户权限
+  读写宿主机任意可访问文件（`.env`、`~/.ssh`、其他项目、数据库）并联网。
+  风险、主流 harness 调研与候选方向（容器引擎 + Electron 外部连接 /
+  macOS Seatbelt / 审批层）见
+  [`architecture/AGENT_SANDBOX_ISOLATION.md`](architecture/AGENT_SANDBOX_ISOLATION.md)；
+  未排期，动手前先出 ADR。
 
 ---
 

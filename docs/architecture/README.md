@@ -43,6 +43,7 @@
 | [implementation/WORK_ENGINE_NAMING_REFACTOR.md](implementation/WORK_ENGINE_NAMING_REFACTOR.md) | 中 | **Work 引擎语义改造 —— Solo ≠ 内置引擎 · 任务拓扑 / 执行引擎拆分**（`CURRENT`） | 改 Work 引擎 / UI 引擎标签 / Worker 命名时 |
 | [UI_COMMUNICATION_INTEGRATION.md](UI_COMMUNICATION_INTEGRATION.md) | 中 | **UI 通信接入 · Human↔Front · Front↔Worker · Task 生命周期 · Pi inbox/outbox**（Phase 1–4 `CURRENT`） | 做 UI / Front / Worker / Task 通信时 |
 | [TOOL_RUNTIME_V1_DESIGN.md](TOOL_RUNTIME_V1_DESIGN.md) | 中 | **受控代码执行 / 测试 · 公共只读工具库 · 独立 run 目录**（`CURRENT`） | 做代码执行 / 测试 / 工具时 |
+| [AGENT_SANDBOX_ISOLATION.md](AGENT_SANDBOX_ISOLATION.md) | 中 | **Agent 执行沙箱与隔离（`FUTURE` 待办）** —— 当前无 OS 级隔离的风险、主流 harness 调研、候选方向（容器 / Seatbelt / 审批层） | 做隔离 / 安全 / 容器化评估时 |
 | [OUTPUT_COMMIT.md](OUTPUT_COMMIT.md) | 短 | **已移除（`REMOVED`）**：历史 Output Commit 设计 | 仅查历史时 |
 | [PROJECT_WORKDIR.md](PROJECT_WORKDIR.md) | 短 | **工作目录模型（简化版 `CURRENT`）**：默认 workspace/ 或用户选择目录 | 做工作目录 / 目录锁时 |
 | [DISCUSSION_MODE.md](DISCUSSION_MODE.md) | 中 | **讨论模式 + 公共论坛 + @ 唤醒**（`CURRENT`） | 做讨论模式 / 论坛 / 唤醒时 |

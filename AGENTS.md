@@ -3,8 +3,7 @@
 > **这是一个 AI Coding Agent 的入口文件。**
 > 花几分钟读完它，你就知道这个项目是什么、当前做到哪、当前范围与边界。
 >
-> **完整的架构 Source of Truth 在
-> [`docs/architecture/ARCHITECTURE_CONSTITUTION.md`](docs/architecture/ARCHITECTURE_CONSTITUTION.md)。**
+> **完整的架构 Source of Truth 在 [`docs/architecture/ARCHITECTURE_CONSTITUTION.md`](docs/architecture/ARCHITECTURE_CONSTITUTION.md)。**
 > 本文档**只做导航**，不复制它的内容。
 >
 > 两者矛盾时，以 Constitution 为准。
@@ -504,6 +503,7 @@ docs/architecture/adr/0024-*.md            ← 为什么 Human ≠ Task Creator
 | 5 | **`result_ref` 没有 resolver** | 🟡 | 只保证「不是路径、不是 URL」，**不检查成果是否真的存在** |
 | 6-7 | 压力测试规模小 · 写事务全串行 | 🟢 | 4 进程 × 15 轮（证明正确性，不证明性能）· `BEGIN IMMEDIATE` 的固有代价 |
 | 8 | **ADR 索引有 16 篇断链** | 🟡 | `adr/README.md` 链接了 25 篇，**实际只有 9 篇文件**。缺 0001–0011 · 0013 · 0015 · 0016 · 0017 —— 链接点开是 404。设计确实存在（见 Constitution），但 ADR 文件从未落盘。**有守卫阻止新增断链**，豁免名单见 `test_task_origin_lineage_guards.py` |
+| 9 | **无 OS 级 Agent 执行沙箱（待办）** | 🔴 | Agent 与 AIEOS 以同一 OS 用户运行；`WorkEnvironment` 路径校验 / `ToolRunner` allowlist 只是进程内软约束，内置 `run_tool` 与 Pi `bash` 仍可读写宿主机任意可访问文件（`.env`、`~/.ssh`、其他项目、数据库）并联网。风险、主流 harness 调研与候选方向见 [`docs/architecture/AGENT_SANDBOX_ISOLATION.md`](docs/architecture/AGENT_SANDBOX_ISOLATION.md)（`FUTURE`，未排期） |
 
 ### Phase 0 的遗留决策
 
