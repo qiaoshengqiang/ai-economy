@@ -233,6 +233,8 @@ runs/ui/prompts/prompts-YYYY-MM-DD.jsonl
 - UI 提供 Front 目录与实际 Worker prompt 的预览。
 
 角色仍然是**任务级专业视角**，不是 Agent 身份、权限、能力或预算。
+Front 可在任务中分配多个角色（`acceptance.roles`，第一个为主角色，最多 3 个）；
+任务 Owner 在讨论区邀请成员时也可通过 `roles` 给成员分配多个角色（仅当前讨论有效）。
 
 ## 5. 边界
 

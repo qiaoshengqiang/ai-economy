@@ -1293,6 +1293,7 @@ SCHEMA_STATEMENTS: Final[tuple[str, ...]] = (
         thread_id         TEXT NOT NULL,
         agent_id          TEXT NOT NULL,
         role_id           TEXT NOT NULL DEFAULT '',
+        role_ids_json     TEXT NOT NULL DEFAULT '[]',
         invited_by        TEXT NOT NULL DEFAULT '',
         joined_at         TEXT NOT NULL,
         last_seen_seq     INTEGER NOT NULL DEFAULT 0,
@@ -1484,6 +1485,8 @@ COLUMN_MIGRATIONS: Final[dict] = {
     "discussion_members": [
         ("seen_epoch", "INTEGER NOT NULL DEFAULT 1"),
         ("recap_pending", "INTEGER NOT NULL DEFAULT 0"),
+        # 多角色：成员级有序角色列表；role_id 保留为主角色 / 兼容旧数据。
+        ("role_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
     ],
     "commit_requests": [
         # Output Commit V1：区分输出仓库（tasks/<id> 子树）

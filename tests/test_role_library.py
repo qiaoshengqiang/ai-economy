@@ -18,7 +18,8 @@ def test_manifest_roles_are_readable():
     for role_id in (
         "generalist", "frontend_engineer", "game_developer",
         "backend_engineer", "researcher", "writer", "qa_verifier",
-        "teacher",
+        "teacher", "domain_expert", "systems_architect", "data_analyst",
+        "simulation_engineer", "security_engineer",
     ):
         assert role_id in roles
         listed = lib.list_docs(role_id)

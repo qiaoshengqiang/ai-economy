@@ -93,7 +93,9 @@ from work.project_context import (
 from work.project_lock import ProjectLockManager, paths_overlap
 from work.task_directory import TaskDirectoryManager
 from work.worker_roles import (
-    WorkerRoleError, WorkerRoleStore, render_discussion_role_prompt,
+    DEFAULT_ROLE, MAX_ROLES_PER_ASSIGNMENT, WorkerRoleError, WorkerRoleStore,
+    normalize_role_ids, render_discussion_role_prompt,
+    render_discussion_roles_prompt, render_roles_prompt,
 )
 from work.roles import resolve_agent_name
 from work.builtin_native_runtime import (
@@ -1637,6 +1639,42 @@ class AIEOSController:
         self._notify()
         return self.worker_roles.to_dict()
 
+    # ---- 角色分配解析（任务级 / 讨论成员级） ----
+    def _resolve_assignment_roles(
+        self,
+        raw_roles: Any,
+        *,
+        include_archived: bool = False,
+        context: str = "Front 选择了未知 Worker 角色",
+    ) -> tuple[List[Any], str]:
+        ids = normalize_role_ids(raw_roles)
+        if not ids:
+            ids = [DEFAULT_ROLE]
+        if len(ids) > MAX_ROLES_PER_ASSIGNMENT:
+            return [], (
+                f"一次最多分配 {MAX_ROLES_PER_ASSIGNMENT} 个角色："
+                + ", ".join(ids))
+        roles, missing = self.worker_roles.resolve_many(
+            ids, include_archived=include_archived)
+        if missing or not roles:
+            label = missing[0] if missing else ids[0]
+            return [], f"{context}：{label!r}"
+        return roles, ""
+
+    def _resolve_task_roles(self, acceptance: Any) -> List[Any]:
+        raw: Any = None
+        if isinstance(acceptance, Mapping):
+            raw = acceptance.get("roles")
+            if not normalize_role_ids(raw):
+                raw = acceptance.get("role")
+        roles, _missing = self.worker_roles.resolve_many(
+            raw or [DEFAULT_ROLE], include_archived=True)
+        if not roles:
+            fallback = self.worker_roles.resolve(
+                DEFAULT_ROLE, include_archived=True)
+            return [fallback] if fallback is not None else []
+        return roles
+
     def _persist_settings(self) -> None:
         if self.settings_path is None:
             return
@@ -1855,13 +1893,10 @@ class AIEOSController:
                 self._fail(job, "当前问题回答恢复只支持 Pi Work")
                 return
             acceptance = getattr(task, "acceptance", None) or {}
-            role_id = str(
-                acceptance.get("role") if isinstance(acceptance, dict) else ""
-            ).strip()
-            role = self.worker_roles.resolve(role_id, include_archived=True)
-            if role is None:
-                role = self.worker_roles.resolve("generalist")
-            role_prompt = self.worker_roles.render(role) if role else ""
+            roles = self._resolve_task_roles(acceptance)
+            role = roles[0] if roles else None
+            role_ids = [item.role_id for item in roles]
+            role_prompt = render_roles_prompt(roles) if roles else ""
             runner = self._pi_runner(
                 task,
                 round_sink=lambda payload: self._record_round(
@@ -1869,6 +1904,8 @@ class AIEOSController:
                 should_stop=lambda: job.cancelled,
                 role_prompt=role_prompt,
                 role=role,
+                roles=roles,
+                role_ids=role_ids,
             )
             result = runner.run()
             if job.cancelled:
@@ -3308,9 +3345,12 @@ class AIEOSController:
                     f" | iteration: {getattr(task, 'iteration', 1)}",
                     "当前任务说明（仅参与者可见，只读）：" + description,
                 ])
-            role_id = str(member.get("role_id") or "").strip()
-            if role_id:
-                role_prompt = self._discussion_member_role_prompt(role_id)
+            raw_member_roles = normalize_role_ids(member.get("role_ids"))
+            if not raw_member_roles:
+                raw_member_roles = normalize_role_ids(member.get("role_id"))
+            if raw_member_roles:
+                role_prompt = self._discussion_member_role_prompt(
+                    raw_member_roles)
                 if role_prompt:
                     lines.extend(["", role_prompt])
             if needs_recap:
@@ -3432,14 +3472,16 @@ class AIEOSController:
                 self._discussion_waiting[task_id] = thread_id
         return waiting
 
-    def _discussion_member_role_prompt(self, role_id: str) -> str:
-        role = None
-        if str(role_id or "").strip():
-            role = self.worker_roles.resolve(
-                str(role_id), include_archived=True)
-        if role is None:
+    def _discussion_member_role_prompt(self, role_id: Any) -> str:
+        role_ids = normalize_role_ids(role_id)
+        roles = []
+        for rid in role_ids:
+            role = self.worker_roles.resolve(rid, include_archived=True)
+            if role is not None:
+                roles.append(role)
+        if not roles:
             return ""
-        return render_discussion_role_prompt(role)
+        return render_discussion_roles_prompt(roles)
 
     def _resume_discussion_task(self, task_id: str, thread_id: str) -> bool:
         with self._lock:
@@ -3514,13 +3556,10 @@ class AIEOSController:
                 self._fail(job, "讨论模式只支持 Pi Work")
                 return
             acceptance = getattr(task, "acceptance", None) or {}
-            role_id = str(
-                acceptance.get("role") if isinstance(acceptance, dict) else ""
-            ).strip()
-            role = self.worker_roles.resolve(role_id, include_archived=True)
-            if role is None:
-                role = self.worker_roles.resolve("generalist")
-            role_prompt = self.worker_roles.render(role) if role else ""
+            roles = self._resolve_task_roles(acceptance)
+            role = roles[0] if roles else None
+            role_ids = [item.role_id for item in roles]
+            role_prompt = render_roles_prompt(roles) if roles else ""
             runner = self._pi_runner(
                 task,
                 round_sink=lambda payload: self._record_round(
@@ -3528,6 +3567,8 @@ class AIEOSController:
                 should_stop=lambda: job.cancelled,
                 role_prompt=role_prompt,
                 role=role,
+                roles=roles,
+                role_ids=role_ids,
             )
             result = runner.run()
             if job.cancelled:
@@ -3558,6 +3599,8 @@ class AIEOSController:
         should_stop: Any = None,
         role_prompt: str = "",
         role: Any = None,
+        roles: Optional[List[Any]] = None,
+        role_ids: Optional[List[str]] = None,
     ) -> PiWorkRuntime:
         acceptance = getattr(task, "acceptance", None)
         work_mode = (
@@ -3575,6 +3618,15 @@ class AIEOSController:
             thread = self._ensure_task_discussion(task)
             if thread is not None:
                 discussion_thread_id = str(thread.get("thread_id") or "")
+        role_list = list(roles or ([role] if role is not None else []))
+        ids_list = list(role_ids or [])
+        if not ids_list:
+            ids_list = [
+                str(getattr(item, "role_id", "") or "")
+                for item in role_list if getattr(item, "role_id", "")
+            ]
+        if not ids_list and getattr(role, "role_id", ""):
+            ids_list = [str(role.role_id)]
         return PiWorkRuntime(
             self.rt, task,
             task_directory=self._task_directory(task),
@@ -3590,6 +3642,8 @@ class AIEOSController:
             pi_agent_dir=self.pi_agent_dir,
             role_prompt=role_prompt,
             role=role,
+            roles=role_list,
+            role_ids=ids_list,
             thinking=self._thinking_for_agent(
                 task.contractor or task.creator),
             work_mode=work_mode,
@@ -3597,6 +3651,11 @@ class AIEOSController:
             discussion_service=discussion_service,
             discussion_thread_id=discussion_thread_id,
             discussion_agents=self._discussion_eligible_agents(),
+            available_role_ids=[
+                str(item.get("id") or "")
+                for item in self.worker_roles.catalog()
+                if item.get("id")
+            ],
         )
 
     def _front_turn(
@@ -3931,14 +3990,15 @@ class AIEOSController:
         # 先校验所有 decision，再占用 Worker；避免部分派发。
         preferred: Dict[int, str] = {}
         for index, item in enumerate(decisions):
-            role = self.worker_roles.resolve(getattr(item, "role", ""))
-            if role is None:
-                self._fail(
-                    job,
-                    f"Front 选择了未知 Worker 角色："
-                    f"{getattr(item, 'role', '')!r}")
+            roles, role_error = self._resolve_assignment_roles(
+                getattr(item, "roles", None)
+                or getattr(item, "role", ""),
+                include_archived=False)
+            if role_error:
+                self._fail(job, role_error)
                 return []
-            item.role = role.role_id
+            item.role = roles[0].role_id
+            item.roles = [role.role_id for role in roles]
             profile = str(
                 getattr(item, "work_profile", "") or "standard").strip()
             if profile not in ("direct", "standard", "creative_product"):
@@ -4170,16 +4230,20 @@ class AIEOSController:
         front: Any,
     ) -> tuple[str, List[str]]:
         """Front handoff → 一个 Agent → SOLO Task → Pi / 内置引擎。"""
-        role = self.worker_roles.resolve(getattr(decision, "role", ""))
-        if role is None:
-            self._fail(
-                job,
-                f"Front 选择了未知 Worker 角色："
-                f"{getattr(decision, 'role', '')!r}")
+        roles, role_error = self._resolve_assignment_roles(
+            getattr(decision, "roles", None)
+            or getattr(decision, "role", ""),
+            include_archived=False)
+        if role_error:
+            self._fail(job, role_error)
             return "", []
+        role = roles[0]
+        role_ids = [item.role_id for item in roles]
         decision.role = role.role_id
+        decision.roles = list(role_ids)
         if isinstance(job.front_decision, dict):
             job.front_decision["role"] = role.role_id
+            job.front_decision["roles"] = list(role_ids)
         profile = str(
             getattr(decision, "work_profile", "") or "standard").strip()
         if profile not in ("direct", "standard", "creative_product"):
@@ -4188,7 +4252,7 @@ class AIEOSController:
         decision.work_profile = profile
         if isinstance(job.front_decision, dict):
             job.front_decision["work_profile"] = profile
-        role_prompt = self.worker_roles.render(role)
+        role_prompt = render_roles_prompt(roles)
         preferred = str(
             getattr(decision, "preferred_agent", "") or "").strip()
         assigned = str(
@@ -4266,7 +4330,9 @@ class AIEOSController:
                     task_id, payload),
                 should_stop=lambda: job.cancelled,
                 role_prompt=role_prompt,
-                role=role)
+                role=role,
+                roles=roles,
+                role_ids=role_ids)
         else:
             task_directory = self._task_directory(task)
             runner = BuiltinWorkRuntime(
@@ -4279,6 +4345,7 @@ class AIEOSController:
                 cognitive_budget=self.cognitive_budget,
                 timeout_seconds=self._pi_timeout(),
                 role_prompt=role_prompt,
+                role_ids=role_ids,
                 agent_unavailable_reason_fn=(
                     self._life_agent_unavailable_reason),
                 should_stop=lambda: job.cancelled,
@@ -4375,7 +4442,14 @@ class AIEOSController:
             "brief": (
                 decision.brief.to_dict()
                 if getattr(decision, "brief", None) is not None else {}),
-            "role": str(getattr(decision, "role", "") or "generalist"),
+            "role": str(
+                getattr(decision, "role", "") or DEFAULT_ROLE),
+            "roles": [
+                str(item) for item in (
+                    getattr(decision, "roles", None)
+                    or [getattr(decision, "role", "") or DEFAULT_ROLE])
+                if str(item).strip()
+            ],
             "work_profile": str(
                 getattr(decision, "work_profile", "") or "standard"),
             "work_mode": "autonomous",
@@ -4436,7 +4510,14 @@ class AIEOSController:
             "brief": (
                 decision.brief.to_dict()
                 if getattr(decision, "brief", None) is not None else {}),
-            "role": str(getattr(decision, "role", "") or "generalist"),
+            "role": str(
+                getattr(decision, "role", "") or DEFAULT_ROLE),
+            "roles": [
+                str(item) for item in (
+                    getattr(decision, "roles", None)
+                    or [getattr(decision, "role", "") or DEFAULT_ROLE])
+                if str(item).strip()
+            ],
             "work_profile": str(
                 getattr(decision, "work_profile", "") or "standard"),
             "work_mode": str(self.work_mode),
@@ -4551,23 +4632,30 @@ class AIEOSController:
                 )
             return "", []
 
-        role_id = str(getattr(decision, "role", "") or "").strip()
-        if not role_id:
-            acceptance = getattr(task, "acceptance", None) or {}
-            if isinstance(acceptance, dict):
-                role_id = str(acceptance.get("role") or "").strip()
-        role = self.worker_roles.resolve(role_id, include_archived=True)
-        if role is None:
-            self._fail(
-                job,
-                f"Front 选择了未知 Worker 角色：{role_id!r}")
+        acceptance = getattr(task, "acceptance", None)
+        raw_role_ids = (
+            normalize_role_ids(getattr(decision, "roles", None))
+            or normalize_role_ids(getattr(decision, "role", ""))
+        )
+        if not raw_role_ids and isinstance(acceptance, dict):
+            raw_role_ids = (
+                normalize_role_ids(acceptance.get("roles"))
+                or normalize_role_ids(acceptance.get("role"))
+            )
+        roles, role_error = self._resolve_assignment_roles(
+            raw_role_ids, include_archived=True)
+        if role_error:
+            self._fail(job, role_error)
             return "", []
+        role = roles[0]
+        role_ids = [item.role_id for item in roles]
         decision.role = role.role_id
+        decision.roles = list(role_ids)
         if isinstance(job.front_decision, dict):
             job.front_decision["role"] = role.role_id
+            job.front_decision["roles"] = list(role_ids)
         # 返工 / 续跑也可能换角色：把本轮选择写回 Task，
         # 否则下一次 resume 会退回旧角色。
-        acceptance = getattr(task, "acceptance", None)
         if not isinstance(acceptance, dict):
             acceptance = {}
         brief = getattr(decision, "brief", None)
@@ -4581,12 +4669,13 @@ class AIEOSController:
             }
         )
         acceptance["role"] = role.role_id
+        acceptance["roles"] = list(role_ids)
         acceptance["brief"] = dict(brief_dict)
         task.acceptance = acceptance
         save_task = getattr(self.rt.tasks, "save", None)
         if callable(save_task):
             save_task(task)
-        role_prompt = self.worker_roles.render(role)
+        role_prompt = render_roles_prompt(roles)
 
         if task.mode != TaskMode.SOLO:
             self._reply_direct(
@@ -4709,7 +4798,9 @@ class AIEOSController:
                     task.task_id, payload),
                 should_stop=lambda: job.cancelled,
                 role_prompt=role_prompt,
-                role=role)
+                role=role,
+                roles=roles,
+                role_ids=role_ids)
         else:
             task_directory = self._task_directory(task)
             runner = BuiltinWorkRuntime(
@@ -4723,6 +4814,7 @@ class AIEOSController:
                 timeout_seconds=self._pi_timeout(),
                 resume_context=resume_context,
                 role_prompt=role_prompt,
+                role_ids=role_ids,
                 agent_unavailable_reason_fn=(
                     self._life_agent_unavailable_reason),
                 should_stop=lambda: job.cancelled,
@@ -5301,6 +5393,10 @@ class AIEOSController:
                 "workspace_id": task.workspace_id,
                 "workdir": str(self._task_directory(task).workdir),
                 "role": str(acceptance.get("role") or ""),
+                "roles": list(
+                    normalize_role_ids(acceptance.get("roles"))
+                    or normalize_role_ids(acceptance.get("role"))
+                ),
                 "work_profile": str(acceptance.get("work_profile") or ""),
                 "description": task.description,
                 "created_at": task.created_at,
@@ -6095,6 +6191,10 @@ class AIEOSController:
                         "work_mode": acceptance.get("work_mode"),
                         "front_mode": acceptance.get("front_mode"),
                         "role": acceptance.get("role"),
+                        "roles": list(
+                            normalize_role_ids(acceptance.get("roles"))
+                            or normalize_role_ids(acceptance.get("role"))
+                        ),
                         "work_profile": acceptance.get("work_profile"),
                         "criteria": [
                             clip_text(item, 300)

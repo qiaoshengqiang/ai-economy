@@ -59,6 +59,7 @@ class NativeToolbox:
         drafts: Any = None,
         message_send_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         role_id: str = "",
+        role_ids: Optional[List[str]] = None,
         role_library: Any = None,
     ) -> None:
         self.env = env
@@ -69,7 +70,20 @@ class NativeToolbox:
         self.complete_fn = complete_fn
         self.drafts = drafts
         self.message_send_fn = message_send_fn
-        self.role_id = str(role_id or "").strip()
+        raw_role_ids: List[Any] = []
+        if isinstance(role_ids, (list, tuple)):
+            raw_role_ids = list(role_ids)
+        elif role_ids:
+            raw_role_ids = [role_ids]
+        if not raw_role_ids and role_id:
+            raw_role_ids = [role_id]
+        clean_role_ids: List[str] = []
+        for item in raw_role_ids:
+            value = str(item or "").strip()
+            if value and value not in clean_role_ids:
+                clean_role_ids.append(value)
+        self.role_ids = clean_role_ids
+        self.role_id = clean_role_ids[0] if clean_role_ids else ""
         self.role_library = role_library
         self._schemas: List[Dict[str, Any]] = []
         self._build_schemas()
@@ -276,16 +290,12 @@ class NativeToolbox:
                 "读取公共工具库的工具文档",
                 {"tool": {"type": "string"}},
             ))
-        if (
-            self.role_id
-            and self.role_library is not None
-            and callable(getattr(self.role_library, "has_role", None))
-            and self.role_library.has_role(self.role_id)
-        ):
+        if self._library_role_ids():
             schemas.append(_tool_schema(
                 "role_help",
-                "按需查阅当前角色的只读资料库（背景知识，不是任务指令）",
+                "按需查阅当前任务的只读角色资料库（背景知识，不是任务指令）",
                 {
+                    "role_id": {"type": "string"},
                     "doc": {"type": "string"},
                     "query": {"type": "string"},
                     "max_results": {"type": "integer", "minimum": 1},
@@ -794,29 +804,96 @@ class NativeToolbox:
                     "message": "当前 Runtime 没有 Tool Runtime"}
         return guide(str(args.get("tool") or ""))
 
+    def _library_role_ids(self) -> List[str]:
+        library = self.role_library
+        if library is None or not callable(
+                getattr(library, "has_role", None)):
+            return []
+        return [
+            role_id for role_id in self.role_ids
+            if library.has_role(role_id)
+        ]
+
     def _tool_role_help(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        if not self.role_id:
+        if not self.role_ids:
             return {"ok": False, "code": "no_role",
                     "message": "当前任务没有设置 Worker 角色"}
         library = self.role_library
         if library is None or not callable(getattr(library, "has_role", None)):
             return {"ok": False, "code": "no_role_library",
                     "message": "当前 Runtime 没有角色资料库"}
-        if not library.has_role(self.role_id):
+        available = self._library_role_ids()
+        if not available:
             return {"ok": False, "code": "no_role_library",
                     "message": "当前角色没有可用资料库",
-                    "role_id": self.role_id}
+                    "role_id": self.role_id,
+                    "role_ids": list(self.role_ids)}
+        requested = str(args.get("role_id") or "").strip()
+        if requested:
+            if requested not in self.role_ids:
+                return {"ok": False, "code": "role_not_assigned",
+                        "message": "只能查阅当前任务已分配角色的资料",
+                        "role_id": requested,
+                        "role_ids": list(self.role_ids)}
+            if requested not in available:
+                return {"ok": False, "code": "no_role_library",
+                        "message": "当前角色没有可用资料库",
+                        "role_id": requested}
+            target_ids = [requested]
+        else:
+            target_ids = list(available)
         query = str(args.get("query") or "").strip()
         doc = str(args.get("doc") or "").strip()
         if query:
             try:
-                limit = int(args.get("max_results") or 10)
+                limit = max(1, min(int(args.get("max_results") or 10), 20))
             except (TypeError, ValueError):
                 limit = 10
-            return library.search(self.role_id, query, max_results=limit)
+            if len(target_ids) == 1:
+                return library.search(
+                    target_ids[0], query, max_results=limit)
+            matches: List[Dict[str, Any]] = []
+            for role_id in target_ids:
+                remaining = limit - len(matches)
+                if remaining <= 0:
+                    break
+                found = library.search(
+                    role_id, query, max_results=max(1, remaining))
+                for item in found.get("matches") or []:
+                    if len(matches) >= limit:
+                        break
+                    entry = dict(item)
+                    entry["role_id"] = role_id
+                    matches.append(entry)
+            return {
+                "ok": True,
+                "role_ids": target_ids,
+                "query": query,
+                "matches": matches,
+                "count": len(matches),
+                "truncated": len(matches) >= limit,
+            }
         if doc:
-            return library.read_doc(self.role_id, doc)
-        return library.list_docs(self.role_id)
+            if requested or len(target_ids) == 1:
+                return library.read_doc(target_ids[0], doc)
+            last_error: Dict[str, Any] = {}
+            for role_id in target_ids:
+                got = library.read_doc(role_id, doc)
+                if got.get("ok"):
+                    return got
+                if not last_error or got.get("code") == "not_found":
+                    last_error = got
+            return last_error
+        if requested or len(target_ids) == 1:
+            return library.list_docs(target_ids[0])
+        roles = [library.list_docs(role_id) for role_id in target_ids]
+        return {
+            "ok": True,
+            "role_id": target_ids[0],
+            "role_ids": target_ids,
+            "roles": roles,
+            "count": sum(int(item.get("count") or 0) for item in roles),
+        }
 
     # ------------------------------------------------------------
     # 记忆

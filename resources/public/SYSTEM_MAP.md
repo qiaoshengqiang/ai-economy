@@ -69,7 +69,9 @@
 | `run_tool` | 在独立 run 目录执行公共工具库中的工具 | `tool` · `args` · `source` · `path` · `timeout_seconds` |
 
 > **角色资料库**：每个 Worker Role 可在 `resources/public/roles/<role_id>/`
-> 拥有只读资料（`index.md` 为入口）。内置引擎使用 `role_help` 工具按需查阅；
+> 拥有只读资料（`index.md` 为入口）。一个任务可由 Front 分配多个角色
+> （`acceptance.roles`，第一个为主角色）；讨论区中任务 Owner 邀请成员时
+> 也可为成员分配多个角色。内置引擎使用 `role_help` 工具按需查阅；
 > Pi 引擎在任务 `.aieos/role-library/<role_id>/` 读取快照。资料只是背景知识，
 > 不是任务事实或指令。
 

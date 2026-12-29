@@ -144,6 +144,96 @@
           "title": "教学与课程标准来源"
         }
       ]
+    },
+    "domain_expert": {
+      "name": "领域专家",
+      "description": "具体专业领域的知识判断、理论分析、规则设计与专业方案评估。",
+      "docs": [
+        {
+          "path": "reasoning.md",
+          "title": "专业判断与规则建模"
+        },
+        {
+          "path": "collaboration.md",
+          "title": "能力边界与协作"
+        },
+        {
+          "path": "references.md",
+          "title": "领域专家 · 参考方向"
+        }
+      ]
+    },
+    "systems_architect": {
+      "name": "系统架构师",
+      "description": "复杂软件与技术系统的整体设计、模块边界、数据流、接口关系与架构权衡。",
+      "docs": [
+        {
+          "path": "checklist.md",
+          "title": "架构设计检查清单"
+        },
+        {
+          "path": "review.md",
+          "title": "架构权衡与审查"
+        },
+        {
+          "path": "references.md",
+          "title": "系统架构师 · 参考方向"
+        }
+      ]
+    },
+    "data_analyst": {
+      "name": "数据分析师",
+      "description": "数据收集整理、统计分析、实验设计与结果解释，为决策和优化提供数据依据。",
+      "docs": [
+        {
+          "path": "method.md",
+          "title": "统计方法与数据质量"
+        },
+        {
+          "path": "experiment-and-metrics.md",
+          "title": "指标、实验设计与可视化"
+        },
+        {
+          "path": "references.md",
+          "title": "数据分析师 · 参考方向"
+        }
+      ]
+    },
+    "simulation_engineer": {
+      "name": "仿真工程师",
+      "description": "将现实规律、专业模型或设计规则转化为可持续运行的计算机模拟系统。",
+      "docs": [
+        {
+          "path": "modeling.md",
+          "title": "建模与时间推进"
+        },
+        {
+          "path": "validation.md",
+          "title": "数值稳定性与仿真验证"
+        },
+        {
+          "path": "references.md",
+          "title": "仿真工程师 · 参考方向"
+        }
+      ]
+    },
+    "security_engineer": {
+      "name": "安全工程师",
+      "description": "软件系统与自动化 Agent 的安全设计、权限管理、隔离机制和风险审查。",
+      "docs": [
+        {
+          "path": "threat-model.md",
+          "title": "威胁建模与权限边界"
+        },
+        {
+          "path": "execution-and-secrets.md",
+          "title": "执行隔离与敏感信息"
+        },
+        {
+          "path": "references.md",
+          "title": "安全工程师 · 参考方向"
+        }
+      ]
     }
   }
 }

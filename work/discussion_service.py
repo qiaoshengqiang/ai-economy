@@ -37,6 +37,29 @@ MAX_MEMBER_TURNS_PER_THREAD = 6
 MAX_POSTS_PER_THREAD = 200
 MIN_DISCUSSION_WAKE_SECONDS = 5
 MAX_DISCUSSION_WAKE_SECONDS = 3600
+MAX_MEMBER_ROLES = 3
+
+
+def normalize_member_roles(
+    role_ids: Any = None, legacy_role_id: Any = "",
+) -> List[str]:
+    """规范化讨论成员的角色列表（第一个为主角色，去重保序，最多 3 个）。"""
+    raw_items: List[Any] = []
+    if isinstance(role_ids, str):
+        value = role_ids.strip()
+        if value:
+            raw_items = [value]
+    elif isinstance(role_ids, (list, tuple)):
+        raw_items = list(role_ids)
+    out: List[str] = []
+    for item in raw_items:
+        value = str(item or "").strip()
+        if value and value not in out:
+            out.append(value)
+    legacy = str(legacy_role_id or "").strip()
+    if not out and legacy:
+        out = [legacy]
+    return out[:MAX_MEMBER_ROLES]
 
 
 def normalize_scope(scope: Any) -> str:
@@ -103,6 +126,18 @@ def _post_dict(row: Any) -> Dict[str, Any]:
     data = _row(row) or {}
     data["mentions"] = _load_mentions(data.get("mentions_json"))
     data["seq"] = int(data.get("seq") or 0)
+    return data
+
+
+def _member_dict(row: Any) -> Optional[Dict[str, Any]]:
+    data = _row(row)
+    if data is None:
+        return None
+    stored = _load_mentions(data.get("role_ids_json"))
+    roles = normalize_member_roles(stored, data.get("role_id"))
+    data["role_ids"] = roles
+    if not data.get("role_id") and roles:
+        data["role_id"] = roles[0]
     return data
 
 
@@ -422,6 +457,7 @@ class DiscussionService:
     def _ensure_member(
         self, thread_id: str, agent_id: str, role_id: str, invited_by: str,
         *, recap_pending: bool = False,
+        role_ids: Optional[Iterable[str]] = None,
     ) -> None:
         existing = self.db.fetchone(
             f"SELECT * FROM {TABLE_DISCUSSION_MEMBERS} "
@@ -430,22 +466,31 @@ class DiscussionService:
         )
         epoch = self._thread_epoch(thread_id)
         latest = self.latest_seq(thread_id)
+        incoming_roles = normalize_member_roles(role_ids, role_id)
+        incoming_primary = incoming_roles[0] if incoming_roles else ""
+        incoming_json = json.dumps(incoming_roles, ensure_ascii=False)
         if existing is not None:
-            row = _row(existing) or {}
+            row = _member_dict(existing) or {}
+            existing_roles = list(row.get("role_ids") or [])
+            final_roles = existing_roles or incoming_roles
+            final_primary = (
+                str(row.get("role_id") or "") or
+                (final_roles[0] if final_roles else ""))
+            final_json = json.dumps(final_roles, ensure_ascii=False)
             active = str(row.get("state") or "") == "active"
             if not active:
                 with self.db.transaction() as conn:
                     conn.execute(
                         f"UPDATE {TABLE_DISCUSSION_MEMBERS} "
                         "SET state = 'active', "
-                        "role_id = CASE WHEN role_id != '' THEN role_id ELSE ? END, "
+                        "role_id = ?, role_ids_json = ?, "
                         "invited_by = CASE WHEN ? != '' THEN ? ELSE invited_by END, "
                         "seen_epoch = ?, recap_pending = ?, "
                         "last_seen_seq = ?, last_notified_seq = ? "
                         "WHERE thread_id = ? AND agent_id = ?",
                         (
-                            str(role_id or ""), str(invited_by or ""),
-                            str(invited_by or ""),
+                            final_primary, final_json,
+                            str(invited_by or ""), str(invited_by or ""),
                             0 if recap_pending else epoch,
                             1 if recap_pending else 0,
                             latest, latest,
@@ -455,9 +500,9 @@ class DiscussionService:
             else:
                 assignments = []
                 args = []
-                if role_id and not str(row.get("role_id") or ""):
-                    assignments.append("role_id = ?")
-                    args.append(str(role_id))
+                if final_roles and not existing_roles:
+                    assignments.extend(["role_id = ?", "role_ids_json = ?"])
+                    args.extend([final_primary, final_json])
                 if recap_pending:
                     assignments.extend([
                         "recap_pending = 1", "seen_epoch = 0",
@@ -477,12 +522,13 @@ class DiscussionService:
             conn.execute(
                 f"""
                 INSERT INTO {TABLE_DISCUSSION_MEMBERS}
-                    (thread_id, agent_id, role_id, invited_by, joined_at,
+                    (thread_id, agent_id, role_id, role_ids_json,
+                     invited_by, joined_at,
                      last_seen_seq, last_notified_seq, turns, seen_epoch,
                      recap_pending, state)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'active')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'active')
                 """,
-                (thread_id, agent_id, str(role_id or ""),
+                (thread_id, agent_id, incoming_primary, incoming_json,
                  str(invited_by or ""), now, latest, latest,
                  0 if recap_pending else epoch,
                  1 if recap_pending else 0),
@@ -491,6 +537,7 @@ class DiscussionService:
     def add_member(
         self, thread_id: str, agent_id: str, *, actor: str = "",
         role_id: str = "",
+        role_ids: Optional[Iterable[str]] = None,
     ) -> Dict[str, Any]:
         thread = self.get_thread(thread_id)
         if thread is None:
@@ -504,7 +551,9 @@ class DiscussionService:
         if thread.get("scope") == "task" and actor and actor != owner:
             raise ValueError("只有任务 Owner 可以邀请讨论成员")
         if target == owner:
-            self._ensure_member(thread_id, target, "owner", actor)
+            self._ensure_member(
+                thread_id, target, "owner", actor,
+                role_ids=role_ids, role_id=role_id)
         else:
             members = [
                 item for item in self.list_members(thread_id)
@@ -516,7 +565,8 @@ class DiscussionService:
                 raise ValueError("讨论区成员数已达上限")
             self._ensure_member(
                 thread_id, target, str(role_id or ""),
-                str(actor or owner), recap_pending=True)
+                str(actor or owner), recap_pending=True,
+                role_ids=role_ids)
         with self.db.transaction() as conn:
             conn.execute(
                 f"UPDATE {TABLE_DISCUSSION_THREADS} SET updated_at = ? "
@@ -531,8 +581,7 @@ class DiscussionService:
                 reason=f"你被 {actor or owner} 拉入了讨论区「{thread.get('title') or thread_id}」",
                 instruction=(
                     "你已被拉入这个任务的讨论。查看你参与的讨论区、未读帖子与历史回顾，"
-                    "按需要发帖/@其他 Agent，并决定是否设置下次讨论唤醒时间。"),
-            )
+                    "按需要发帖/@其他 Agent，并决定是否设置下次讨论唤醒时间。"))
         return next(
             (item for item in self.list_members(thread_id)
              if item.get("agent_id") == target), {})
@@ -562,7 +611,7 @@ class DiscussionService:
             "WHERE thread_id = ? ORDER BY joined_at, agent_id",
             (str(thread_id),),
         )
-        return [_row(row) or {} for row in rows]
+        return [_member_dict(row) or {} for row in rows]
 
     def get_member(self, thread_id: str, agent_id: str) -> Optional[Dict[str, Any]]:
         row = self.db.fetchone(
@@ -570,7 +619,7 @@ class DiscussionService:
             "WHERE thread_id = ? AND agent_id = ?",
             (str(thread_id), str(agent_id)),
         )
-        return _row(row)
+        return _member_dict(row)
 
     # ------------------------------------------------------------
     # posts
@@ -940,6 +989,7 @@ class DiscussionService:
                         thread_id, agent_id,
                         max(int(item["seq"]) for item in posts))
                     continue
+                member_roles = list(member.get("role_ids") or [])
                 out.append({
                     "thread": thread,
                     "thread_id": thread_id,
@@ -947,6 +997,7 @@ class DiscussionService:
                     "task_id": str(thread.get("task_id") or ""),
                     "agent_id": agent_id,
                     "role_id": str(member.get("role_id") or ""),
+                    "role_ids": member_roles,
                     "posts": pending,
                     "max_seq": max(int(item["seq"]) for item in pending),
                     "turns": turns,

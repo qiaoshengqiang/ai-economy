@@ -35,6 +35,7 @@ from work.project_context import (
     read_project_file,
 )
 from work.images import image_content_part, read_image_data_url
+from work.worker_roles import render_discussion_roles_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,8 @@ class DiscussionTurnRuntime:
         thread_id: str,
         agent_id: str,
         role_id: str = "",
+        role_ids: Optional[List[str]] = None,
+        roles: Optional[List[Any]] = None,
         role_prompt: str = "",
         max_tokens: int = 65536,
     ) -> None:
@@ -93,7 +96,17 @@ class DiscussionTurnRuntime:
         self.service = service
         self.thread_id = str(thread_id or "")
         self.agent_id = str(agent_id or "")
-        self.role_id = str(role_id or "")
+        self.roles = list(roles or [])
+        self.role_id = str(
+            role_id
+            or (getattr(self.roles[0], "role_id", "") if self.roles else "")
+            or ""
+        )
+        self.role_ids = list(role_ids or [])
+        if not self.role_ids and self.role_id:
+            self.role_ids = [self.role_id]
+        if self.roles:
+            role_prompt = render_discussion_roles_prompt(self.roles)
         self.role_prompt = str(role_prompt or "")
         self.max_tokens = max(128, int(max_tokens or 65536))
 
@@ -391,6 +404,25 @@ class DiscussionTurnRuntime:
         return result
 
 
+def _invite_role_ids(payload: Mapping[str, Any]) -> List[str]:
+    """解析 invite 动作的角色：roles 列表优先，兼容旧 role_id。"""
+    raw = payload.get("roles")
+    items: List[Any] = []
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    elif isinstance(raw, str) and raw.strip():
+        items = [raw]
+    out: List[str] = []
+    for item in items:
+        value = str(item or "").strip()
+        if value and value not in out:
+            out.append(value)
+    legacy = str(payload.get("role_id") or "").strip()
+    if not out and legacy:
+        out = [legacy]
+    return out
+
+
 class PiDiscussionOutbox:
     """Owner Pi 写入的讨论动作 outbox。"""
 
@@ -412,6 +444,7 @@ class PiDiscussionOutbox:
         thread_id: str,
         actor: str,
         valid_agents: Optional[Sequence[str]] = None,
+        valid_roles: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         outcome: Dict[str, Any] = {
             "wait": False, "close": False, "results": [], "errors": [],
@@ -421,6 +454,8 @@ class PiDiscussionOutbox:
             return outcome
         validate_agents = valid_agents is not None
         valid = set(str(x) for x in (valid_agents or ()))
+        validate_roles = valid_roles is not None
+        valid_role_set = set(str(x) for x in (valid_roles or ()))
         with self._lock:
             paths = sorted(self.pending.glob("*.json"))
             loaded = []
@@ -468,9 +503,48 @@ class PiDiscussionOutbox:
                     item: Dict[str, Any] = {"action": action, "file": path.name}
                     if action == "invite":
                         agent_id = str(payload.get("agent_id") or "").strip()
-                        role_id = str(payload.get("role_id") or "").strip()
+                        role_ids = _invite_role_ids(payload)
+                        role_id = role_ids[0] if role_ids else ""
                         if not agent_id:
                             raise ValueError("invite 需要 agent_id")
+                        if len(role_ids) > 3:
+                            warning = {
+                                "file": path.name,
+                                "action": "invite",
+                                "agent_id": agent_id,
+                                "error": "too_many_roles",
+                                "message": "一次最多分配 3 个角色，邀请已忽略",
+                            }
+                            outcome["warnings"].append(warning)
+                            outcome["skipped"].append(warning)
+                            self.skipped.mkdir(parents=True, exist_ok=True)
+                            try:
+                                path.replace(self.skipped / path.name)
+                            except OSError:
+                                pass
+                            continue
+                        if validate_roles:
+                            unknown_roles = [
+                                rid for rid in role_ids
+                                if rid not in valid_role_set
+                            ]
+                            if unknown_roles:
+                                warning = {
+                                    "file": path.name,
+                                    "action": "invite",
+                                    "agent_id": agent_id,
+                                    "unknown_roles": unknown_roles,
+                                    "error": "role_unavailable",
+                                    "message": "包含未知或已归档角色，邀请已忽略",
+                                }
+                                outcome["warnings"].append(warning)
+                                outcome["skipped"].append(warning)
+                                self.skipped.mkdir(parents=True, exist_ok=True)
+                                try:
+                                    path.replace(self.skipped / path.name)
+                                except OSError:
+                                    pass
+                                continue
                         if validate_agents and agent_id not in valid:
                             # 已停用、归档或 Front Agent 不能被拉入讨论：
                             # 忽略该邀请（不使任务失败），只留下警告。
@@ -493,9 +567,10 @@ class PiDiscussionOutbox:
                             raise ValueError("Owner 已经在讨论区里")
                         service.add_member(
                             thread_id, agent_id, actor=actor,
-                            role_id=role_id)
+                            role_id=role_id, role_ids=role_ids)
                         item["ok"] = True
                         item["agent_id"] = agent_id
+                        item["role_ids"] = role_ids
                     elif action == "post":
                         stats = service.post_stats(thread_id)
                         if stats.get("is_full"):

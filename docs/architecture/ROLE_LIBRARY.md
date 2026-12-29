@@ -18,25 +18,39 @@ resources/public/roles/
 ```
 
 当前覆盖配置中的角色：`generalist`、`frontend_engineer`、`game_developer`、
-`backend_engineer`、`researcher`、`writer`、`qa_verifier`、`teacher`。
+`backend_engineer`、`researcher`、`writer`、`qa_verifier`、`teacher`、
+`domain_expert`、`systems_architect`、`data_analyst`、`simulation_engineer`、
+`security_engineer`。
 未来新增/自定义角色可在该目录下添加同名目录，不需要新数据库表。
 
 ## 2. 访问方式
 
 ### Builtin Native 引擎
 
-- `NativeToolbox` 在 Task 有 `role` 且该角色有资料库时注册只读工具 `role_help`：
-  - `{}`：列出当前角色资料；
-  - `{"doc": "checklist.md"}`：读取指定文档；
-  - `{"query": "keyword"}`：在当前角色资料中做字面搜索；
-- `role_help` 自动绑定当前 Task 的角色，不接受任意角色参数；
+- `NativeToolbox` 在 Task 有已分配角色且该角色有资料库时注册只读工具 `role_help`：
+  - `{}`：列出当前任务已分配角色的资料（多角色时按角色分组）；
+  - `{"role_id": "game_developer", "doc": "checklist.md"}`：读取指定文档；
+  - `{"role_id": "game_developer", "query": "keyword"}`：在指定角色资料中搜索，
+    省略 `role_id` 时搜索所有已分配角色；
+- `role_help` 只能访问当前 Task 已分配的角色，`role_id` 不在其中会被拒绝；
 - Task 初始 prompt 只注入**短指针**（资料入口、使用方式、背景知识边界），
   不注入资料正文。
 
+### 多角色分配
+
+- **Front → Worker（任务级）**：Task `acceptance` 同时保存主角色 `role` 与
+  有序列表 `roles`（第一个为主角色，最多 3 个，去重）。单角色使用旧行为；
+  多角色 prompt 会标明主角色/协作角色与职责边界。
+- **Task Owner → 讨论成员（成员级）**：任务 Owner 在讨论 outbox 的 `invite`
+  动作中可用 `roles` 数组给被邀请成员分配多个角色（兼容旧 `role_id`）；
+  角色存于 `discussion_members.role_ids_json`，仅在该讨论区成员关系内生效。
+- 角色不是 Agent 永久身份、权限或预算；未知/已归档角色不会被接受。
+
 ### Pi 引擎
 
-- 任务开始时把当前角色资料复制到 `tasks/<task_id>/.aieos/role-library/<role_id>/`；
-- Pi prompt 给出该只读快照的 `index.md` 路径，提示用原生 `read` / `grep`
+- 任务开始时把每个已分配角色的资料复制到
+  `tasks/<task_id>/.aieos/role-library/<role_id>/`；
+- Pi prompt 列出各角色快照的 `index.md` 路径，提示用原生 `read` / `grep`
   按需查阅；
 - 不把 `resources/public/` 的宿主机路径暴露给 Agent。
 
@@ -62,4 +76,6 @@ resources/public/roles/
 - `work/builtin_native_runtime.py`
 - `work/pi_runtime.py`
 - `tests/test_role_library.py`
+- `tests/test_multi_role.py`
+- `storage/models.py`（`discussion_members.role_ids_json`）
 - `docs/architecture/README.md`

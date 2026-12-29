@@ -896,6 +896,9 @@ Role 是弱信号；work_profile 依据任务本身判断。
    - reply：只给人类看的回复；不要假设它已经传达给 Worker。
    Worker 依据 task_text 执行；需求、约束、验收标准、交付物写进 task_text。
    preferred_agent 是路由元数据；空 / 省略 = 系统选择一个空闲 worker。
+   roles 是任务级专业角色列表（新格式，按主次排序，第一个是主角色，
+   最多 3 个；仅在任务确实需要多个专业视角时使用多个）；
+   旧的单个 "role":"..." 字段仍然兼容。
    workdir（可选）是相对当前根工作目录的子目录，例如 "frontend" /
    "backend/api"；省略 = 根目录本身。不能是绝对路径、不能包含 ..，
    也不能逃逸根目录；系统会自动创建该子目录。
@@ -903,7 +906,7 @@ Role 是弱信号；work_profile 依据任务本身判断。
    {{"intent":"handoff",
      "task_text":"...",
      "front_notes":"...",
-     "role":"worker 角色 id 之一",
+     "roles":["worker 角色 id 之一（可多个，按主次排序）"],
      "workdir":"optional/relative/subdir",
      "work_profile":"direct|standard|creative_product",
      "preferred_agent":"optional agent_id",
@@ -965,7 +968,7 @@ set_mode）按你给出的顺序执行。
 
 一个回合内可以派发多个 handoff（一次最多 8 个 handoff）。
 如果人类一次提出多个彼此独立、可分别验收的任务：
-- 每个 handoff 必须有自己的 task_text / role / work_profile / preferred_agent；
+- 每个 handoff 必须有自己的 task_text / roles / work_profile / preferred_agent；
 - 每个 handoff 都指定 workdir，且各自不同、互不重叠（不能相同，也不能
   一个是另一个的父目录）；根目录本身与任何子目录重叠；
 - 同一个 Worker 一个回合只能接一个执行动作；多个 handoff 必须分配不同的

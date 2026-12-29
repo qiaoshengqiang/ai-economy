@@ -52,7 +52,7 @@ _NATURAL_DECISION_KEYS = frozenset({
     "goal", "brief", "task_text", "front_notes", "question", "reply",
     "reason", "confidence", "deliverables", "constraints",
     "acceptance_expectations", "ambiguities", "non_goals",
-    "context_refs", "files", "role", "workdir", "work_profile",
+    "context_refs", "files", "role", "roles", "workdir", "work_profile",
     "preferred_agent", "reply_style", "front_mode", "work_mode", "task_id",
     "rework_scope",
 })
@@ -93,6 +93,26 @@ def _iter_json_objects(text: str):
             fenced = any(
                 start <= index < end for start, end in ranges)
             yield value, fenced
+
+
+def _roles_from_payload(payload: Dict[str, Any]) -> Tuple[str, List[str]]:
+    """解析 roles 列表（新格式）与 role 单值（旧格式）。"""
+    roles: List[str] = []
+    raw = payload.get("roles")
+    items: List[Any] = []
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    elif str(raw or "").strip():
+        items = [raw]
+    for item in items:
+        value = str(item or "").strip()
+        if value and value not in roles:
+            roles.append(value)
+    legacy = str(payload.get("role") or "").strip()
+    if not roles and legacy:
+        roles = [legacy]
+    primary = roles[0] if roles else legacy
+    return primary, roles
 
 
 def _brief_from(payload: Dict[str, Any], human_text: str) -> Optional[FrontBrief]:
@@ -269,13 +289,15 @@ def parse_front_decision(
                 brief.task_text = task_text
                 brief.front_notes = front_notes or brief.front_notes
                 brief.reply_style = reply_style or brief.reply_style
+            role, roles = _roles_from_payload(payload)
             return FrontDecision(
                 intent=raw_intent, brief=brief,
                 reply=str(payload.get("reply") or "").strip(),
                 reply_style=reply_style,
                 preferred_agent=str(
                     payload.get("preferred_agent") or "").strip(),
-                role=str(payload.get("role") or "").strip(),
+                role=role,
+                roles=roles,
                 workdir=str(payload.get("workdir") or "").strip(),
                 work_profile=str(
                     payload.get("work_profile") or "standard").strip(),
@@ -292,9 +314,12 @@ def parse_front_decision(
                     payload.get("reply_style") or "").strip()
                 brief.front_notes = str(
                     payload.get("front_notes") or "").strip()
+            role, roles = _roles_from_payload(payload)
             return FrontDecision(
                 intent=raw_intent, task_id=task_id, brief=brief,
                 reply=str(payload.get("reply") or "").strip(),
+                role=role,
+                roles=roles,
                 rework_scope=str(
                     payload.get("rework_scope") or "enhance").strip(),
                 confidence=confidence,
@@ -310,9 +335,12 @@ def parse_front_decision(
                     payload.get("reply_style") or "").strip()
                 brief.front_notes = str(
                     payload.get("front_notes") or "").strip()
+            role, roles = _roles_from_payload(payload)
             return FrontDecision(
                 intent=raw_intent, task_id=task_id, brief=brief,
                 reply=str(payload.get("reply") or "").strip(),
+                role=role,
+                roles=roles,
                 confidence=confidence,
                 reason=str(payload.get("reason") or "")), ""
 

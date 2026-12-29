@@ -386,7 +386,10 @@
       });
     };
     addFact("agent", "Agent", task.creator || "");
-    addFact("role", "Role", task.role || "");
+    const roleText = (Array.isArray(task.roles) && task.roles.length
+      ? task.roles.join(" / ")
+      : (task.role || ""));
+    addFact("role", "Role", roleText);
     if (task.workdir) {
       addFact("workdir", "工作目录", task.workdir, task.workdir);
     }
@@ -792,8 +795,13 @@
     setText(view.discussion.title, `讨论区 · ${thread.status || ""}`);
     const members = (discussion.members || [])
       .filter((item) => item.state === "active")
-      .map((item) => item.agent_id + (
-        item.role_id ? `(${item.role_id})` : ""));
+      .map((item) => {
+        const roleIds = (Array.isArray(item.role_ids) && item.role_ids.length)
+          ? item.role_ids
+          : (item.role_id ? [item.role_id] : []);
+        return item.agent_id + (
+          roleIds.length ? `(${roleIds.join(",")})` : "");
+      });
     setText(view.discussion.members,
       `成员：${members.join("、") || "（无）"}`);
 

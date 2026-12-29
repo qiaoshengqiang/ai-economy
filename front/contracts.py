@@ -181,7 +181,10 @@ class FrontDecision:
     #: 空字符串 = 没有指定，由系统选空闲 Agent。
     preferred_agent: str = ""
     #: handoff：任务级专业角色（见 work.worker_roles）。
+    #: 旧字段，保留为主角色 / 兼容旧格式；新格式使用 roles。
     role: str = ""
+    #: handoff / rework / follow_up：任务级角色列表，第一个为主角色。
+    roles: List[str] = field(default_factory=list)
     #: handoff：相对当前根工作目录的执行子目录；空 = 根目录本身。
     #: 由系统解析并限制在根目录内部，不能是绝对路径或逃逸。
     workdir: str = ""
@@ -215,6 +218,22 @@ class FrontDecision:
 
         self.workdir = str(self.workdir or "").strip()
 
+        clean_roles: List[str] = []
+        raw_roles: List[Any] = []
+        if isinstance(self.roles, (list, tuple)):
+            raw_roles = list(self.roles)
+        elif str(self.roles or "").strip():
+            raw_roles = [self.roles]
+        for item in raw_roles:
+            value = str(item or "").strip()
+            if value and value not in clean_roles:
+                clean_roles.append(value)
+        legacy_role = str(self.role or "").strip()
+        if not clean_roles and legacy_role:
+            clean_roles = [legacy_role]
+        self.roles = clean_roles
+        self.role = clean_roles[0] if clean_roles else legacy_role
+
         if self.intent == FrontIntent.CLARIFY:
             if not str(self.question or "").strip():
                 self.question = "我需要再确认一下你的目标，能具体说明吗？"
@@ -232,6 +251,7 @@ class FrontDecision:
             "reply_style": self.reply_style,
             "preferred_agent": self.preferred_agent,
             "role": self.role,
+            "roles": list(self.roles),
             "workdir": self.workdir,
             "work_profile": self.work_profile,
             "front_mode": self.front_mode,

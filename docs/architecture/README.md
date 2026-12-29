@@ -99,7 +99,7 @@ ADR            ← 单个决策的历史与理由（中）
 |---|---|
 | **版本** | **`v0.3.0`**（当前状态见 [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md)） |
 | **阶段** | Agent Core V1 · Tool Runtime V1 · 统一工作目录 · Pi Work（autonomous / discussion）· Builtin Native Tool Calling · 讨论区（生活区 / 工作区）· 统一 Agent Inbox 已实现 |
-| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6044 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
+| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6054 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
 | **协议** | v1 |
 | **Memory 四层** | **Layer 1 `CURRENT`** · **Layer 2 `CURRENT`** · Layer 3/4 `FUTURE`（见 AGENTS.md §4） |
 | **Task Workspace** | `TaskWorkspaceRef` 仍是纯引用；**Workspace Core v1 已实现**（资源树 / 锁 / 版本，ADR-0029） |
