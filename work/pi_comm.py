@@ -23,9 +23,8 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from communication import MessageType
 from core.identity import format_agent_label
-from work.comm_bridge import run_coro
+from work.agent_messaging import send_agent_message
 
 logger = logging.getLogger(__name__)
 
@@ -288,24 +287,16 @@ class PiOutboxBridge:
         text = str(payload.get("text") or "").strip()
         if not to_agent or not text:
             raise ValueError("outbox 需要 to 和 text")
-        if to_agent == self.actor:
-            raise ValueError("不能发给自己")
         task_id = str(payload.get("task_id") or self.task_id).strip()
         conversation_id = str(
             payload.get("conversation_id") or "").strip()
-        if not conversation_id:
-            conversation_id = (
-                f"conv_{task_id}_{self.actor}_{to_agent}")
-        run_coro(self.communication.send(
-            self.actor,
-            to_agent,
+        result = send_agent_message(
+            self.communication,
+            from_agent=self.actor,
+            to_agent=to_agent,
             text=text,
-            message_type=MessageType.TEXT,
-            payload={
-                "kind": "agent_message",
-                "task_id": task_id,
-                "text": text,
-            },
-            trace_id=task_id,
+            task_id=task_id,
             conversation_id=conversation_id,
-        ))
+        )
+        if not result.get("ok"):
+            raise ValueError(str(result.get("message") or "发送失败"))

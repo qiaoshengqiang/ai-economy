@@ -10,7 +10,9 @@ Work 层动作组合
 
 🔒 刻意不注册：
 
-    · message_send           Work 层没有 Agent 间消息
+    · message_send           旧 actions 工作动作组合不注册 Agent 间消息
+                              （BuiltinNativeRuntime 原生工具 message_send /
+                              Pi outbox 另属运行期通信）
     · task_create            Task 已由 Team Lead 创建
     · assign_acceptance      Team 验收走原有执行服务；Solo 自己完成
     · public_query           生活层公开信息查询

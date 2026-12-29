@@ -231,6 +231,201 @@ def test_native_runtime_respects_cancellation_and_releases_lock(tmp_path):
     lock.release()
 
 
+def test_native_toolbox_message_send_schema_and_validation(tmp_path):
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    env = WorkEnvironment(workdir)
+    calls = []
+
+    def send(*, to_agent, text):
+        calls.append((to_agent, text))
+        return {
+            "ok": True,
+            "message_id": "msg_1",
+            "to": to_agent,
+            "message_type": "TEXT",
+        }
+
+    toolbox = NativeToolbox(
+        env,
+        agent_id="agent_b",
+        task_id="task_x",
+        message_send_fn=send,
+    )
+    schema = next(
+        item["function"] for item in toolbox.schemas()
+        if item["function"]["name"] == "message_send"
+    )
+    props = schema["parameters"]["properties"]
+    assert set(props) == {"to", "text"}
+    assert schema["parameters"]["required"] == ["to", "text"]
+    assert "from_agent" not in props
+    assert "message_type" not in props
+    assert "payload" not in props
+
+    ok = toolbox.execute("message_send", {
+        "to": "agent_c", "text": "请检查接口"})
+    assert ok == {
+        "ok": True,
+        "message_id": "msg_1",
+        "to": "agent_c",
+        "message_type": "TEXT",
+    }
+    assert calls == [("agent_c", "请检查接口")]
+
+    self_send = toolbox.execute("message_send", {
+        "to": "agent_b", "text": "hi"})
+    assert self_send["ok"] is False
+    assert self_send["code"] == "self_recipient"
+    missing_to = toolbox.execute("message_send", {"text": "hi"})
+    assert missing_to["code"] == "missing_recipient"
+    empty_text = toolbox.execute("message_send", {
+        "to": "agent_c", "text": "   "})
+    assert empty_text["code"] == "empty_message"
+    assert len(calls) == 1
+
+    no_comm = NativeToolbox(
+        env, agent_id="agent_b", task_id="task_x")
+    names = {item["function"]["name"] for item in no_comm.schemas()}
+    assert "message_send" not in names
+
+
+def test_native_runtime_message_send_delivers_and_receives_reply(tmp_path):
+    from types import SimpleNamespace as NS
+
+    from communication import CommunicationManager, LocalTransport
+    from communication.recorder import CommunicationRecorder
+    from storage.database import Database
+    from work.comm_bridge import run_coro
+
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path,
+        [
+            _response("", [_tool_call(
+                "call_msg", "message_send",
+                {"to": "agent_c", "text": "请确认接口签名"})]),
+            _response("已收到回复并继续"),
+        ],
+    )
+    db = Database(":memory:")
+    db.initialize()
+    recorder = CommunicationRecorder(db=db, store_payload=True)
+    manager = CommunicationManager(LocalTransport(), recorder=recorder)
+    for aid in ("agent_b", "agent_c"):
+        manager.register(NS(agent_id=aid, name=aid), capabilities=())
+        recorder.initialize_inbox(
+            aid, enabled=True,
+            cutover_at="2000-01-01T00:00:00+00:00")
+    runtime.communication = manager
+
+    original_generate = agent.generate
+
+    def generate(messages=None, **kwargs):
+        response = original_generate(messages=messages, **kwargs)
+        if len(agent.calls) == 1:
+            run_coro(manager.send(
+                "agent_c", "agent_b", text="接口已确认",
+                message_type="TEXT",
+                payload={"kind": "agent_message", "text": "接口已确认"}))
+        return response
+
+    agent.generate = generate
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        max_turns=4,
+        agent_unavailable_reason_fn=(
+            lambda aid: "" if aid == "agent_c"
+            else f"未知 Agent：{aid}"),
+    )
+
+    result = runner.run()
+
+    assert result.ok is True, result.error
+    tool_names = {
+        item["function"]["name"] for item in agent.calls[0]["tools"]}
+    assert "message_send" in tool_names
+    rows = recorder.conversation("conv_task_native_1_agent_b_agent_c")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["message_type"] == "TEXT"
+    assert row["from_agent"] == "agent_b"
+    assert row["to_agent"] == "agent_c"
+    assert row["trace_id"] == "task_native_1"
+    payload = json.loads(row["payload"])
+    assert payload == {
+        "kind": "agent_message",
+        "task_id": "task_native_1",
+        "text": "请确认接口签名",
+    }
+
+    second_messages = agent.calls[1]["messages"]
+    tool_results = [
+        item.get("content", "") for item in second_messages
+        if item.get("role") == "tool"
+    ]
+    assert any('"ok": true' in text and "message_id" in text
+               for text in tool_results)
+    injected = "\n".join(
+        str(item.get("content") or "") for item in second_messages
+        if item.get("role") == "user"
+    )
+    assert "接口已确认" in injected
+    assert recorder.list_pending("agent_b") == []
+    pending_to_c = recorder.list_pending("agent_c")
+    assert len(pending_to_c) == 1
+    assert pending_to_c[0]["message_id"] == rows[0]["message_id"]
+
+
+def test_native_runtime_message_send_rejects_unavailable_recipient(tmp_path):
+    from types import SimpleNamespace as NS
+
+    from communication import CommunicationManager, LocalTransport
+    from communication.recorder import CommunicationRecorder
+    from storage.database import Database
+
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path,
+        [
+            _response("", [_tool_call(
+                "call_msg", "message_send",
+                {"to": "agent_f", "text": "hi"})]),
+            _response("已跳过不可用收件人"),
+        ],
+    )
+    db = Database(":memory:")
+    db.initialize()
+    recorder = CommunicationRecorder(db=db, store_payload=True)
+    manager = CommunicationManager(LocalTransport(), recorder=recorder)
+    for aid in ("agent_b", "agent_f"):
+        manager.register(NS(agent_id=aid, name=aid), capabilities=())
+        recorder.initialize_inbox(
+            aid, enabled=True,
+            cutover_at="2000-01-01T00:00:00+00:00")
+    runtime.communication = manager
+
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        max_turns=3,
+        agent_unavailable_reason_fn=(
+            lambda aid: f"Agent {aid} 已停用或归档"
+            if aid == "agent_f" else ""),
+    )
+    result = runner.run()
+
+    assert result.ok is True, result.error
+    tool_results = [
+        item.get("content", "")
+        for item in agent.calls[1]["messages"]
+        if item.get("role") == "tool"
+    ]
+    assert any("agent_unavailable" in text and "已停用" in text
+               for text in tool_results)
+    assert recorder.conversation(
+        "conv_task_native_1_agent_b_agent_f") == []
+
+
 def test_native_toolbox_workspace_tools_and_path_errors(tmp_path):
     workdir = tmp_path / "project"
     workdir.mkdir()

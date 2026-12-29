@@ -17,13 +17,14 @@ from __future__ import annotations
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from core.identity import format_agent_identity
 from core.system_prompt import render_system_prompt, world_prompt_from_config
 from core.task import Task, TaskMode, TaskStatus
 from core.task_execution import TaskResultRef
 from work.agent_inbox import drain_inbox
+from work.agent_messaging import send_agent_message
 from work.drafts import TaskDraftStore
 from work.lifecycle import WorkLifecycle, WorkLifecycleError
 from work.native_tools import NativeToolbox
@@ -56,6 +57,7 @@ class BuiltinNativeRuntime:
         max_read_only_turns: int = 8,
         cognitive_budget: int = 65536,
         resume_context: str = "",
+        agent_unavailable_reason_fn: Optional[Callable[[str], str]] = None,
     ) -> None:
         if task.mode != TaskMode.SOLO:
             raise ValueError(
@@ -86,6 +88,8 @@ class BuiltinNativeRuntime:
         self.max_read_only_turns = max(0, int(max_read_only_turns or 0))
         self.cognitive_budget = max(1, int(cognitive_budget or 65536))
         self.resume_context = str(resume_context or "").strip()
+        self.agent_unavailable_reason_fn = (
+            agent_unavailable_reason_fn or (lambda _aid: ""))
         self.run_id = f"run_{uuid.uuid4().hex[:12]}"
         self.lifecycle = WorkLifecycle(
             runtime.tasks,
@@ -180,6 +184,7 @@ class BuiltinNativeRuntime:
                 "content": self._initial_prompt(
                     task, actor, initial_inbox=initial_inbox),
             }]
+            communication = getattr(self.rt, "communication", None)
             toolbox = NativeToolbox(
                 self.env,
                 agent_id=actor,
@@ -188,6 +193,11 @@ class BuiltinNativeRuntime:
                 runtime=self.rt,
                 complete_fn=self._complete_fn,
                 drafts=self.drafts,
+                message_send_fn=(
+                    (lambda *, to_agent, text: self._send_agent_message(
+                        actor, to_agent=to_agent, text=text))
+                    if communication is not None else None
+                ),
             )
             generate_kwargs: Dict[str, Any] = {
                 "task_id": task.task_id,
@@ -402,11 +412,22 @@ class BuiltinNativeRuntime:
             except Exception:                                 # noqa: BLE001
                 persona = ""
         world = world_prompt_from_config(resolved)
+        communication_section = ""
+        if getattr(self.rt, "communication", None) is not None:
+            communication_section = (
+                "\n========== Agent 通信 ==========\n"
+                "- 需要与其他 Agent 协调时，可调用 message_send 工具：\n"
+                '  {"to":"agent_c","text":"请确认接口签名"}\n'
+                "- 消息是普通文本，不会改变 Task 状态；"
+                "Task 状态仍由 Task Core / work_complete 负责。\n"
+                "- 对方回复会在后续轮次作为「Agent 收件箱」消息注入。\n"
+            )
         platform = (
             "你是 AIEOS 的 Work 执行 Agent，正在真实工作目录中完成一个 Task。\n"
             "你只能使用提供的工具读取和修改工作目录、私有 workspace 与记忆。\n"
             "任务未完成时继续调用工具；完成任务时调用 work_complete。\n"
             "不要声称完成了实际没有完成的操作；工具结果是环境事实。"
+            + communication_section
         )
         return render_system_prompt(
             world_prompt_value=world,
@@ -551,6 +572,25 @@ class BuiltinNativeRuntime:
 
         return format_agent_label(
             resolve_agent_name(self.rt, agent_id), agent_id)
+
+    def _send_agent_message(
+        self, actor: str, *, to_agent: str, text: str,
+    ) -> Dict[str, Any]:
+        return send_agent_message(
+            getattr(self.rt, "communication", None),
+            from_agent=actor,
+            to_agent=to_agent,
+            text=text,
+            task_id=self.task.task_id,
+            unavailable_reason_fn=self._agent_unavailable_reason,
+        )
+
+    def _agent_unavailable_reason(self, agent_id: str) -> str:
+        try:
+            return str(
+                self.agent_unavailable_reason_fn(agent_id) or "").strip()
+        except Exception as exc:                              # noqa: BLE001
+            return f"收件人校验失败：{type(exc).__name__}: {exc}"
 
     def _drain_inbox(self, actor: str) -> str:
         return drain_inbox(

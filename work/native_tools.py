@@ -57,6 +57,7 @@ class NativeToolbox:
         runtime: Any = None,
         complete_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         drafts: Any = None,
+        message_send_fn: Optional[Callable[..., Dict[str, Any]]] = None,
     ) -> None:
         self.env = env
         self.agent_id = str(agent_id)
@@ -65,6 +66,7 @@ class NativeToolbox:
         self.runtime = runtime
         self.complete_fn = complete_fn
         self.drafts = drafts
+        self.message_send_fn = message_send_fn
         self._schemas: List[Dict[str, Any]] = []
         self._build_schemas()
 
@@ -167,6 +169,16 @@ class NativeToolbox:
                 ["path"],
             ),
         ]
+        if callable(self.message_send_fn):
+            schemas.append(_tool_schema(
+                "message_send",
+                "给另一个 Agent 发一条普通文本消息（不影响 Task 状态）",
+                {
+                    "to": {"type": "string"},
+                    "text": {"type": "string"},
+                },
+                ["to", "text"],
+            ))
         if self.drafts is not None:
             schemas.extend([
                 _tool_schema(
@@ -475,6 +487,62 @@ class NativeToolbox:
             "ok": False,
             "code": "complete_failed",
             "message": "complete_fn 返回了非对象",
+        }
+
+    # ------------------------------------------------------------
+    # Agent 通信
+    # ------------------------------------------------------------
+    def _tool_message_send(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if not callable(self.message_send_fn):
+            return {
+                "ok": False,
+                "code": "message_unavailable",
+                "message": "当前 Runtime 不支持 Agent 间消息",
+            }
+        to_agent = str(args.get("to") or "").strip()
+        text = str(args.get("text") or "").strip()
+        if not to_agent:
+            return {
+                "ok": False,
+                "code": "missing_recipient",
+                "message": "message_send 需要 to",
+            }
+        if to_agent == self.agent_id:
+            return {
+                "ok": False,
+                "code": "self_recipient",
+                "message": "不能发给自己",
+            }
+        if not text:
+            return {
+                "ok": False,
+                "code": "empty_message",
+                "message": "message_send 需要 text",
+            }
+        try:
+            raw = self.message_send_fn(to_agent=to_agent, text=text)
+        except Exception as exc:                              # noqa: BLE001
+            return {
+                "ok": False,
+                "code": "send_failed",
+                "message": f"{type(exc).__name__}: {exc}",
+            }
+        if not isinstance(raw, Mapping):
+            return {
+                "ok": False,
+                "code": "send_failed",
+                "message": "发送回调返回了非对象",
+            }
+        result = dict(raw)
+        if not result.get("ok"):
+            result.setdefault("code", "send_failed")
+            result.setdefault("message", "发送失败")
+            return result
+        return {
+            "ok": True,
+            "message_id": str(result.get("message_id") or ""),
+            "to": str(result.get("to") or to_agent),
+            "message_type": str(result.get("message_type") or "TEXT"),
         }
 
     # ------------------------------------------------------------

@@ -2148,6 +2148,8 @@ class AIEOSController:
                     max_read_only_turns=self.max_read_only_turns,
                     cognitive_budget=self.cognitive_budget,
                     timeout_seconds=self._pi_timeout(),
+                    agent_unavailable_reason_fn=(
+                        self._life_agent_unavailable_reason),
                     should_stop=lambda: job.cancelled,
                     round_sink=lambda payload: self._record_round(
                         task_id, payload),
@@ -4114,6 +4116,8 @@ class AIEOSController:
                 cognitive_budget=self.cognitive_budget,
                 timeout_seconds=self._pi_timeout(),
                 role_prompt=role_prompt,
+                agent_unavailable_reason_fn=(
+                    self._life_agent_unavailable_reason),
                 should_stop=lambda: job.cancelled,
                 round_sink=lambda payload: self._record_round(
                     task_id, payload),
@@ -4694,6 +4698,8 @@ class AIEOSController:
                     timeout_seconds=self._pi_timeout(),
                     resume_context=resume_context,
                     role_prompt=role_prompt,
+                    agent_unavailable_reason_fn=(
+                        self._life_agent_unavailable_reason),
                     should_stop=lambda: job.cancelled,
                     round_sink=lambda payload: self._record_round(
                         task.task_id, payload),

@@ -217,14 +217,39 @@ Front IDLE
   → 立即消费
 
 Pi Task 运行中
-  → 在 phase / turn 边界读取
+  → 在 phase 开始时读取
 
 内置引擎 Task 运行中
-  → 不消费；等任务结束或显式 checkpoint
+  → 每次模型调用前 before_call 读取（Tool Loop 检查点）
 
 Agent 空闲但未启用 inbox
   → 消息留在持久队列
 ```
+
+### 4.4 Work 期发送（Pi outbox / 内置 `message_send`）
+
+两个引擎在 Work 执行期间都可以主动给其他 Agent 发消息，共用
+`work/agent_messaging.py` 的发送语义：
+
+```text
+Pi Work        → .aieos/pi-outbox/*.json → PiOutboxBridge.drain_and_send()
+Builtin Work   → 原生工具 message_send → BuiltinNativeRuntime 发送回调
+                       ↓
+        send_agent_message() → CommunicationManager.send()
+                       ↓
+        TEXT + payload.kind="agent_message" + task_id + text
+                       ↓
+        统一 Agent Inbox（communication_messages pending）
+```
+
+- 只允许普通 `TEXT`；不暴露 `message_type` / `payload` / `from_agent` 参数，
+  不能伪造 Task 生命周期消息；
+- `from_agent` 由运行时按当前 actor 注入；拒绝发给自身、空文本、
+  超过 4000 字符、未知 / 停用 / 归档收件人；
+- 发送不等待回复；接收方工作中时在下一个模型调用 / phase 检查点读取，
+  空闲且开启 `life.enabled && wake_on_message` 时由 LifeWakeService 唤醒；
+- 旧的 `work/actions.py` 工作动作组合仍不注册 `message_send`；
+  `TeamWorkRuntime` 团队动作管线不在 V1 覆盖范围。
 
 ---
 
