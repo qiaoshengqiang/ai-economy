@@ -1,6 +1,10 @@
 # Work 引擎语义改造 —— Solo ≠ 内置引擎
 
-> **状态：`CURRENT`（2026-11-16）**
+> **状态：`CURRENT`（2026-11-16；2026-12-29 更新）**
+>
+> **2026-12-29 更新：** 旧 Team 模式与旧 Pi `workflow` 阶段模式已移除；
+> Pi Work 只有 `autonomous` / `discussion`，内置引擎已改为 Builtin Native
+> Tool Calling Runtime（ADR-0067）。
 >
 > 目标：把「任务拓扑」和「执行引擎」拆成两个独立概念。
 > `Solo` 只表示**一个 Agent 独立完成**，不再表示 AIEOS 自己搭的执行循环。
@@ -55,7 +59,7 @@
 |---|---|---|
 | **任务拓扑** | `SOLO` / `TEAM` | 单 Agent 独立完成 / 多 Agent 协作 |
 | **执行引擎** | `BUILTIN` / `PI` | AIEOS 内置循环 / Pi Work |
-| **Pi 执行方式** | `workflow` / `autonomous` | **仅 Pi 引擎** |
+| **Pi 执行方式** | `autonomous` / `discussion` | **仅 Pi 引擎**；旧 `workflow` 已移除 |
 | **Front 方式** | `autonomous` / `relay` | Front 自己的行为 |
 | **Worker 角色** | `LEAD` / `MEMBER` / `QA` / `SOLO` | Work 层角色；`SOLO` 是单 Agent 任务的 worker |
 

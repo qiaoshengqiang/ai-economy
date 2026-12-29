@@ -1,7 +1,7 @@
 # AIEOS 当前版本与现状
 
-> **版本：`v0.2.0`**
-> **日期：2026-12-27**
+> **版本：`v0.3.0`**
+> **日期：2026-12-29**
 > **阶段：开发中 / 观察实验**
 > **协议版本：`1`**
 
@@ -13,7 +13,7 @@
 
 ## 1. 一句话现状
 
-> **当前工作方式：Human → Front → Pi Agent → 在真实工作目录中直接工作。**
+> **当前工作方式：Human → Front → Worker Agent（Pi / 内置）→ 在真实工作目录中直接工作。**
 >
 > 只有一个「工作目录」概念：用户没有选择目录时使用系统默认
 > `<项目根>/workspace/`；用户想改其他目录时在输入区选择。
@@ -22,12 +22,12 @@
 
 ---
 
-## 2. 工作目录模型（本次简化）
+## 2. 工作目录模型
 
 ```text
 用户提交任务
   → 工作目录 = 用户选择的目录；未选择则使用默认 workspace/
-  → Pi Agent 的 cwd = 工作目录，直接读 / 写 / 运行
+  → Worker Agent（Pi / 内置）的 cwd = 工作目录，直接读 / 写 / 运行
   → Task 元数据（TASK_DOC.md / work_state.json / pi-session 等）
     仍保存在 tasks/<task_id>/.aieos/，不污染工作目录
   → 结束后由文字总结（可选 aieos/RESULT.md）说明结果
@@ -53,10 +53,27 @@
 | 固定交付要求 | prompt 不再要求「必须产出真实交付文件 / RESULT.md 不算交付」 |
 | Output Commit | 删除 `commit/`：输出仓库、manual/limited/auto、基线分支、自动合并全部移除 |
 | Front `commit_confirm` | 意图、解析、prompt 与控制器处理全部移除 |
+| 旧 Team 模式 | `TeamWorkRuntime` / `TeamScheduler` / `TeamRegistry` / `WorkPlan` / `Replan` 与相关动作、提示词、CLI 分支已删除；`TaskMode.TEAM` 仅保留历史数据兼容 |
+| 旧 Pi workflow 阶段模式 | `work_mode` 只有 `autonomous`（推荐）与 `discussion`；旧 `workflow` 配置迁移为 `autonomous` |
+| 旧 Builtin Action Runtime | 内置引擎改为 Builtin Native Tool Calling Runtime（`work/builtin_native_runtime.py`） |
 | 旧残留任务 | `tasks/` 下历史孤儿任务目录已清理；旧 `archived_tasks.json` 已清空 |
 
 > `PROJECT_WORKDIR.md` / `OUTPUT_COMMIT.md` / `PI_WORK_LAYER_DESIGN.md` 中相关旧设计
-> 已标注为历史 / 已移除；ADR-0057/0058/0059/0060/0065 保留作历史记录。
+> 已标注为历史 / 已移除；ADR-0057/0058/0059/0060/0065 保留作历史记录，
+> ADR-0067 是当前 Builtin Native Tool Calling Runtime。
+
+### 2.2 v0.3.0 阶段变化（相对 v0.2.0）
+
+| 领域 | 变化 |
+|---|---|
+| 工作目录 | 统一 `workdir`：默认 `workspace/` + 可选自定义目录；目录锁替代双模式/快照/输出仓库 |
+| 讨论区 | 生活区 / 工作区两区分治；两栏 UI、增量刷新、安全 Markdown + 白名单颜色/动效；`@` 通知进入信箱（被动消息） |
+| Front | 新增讨论区动作（生活区创建/发帖/回帖，工作区只读）与只读生活日志动作 |
+| Builtin | 真实 workdir + 原生 Tool Calling 循环（Initializer → Tool Loop → Finalizer，ADR-0067） |
+| Inbox | 统一 Agent Inbox：内置 / Pi / Front 共用 `communication_messages` pending；Work 期 `message_send`（内置原生工具 + Pi outbox） |
+| Life | 生活日志页 / API、周期唤醒 + 委托闹钟、Agent 之间 `transfer`、人类充值 `TOP_UP`、只读 Task/记忆工具 |
+| Team | 旧 Team 模式与运行时彻底移除；协作改由多个 SOLO 任务 + `message_send` / 讨论区完成 |
+| 桌面端 | macOS Electron 桌面壳 Phase 0：托管引擎、SSE 状态事件、原生通知、Dock badge、菜单与托盘、独立讨论区/生活日志窗口（未打包） |
 
 ---
 
@@ -64,17 +81,26 @@
 
 ```text
 Front 模式：autonomous（default）或 relay
+Worker 引擎：Pi / 内置（按 Agent 配置）
 Pi 工作模式：autonomous（推荐）或 discussion
-Pi 引擎 Agent：agent_b / agent_c / agent_d / agent_e
+内置引擎：Native Tool Calling（真实 workdir + 原生工具）
 默认工作目录：<项目根>/workspace/
 ```
 
 - **Pi 自主模式（autonomous）**：最小系统提示 + 任务文本 + 原生工具；
 - **Pi 讨论模式（discussion）**：Owner 自动开启任务讨论区，可邀请 Agent 并 @ 唤醒；
   成员只能只读查看工作目录后发帖；Owner 等待讨论时 Task 保持 IN_PROGRESS，
-  成员新帖恢复 Owner；另有公共论坛（`/api/forum`、`/static/forum.html`）；
-  详见 [`architecture/DISCUSSION_MODE.md`](architecture/DISCUSSION_MODE.md)；
-- **内置引擎（非 Pi）**：暂未修改，仍按原逻辑运行；不参与本次工作目录简化。
+  成员新帖恢复 Owner；生活区与工作区统一在 `/static/forum.html` 与 `/api/forum`
+  查看；详见 [`architecture/DISCUSSION_MODE.md`](architecture/DISCUSSION_MODE.md)；
+- **内置引擎（Native Tool Calling）**：`Initializer → Agent Tool Loop → Finalizer`；
+  模型通过 OpenAI 风格 `tool_calls` 使用真实 workdir 文件工具、草稿、私有/公共/
+  短期/长期记忆、受控 `run_tool` / `tool_help` 与 `message_send`；不引入任意 bash，
+  不设默认固定轮次上限，与 Pi 共用 Work 总时长（默认 7200 秒）；
+- **Front**：`autonomous` / `relay` 传达模式；可多步调用动作（`artifact_read`、
+  `project_*`、`message_send`、`discussion_*`、`life_log_*`、`private_*`、`draft_*`）；
+  讨论区只在生活区创建主题 / 发帖 / 回帖，工作区任务讨论只读；生活日志只读；
+- **Life 层**：空闲 Agent 可因消息 / 闹钟 / 生活周期唤醒执行 Life Turn；
+  可通过生活日志页或 Front 只读查看生活日志；`TOP_UP` 只属于人类/系统入口。
 
 ---
 
@@ -84,42 +110,48 @@ Pi 引擎 Agent：agent_b / agent_c / agent_d / agent_e
 |---|---|
 | Agent 身份 / Wallet / Ledger / Economy | `CURRENT` |
 | Life 层 Agent 转账（`transfer`）/ 人类充值入口（`TOP_UP`） | `CURRENT` |
+| Life 唤醒 / 委托闹钟 / 生活日志（列表 + 详情） | `CURRENT` |
 | Task Core / 状态机 / 执行记录 | `CURRENT` |
 | Task Shared Context / Alignment | `CURRENT` |
 | Communication / Message Journal / Claim Lease | `CURRENT` |
-| Workspace Core v1（资源树 / Lock / Revision / Audit） | `CURRENT` |
+| 统一 Agent Inbox（内置 / Pi / Front）· 被动消息 `wake=false` | `CURRENT` |
+| Workspace Core v1（资源树 / Lock / Revision / Audit） | `CURRENT`（已冻结） |
 | Tool Runtime V1（受控代码执行） | `CURRENT` |
 | Vision Perception V1 / Demand Entry V1 | `CURRENT` |
 | Workspace Read / Edit / Search V1 | `CURRENT` |
-| Pi Work：autonomous / discussion（讨论模式） | `CURRENT` |
+| Pi Work：`autonomous` / `discussion` | `CURRENT` |
+| Builtin：Native Tool Calling + 真实 workdir | `CURRENT` |
 | 统一工作目录（默认 `workspace/` + 可选目录） | `CURRENT` |
-| 讨论模式：任务讨论区 / 公共论坛 / @ 唤醒 | `CURRENT` |
-| Front：autonomous / relay / set_mode / interrupt / follow_up / message_send | `CURRENT` |
+| 讨论区：生活区 / 工作区 · Front 生活区发帖 / 工作区只读 · Markdown 渲染 | `CURRENT` |
+| Front：`autonomous` / `relay` / `set_mode` / `interrupt` / `follow_up` / `message_send` / 讨论区 / 只读生活日志 | `CURRENT` |
 | Web Search / Fetch | `CURRENT` |
-| Agent Wakeup / Life Wake / 委托闹钟 | `CURRENT` |
 | 私有 / 公开记忆、Front 跨对话记忆、记忆面板 | `CURRENT` |
-| Front ↔ Worker 通信 / Inbox / 收件箱 | `CURRENT` |
-| UI 紧凑 Agent 列表 / 模式 / 计时 / 动画 / 设置页 / Markdown 回复 | `CURRENT` |
+| Front ↔ Worker 通信 / Inbox / 收件箱 | `CURRENT`（统一 Agent Inbox） |
+| Work 期 Agent 间消息（内置 `message_send` / Pi outbox） | `CURRENT` |
+| UI：紧凑 Agent 列表 / 模式 / 计时 / 动画 / 设置页 / Markdown 回复 / 讨论区两栏 / 生活日志 | `CURRENT` |
+| macOS 桌面壳（Electron Phase 0） | `CURRENT`（未打包 `.app` / DMG） |
 | AIEOS Launcher CLI | `CURRENT` |
 | 成本与缓存观测（llm_calls / prompt 缓存） | `CURRENT` |
 | 旧 Team 模式 | `REMOVED`（已删除；`TaskMode.TEAM` 仅保留历史数据兼容） |
-| 内置引擎 | 保留原样，待后续单独修改 |
+| 旧 Pi workflow 阶段模式 | `REMOVED`（`work_mode` 仅 `autonomous` / `discussion`） |
 
 已移除：Pi Task Snapshot、Output Commit、Project Workdir 双模式、recon、
-manifest/交付清单、旧任务残留、Pi workflow 阶段模式。
+manifest/交付清单、旧任务残留、Pi workflow 阶段模式、旧 Builtin Action Runtime、
+旧 Team 模式。
 
 ---
 
 ## 5. 已知限制
 
 - **旧 Team 模式已移除**：历史 `mode=TEAM` 任务只能作为只读记录查看，不能继续或返工；新的协作编程通过多个 SOLO 任务 + `message_send` / 讨论区完成。
-- **内置引擎**：没有自主模式，也没有接入工作目录简化；后续单独修改。
+- **内置引擎**：使用原生 Tool Calling + 受控 `run_tool`，不提供任意 bash；当前未接入图片回喂（视觉主要经由 Pi `read` / Front `project_read_image` / 讨论成员）。
 - **同一目录串行**：默认所有任务都在 `workspace/`，因此同一时间只能跑一个任务；
   没有队列/自动重试。
-- **成本**：Pi 自主任务仍可能消耗较多 token；没有任务级 token 硬预算。
-- **恢复粒度**：Pi 讨论/自主模式中断恢复按单阶段恢复，不恢复轮次级。
-- **任务详情页**：当前仍是旧版日志/轮次视图，信息偏多，后续随客户端一起改版。
-- **无流式输出 / 独立客户端**：当前仍依赖浏览器轮询。
+- **成本**：Pi / 内置任务仍可能消耗较多 token；没有任务级 token 硬预算。
+- **恢复粒度**：任务中断恢复按任务状态/阶段恢复，不逐轮恢复；长任务通用 Claim Lease 续租尚未实现。
+- **任务详情页**：当前仍是偏日志/轮次视图，信息偏多，后续随客户端一起改版。
+- **无逐 token 流式输出**：浏览器仍通过轮询，桌面壳新增 `/api/events` 状态事件流；尚无独立客户端。
+- **桌面端**：macOS Electron 桌面壳为 Phase 0，未打包 `.app` / DMG、未签名公证、无自动更新。
 - **平台**：主要验证 macOS；Windows 未支持。
 - **无 OS 级执行沙箱（待办）**：Agent 与 AIEOS 以同一 OS 用户运行；
   `WorkEnvironment` 路径校验、`ToolRunner` allowlist 都是进程内软约束，
@@ -132,31 +164,35 @@ manifest/交付清单、旧任务残留、Pi workflow 阶段模式。
 
 ---
 
-## 5.1 视觉能力（2026-12-27）
+## 5.1 视觉能力（2026-12-29）
 
 - 模型 profile 支持 `supports_image_input` 开关（设置页模型编辑器）；
 - Pi Work 模型支持图片时可用 `read` 看工作目录图片；提供本地截图 helper
   `scripts/aieos_vision.py`（`AIEOS_VISION_CMD`，仅本地 file/localhost）；
-- Front / 讨论成员新增只读 `project_read_image`，图片只附下一次模型请求，
+- Front / 讨论成员支持只读 `project_read_image`，图片只附下一次模型请求，
   不进入日志/历史/base64 持久化；
-- 内置引擎保留原有 `run_tool(playwright)` 截图视觉回喂。
+- 内置引擎当前走原生 Tool Calling，暂未接入图片回喂。
+
+---
 
 ## 6. 下一步
 
 1. **任务详情页改版 + 独立客户端 + API 流式输出**
    - 目标是类似主流 harness：点击任务详情即可查看思考过程和工具调用；
    - 当前任务详情页暂不做大改，等客户端方案一起重做。
-2. **内置引擎修改**（单独任务）。
-3. **观察与收敛**：继续在 Pi 自主链路和低成本上下文上做观察实验。
+2. **观察与收敛**：继续在 Pi 自主链路、Builtin Native Tool Calling、低成本上下文
+   与 Front relay 上做观察实验。
+3. **冻结路线图**：Change Pipeline Patch（见
+   [`architecture/implementation/CHANGE_PIPELINE_V1_DESIGN.md`](architecture/implementation/CHANGE_PIPELINE_V1_DESIGN.md)）。
 
 ---
 
 ## 7. 启动与验证
 
 ```bash
-./start_aieos.sh start
-./start_aieos.sh stop
-./start_aieos.sh status
+./aieos start
+./aieos status
+./aieos stop
 ./dev.sh test
 ```
 

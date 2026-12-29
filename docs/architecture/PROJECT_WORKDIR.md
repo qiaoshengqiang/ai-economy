@@ -1,6 +1,6 @@
 # 工作目录模型（简化版）
 
-> **状态：`CURRENT`（简化版，2026-12-27）**
+> **状态：`CURRENT`（简化版，2026-12-29）**
 >
 > 原 Project Workdir Phase 1/2 设计（ADR-0060 / 0065）仅作为历史记录保留。
 > 当前只有一个「工作目录」概念，不再区分 Task Workspace 与 Project Workdir。
@@ -10,7 +10,7 @@
 ```text
 root workdir = 用户选择的目录；未选择时为 <项目根>/workspace/
 handoff workdir = 相对 root workdir 的可选子目录（省略 = root 本身）
-Pi cwd = 解析后的 handoff workdir
+Builtin / Pi cwd = 解析后的 handoff workdir
 ```
 
 - 默认工作目录 `<项目根>/workspace/` 自动创建并加入 `.gitignore`；
@@ -25,6 +25,7 @@ Pi cwd = 解析后的 handoff workdir
   相对 `workdir`，并且各自占用一个不同的空闲 Worker；不满足时整批拒绝，
   不部分派发；
 - `rework / follow_up` 仍然一次只能一个；
+- Builtin Native 与 Pi 共用同一真实 `workdir` 与 `ProjectLockManager` 目录锁；
 - Task 元数据（`TASK_DOC.md`、`work_state.json`、`pi-session`、`RESULT.md` 等）
   保存在 `tasks/<task_id>/.aieos/`，不写入工作目录；
 - `acceptance` 只记录解析后的 `workdir`。

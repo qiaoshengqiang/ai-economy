@@ -1,6 +1,6 @@
 # AIEOS UI —— Human ↔ Front ↔ Worker
 
-> **状态：`CURRENT`（2026-11-10）**
+> **状态：`CURRENT`（2026-12-29）**
 >
 > 这是 AIEOS 的**人类交互入口**，不是一次性 demo。
 > 它复用现有 Task / Workspace / Memory / Work runtime，不另造一套执行机制。
@@ -29,7 +29,7 @@ DB: runs/ui/aieos.db
 --db <path>
 --front-agent agent_a
 --max-teams 3          # 历史参数名；表示最大并行任务数
---builtin-turns 24
+--builtin-turns <n>    # 兼容参数；内置引擎默认不设固定轮次上限
 --cognitive-budget 65536
 ```
 
@@ -54,7 +54,7 @@ Front Agent（固定）
                   ↓
             创建 SOLO Task
                   ↓
-            BuiltinWorkRuntime
+      PiWorkRuntime / BuiltinNativeRuntime
                   ↓
             FrontResult → 输出框
 ```
@@ -198,45 +198,37 @@ Front 看到的开放 Task 状态来自两个事实：Task Core 的状态 + 是�
 Job 正在执行。没有 Job 的开放 Task 标记为 `INTERRUPTED`，
 不会被描述成「正在处理中」。
 
-### 内置引擎的任务认知 + 决策 / 工作 / 总结
+### 内置引擎：Native Tool Calling（真实工作目录）
 
-启动时先做一次**任务认知**（只读）：
+> 状态：`CURRENT`（ADR-0067）；旧「认知 → 决策 → 动作信封」内置运行时已移除。
 
-```
-cognition（thinking=max）
-  ├─ 读环境：workspace 结构 / 已有代码 / 依赖
-  ├─ 查工具：tool_help
-  └─ 输出完整任务认知报告
+内置引擎与 Pi 共用外围基础设施（TaskDirectory / 目录锁 / WorkLifecycle /
+WorkResult / Recorder / 记忆服务），但使用自己的原生 Tool Calling 循环：
+
+```text
+Initializer（真实 workdir / 目录锁 / Task 生命周期 / prompt / NativeToolbox）
         ↓
-  报告原文注入后续所有 Work prompt
+Agent Tool Loop（模型 ↔ 原生 tool_calls ↔ 工具结果）
         ↓
-decision（决定下一步）
-  ↓ 读取 / 工具返回 → 同轮原始回喂
-work（最多 4 步）
-  ↓
-summary（只产文字，不执行动作）
-  ↓
-下一轮 prompt 注入上一轮完整 summary + 任务认知快照
+Finalizer（WorkLifecycle 完成 / round log / 续跑信息）
 ```
 
-任务认知是**启动时快照**；执行中环境可能变化，Agent 仍需按当前
-Workspace 事实重新 read / search。
-
-- `summary` 是独立 phase，可以使用自己的 thinking；
-- summary 输出完整保留，下一轮以「上一轮总结（完整）」注入；
-- 读取 / 工具结果在同一轮直接回喂；写 / 改结果在下一轮
-  `action_feedback` 中确定性回显；
-- Agent 可以在 JSON 顶层设置：
-  - `thinking`: `enabled` + `effort`（DeepSeek 支持 `low` / `high` / `max`），
-    支持 `decision` / `work` 分相；
-- `cognitive_budget` **不由 Agent 设置**：Work 每次调用使用运行时
-  `--cognitive-budget`（UI 默认 **65,536**）作为实际输出预算；
-  prompt 只把 effective budget 作为事实展示，不提供调参说明；
-- Playwright 产生的截图通过 `image_resolver` 以 `image_url`
-  回喂给内置引擎 Agent；
-- 内置引擎不设固定外层 turn / 工具调用次数上限；内置与 Pi 共用
+- 工具以 OpenAI function calling schema 下发给模型；工具结果作为环境事实
+  在同一循环内回传，不需要 JSON Action 信封；
+- 工具集（`work/native_tools.py`）：
+  - 真实 workdir：`workspace_read` / `workspace_write` / `workspace_edit` /
+    `workspace_search` / `workspace_list`、`work_complete`；
+  - 私有空间 / 草稿：`private_*`、`draft_*`；
+  - 记忆：公共 / 私有工作记忆、短期 / 长期记忆；
+  - 受控执行：`run_tool` / `tool_help`（公共工具库，不提供任意 bash）；
+  - Agent 间通信：`message_send`（普通 TEXT 消息，不影响 Task 状态）；
+- 文件操作经 `work/work_environment.py` 做路径逃逸 / 大小 / 搜索上限保护；
+- 不设固定默认 turn / tool 调用次数上限；与 Pi 共用
   **Work 总时长**（`pi_timeout_enabled` / `pi_timeout_seconds`，默认 7200 秒，
-  关闭后都不设总时限）。
+  关闭后都不设总时限），并统一处理取消 / 超时 / 工具错误；
+- Agent 收件箱在每次模型调用前作为 checkpoint 注入；
+- round log 记录每轮模型输出、reasoning、tool_calls 与工具结果，任务详情页
+  仍按 round / segment 展示。
 
 ---
 
@@ -251,8 +243,8 @@ Workspace 事实重新 read / search。
 | Task 卡片操作 | `⋯` 菜单：归档 / 恢复 / 删除；归档持久化并默认隐藏，删除仅终态任务且需确认；**归档任务不进入 Front 的 active / completed 上下文** |
 | 批量派发 | Front 一次回合可返回多个 `handoff`；每个任务必须在根目录下指定不同且互不重叠的相对 `workdir`，并分配不同空闲 Worker；每个任务独立出现在 Task 卡片；路径重叠、重复或 Worker 不足时整批拒绝 |
 | 危险操作确认 | 统一 `confirmDialog()` 组件（danger / warning / default），不调用浏览器原生 `confirm()`；默认焦点在「取消」，Esc、关闭按钮和点击遮罩都取消 |
-| Task 卡片点击 | **同一标签页**打开 `/task.html?task_id=...`：任务认知 + 每轮 decision / work / summary 的 thinking、输出、动作与结果；每个 phase 显示 **thinking 强度 + LLM 调用耗时**，round 标题显示本轮总耗时，动作显示**工具执行耗时**；外加执行历史、文件、公共 WM、LLM 汇总（calls / tokens / 总耗时 / 平均耗时 / AIC） |
-| Agent 状态 | `IDLE` / `WORKING` / `STOPPING` · `FRONT` / `WORKER`；Work Agent 卡片可直接切换思考强度（Prototype 固定 max） |
+| Task 卡片点击 | **同一标签页**打开 `/task.html?task_id=...`：按 round / segment 查看模型输出、thinking / reasoning、工具调用与结果；每个 phase 显示 **thinking 强度 + LLM 调用耗时**，round 标题显示本轮总耗时，动作显示**工具执行耗时**；外加执行历史、文件、公共 WM、LLM 汇总（calls / tokens / 总耗时 / 平均耗时 / AIC） |
+| Agent 状态 | `IDLE` / `WORKING` / `STOPPING` · `FRONT` / `WORKER`；Work Agent 卡片可直接切换思考强度（按模型支持的档位） |
 | Agent 名称 | 显示 canonical `agents.name`（小艾 / 小博 / 小希 / 小迪 / 小伊），`agent_id` 保留用于引用 |
 | Agent 中途提问 | Agent 卡片显示气泡并播放提示音；点击气泡直接回答，不经过 Front；Task 保持 IN_PROGRESS |
 | 设置按钮 | **系统设置**：服务商 / 模型 / API 凭据 / 系统信息；**常规设置**：运行（执行限制 / 交付 / 诊断）、Agent（协作方式 + 主从编辑 + 新增 / 归档 + **AIC 余额 / 人类充值**）、Worker Roles。详见 [`UI_SETTINGS_DESIGN.md`](UI_SETTINGS_DESIGN.md) |
@@ -276,6 +268,12 @@ POST /api/submit           {"text": "..."}
 POST /api/settings         {"front_agent": "...", "max_parallel_teams": 3}
 GET  /api/economy/balances Agent AIC 余额快照（账本推导）
 POST /api/economy/topup    {"agent_id": "agent_b", "amount": 100} 人类 / 系统充值入口
+GET  /api/events           SSE 状态事件流（桌面壳 / 主界面刷新）
+GET  /api/forum            讨论区：?board=life|work|all
+GET  /api/forum/thread     讨论主题详情：?thread_id=...
+GET  /api/life-log         生活日志：?date=...&agent_id=...&trigger=...
+GET  /api/life-log/run/<run_id> 单条生活日志详情
+GET  /api/workdir          当前工作目录信息
 GET  /api/health
 ```
 
@@ -289,7 +287,7 @@ GET  /api/health
   避免把同一请求重复建任务）；
 - 选择一个空闲 Agent；
 - 创建 SOLO Task；
-- 调用 `BuiltinWorkRuntime` / `PiWorkRuntime` 执行；
+- 调用 `BuiltinNativeRuntime`（导出别名 `BuiltinWorkRuntime`）/ `PiWorkRuntime` 执行；
 - 把 `WorkResult` 转成 `FrontResult` 模板，以 **system** 消息显示；
   这条消息不是 Front LLM 的回复（Front 没有重新处理 WorkResult）。
 
@@ -309,9 +307,9 @@ GET  /api/health
 - 绝对路径暂不暴露给 Front（按当前阶段决定）；
 - 任务结果直接来自 DB / runtime，不生成 `result.json`；
 - 每次 UI Job 的可见日志保存到 `runs/ui/jobs/<job_id>.json`（job + messages）；
-- 每轮 decision / work / summary 明细保存到 `runs/ui/rounds/<task_id>.json`；
-- Task 详情页用 `/api/task/<task_id>` 每 2 秒轮询，暂不引入 SSE；
-  当前轮次数据量下，轮询不影响现有实现；
+- 每轮 round / segment 明细（内置的模型输出 / tool calls / 工具结果，Pi 的 phase 输出与动作）保存到 `runs/ui/rounds/<task_id>.json`；
+- 主界面支持 `/api/events` SSE 状态事件（桌面壳已接入）；任务详情页仍用
+  `/api/task/<task_id>` 每 2 秒轮询；
 - Task 详情页只展示 `task_text`（`Task.description`）；不再展示或持久化
   结构化 brief 字段，因为它们不会传给 Worker；
 - 提交时把用户选择的 `workdir` 作为只读项目上下文传给 Front；
@@ -324,10 +322,10 @@ GET  /api/health
   用户点掉选区后的下一次轮询再补上最新数据 ——
   否则 1.2s / 2s 的整页重绘会清掉手动选择；
 - 复制按钮容器不拦截文字选择，只有按钮本身可点击；
-- 任务认知 + 每轮 phase 明细（decision / work / summary 原文与动作）已落盘；
+- 每轮 round / phase 明细（模型输出、reasoning、工具调用与结果）已落盘；
   完整 system prompt / 原始 HTTP response 仍未保存；
-- Front 收到 `artifacts` 时把产物从 DB 导出到宿主机
-  `runs/exports/<task_id>/`，并回复绝对路径；
+- Front 收到 `artifacts` 时优先返回任务 `workdir` 的绝对路径；
+  仅旧任务没有 `workdir` 时回退导出到 `runs/exports/<task_id>/`；
 - 工具用法通过 `tool_help` 自查，文档源在
   `resources/public/tools/<tool>.md`，不在 prompt 里重复维护；
 - 旧 Team 模式已移除；历史 `mode=TEAM` 任务只作为只读记录展示，不能继续/返工；

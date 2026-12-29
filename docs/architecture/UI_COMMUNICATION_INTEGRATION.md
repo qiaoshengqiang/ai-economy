@@ -1,10 +1,11 @@
 # UI 通信接入设计（Phase 1–4）
 
-> **状态：`CURRENT`（Phase 1–4）**
+> **状态：`CURRENT`（Phase 1–4；2026-12-29 更新）**
 >
 > 已实现：Human Gateway · Human ↔ Front · Front ↔ Worker handoff ·
 > Task 生命周期消息（START / SUBMIT / VERIFY / COMPLETE）·
-> Worker ↔ Worker 显式消息 · Pi inbox/outbox ·
+> Worker ↔ Worker 显式消息 · 统一 Agent Inbox（内置 / Pi 共用 pending）·
+> Work 期 `message_send`（内置原生工具 / Pi outbox）·
 > Message Journal · UI 从 Journal 投影 · 客户端幂等 / 重试去重。
 >
 > 剩余 hardening：长任务下的通用 Claim Lease 续租（Pi inbox 当前是
@@ -397,12 +398,13 @@ Outbox:
 - [x] `task_executions.message_id` 与真实 `communication_messages.message_id`
   对齐；
 - [x] Task Core 仍是唯一权威；
-- Team 的 `complete_team` 仍保留直接路径；Phase 3 覆盖 Solo UI 链路。
+- 旧 Team 路径与 `complete_team` 已随 Team 模式移除；Phase 3 覆盖 Solo UI 链路。
 
 ### Phase 4：Worker ↔ Worker + Pi bridge（`CURRENT`）
 
 - [x] Worker 显式消息走 `TEXT` / `payload.kind=agent_message`；
-- [x] Pi Runtime 增加 inbox/outbox 文件桥；
+- [x] Pi Runtime 增加 inbox/outbox 文件桥（2026-12-29 起与内置共用统一 Agent Inbox pending，Pi outbox 复用 `work/agent_messaging.py`）；
+- [x] 内置 Work 通过原生工具 `message_send` 向其他 Agent 发送普通 TEXT 消息；
 - [x] 不做 Workspace 自动广播；
 - [ ] 长任务通用 Claim Lease 续租（后续 hardening；Pi inbox
   handler 本身是短 handler）。

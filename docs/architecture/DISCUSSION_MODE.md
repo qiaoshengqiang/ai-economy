@@ -186,7 +186,8 @@ Owner 恢复；正常结束完成任务并关闭讨论区。
 
 ## 9. 测试
 
-- `tests/test_discussion_mode.py`、`tests/test_wake_pool.py`、
+- `tests/test_discussion_mode.py`、`tests/test_front_actions.py`、
+  `tests/test_front_agent.py`、`tests/test_wake_pool.py`、
   `tests/test_life_turn.py`、`tests/test_life_log.py`、
   `tests/test_agent_wakeup.py`、`tests/test_vision_agents.py`、
   `tests/test_llm_session.py`、`tests/test_aieos_ui.py`。

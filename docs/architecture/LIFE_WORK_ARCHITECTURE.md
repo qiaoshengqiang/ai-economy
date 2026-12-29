@@ -1,8 +1,8 @@
 # Life / Work 分层架构
 
-> **状态：目标架构 `DESIGNED`；Solo / Reopen / Work / Front 契约 `CURRENT`（2026-11-09）**
+> **状态：目标架构 `DESIGNED`；Solo / Reopen / Work / Front 契约 `CURRENT`（2026-12-29 更新）**
 >
-> **2026-12-29 更新：旧 Team 模式已彻底移除。**
+> **2026-12-29 更新：旧 Team 模式与旧 Pi workflow 已彻底移除。**
 > `TeamWorkRuntime` / `TeamScheduler` / `TeamRegistry` / `WorkPlan` /
 > `Replan` / team actions / team prompts 以及 Controller / CLI 的 Team 分支
 > 均已删除；当前 Controller / CLI 的 Work 只支持 SOLO Task。
@@ -14,8 +14,9 @@
 > 当前已实现：Task Core · Workspace Core v1 · Memory · Draft Buffer Phase 1 ·
 > Tool Runtime · Demand Entry V1 · **Solo 自 SUBMIT/VERIFY/COMPLETE** ·
 > **COMPLETED Reopen / Iteration V1** ·
-> **BuiltinWorkRuntime + PiWorkRuntime** ·
-> **Front 意图 / Brief / Result 契约** · **AgentAvailability**。
+> **BuiltinNativeRuntime（Native Tool Calling）+ PiWorkRuntime（autonomous / discussion）** ·
+> **统一 Agent Inbox** · **讨论区（生活区 / 工作区）** · **统一工作目录** ·
+> **Front 意图 / Brief / Result 契约 + 讨论区 / 只读生活日志** · **AgentAvailability**。
 > Front 的真实邀请协议 / 调度排队仍为 `DESIGNED`。
 >
 > 相关 ADR：

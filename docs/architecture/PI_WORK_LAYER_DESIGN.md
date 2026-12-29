@@ -26,9 +26,9 @@ Task Core → PiWorkRuntime → 真实工作目录（默认 workspace/ 或用户
 ## 2. 模式
 
 - `autonomous`：单阶段自主工作，最小系统提示（推荐）；
-- `workflow`：Prototype → Engineering → Evolution，阶段提示更重；
-- 两者共用同一套工作目录与元数据；workflow 的 `PROTOTYPE.md` /
-  `ENGINEERING.md` 仍可选写入 `.aieos/`。
+- `discussion`：Owner 自动开启任务讨论区，可邀请成员并 @ 唤醒；
+- 旧 `workflow`（Prototype → Engineering → Evolution）阶段模式已移除，
+  旧配置加载时迁移为 `autonomous`。
 
 ## 3. 记忆协议
 
@@ -41,4 +41,5 @@ Task Core → PiWorkRuntime → 真实工作目录（默认 workspace/ 或用户
 - Task Workspace / Project 双模式与 Workspace Recon；
 - `TaskSnapshotStore`（`snapshot.git` / `baseline` / `final` / 阶段快照）；
 - `manifest.json` 变更清单与「必须产出真实交付文件」要求；
-- `OutputCommitService` 与 `commit_*` 设置。
+- `OutputCommitService` 与 `commit_*` 设置；
+- Pi `workflow` 阶段模式（Prototype / Engineering / Evolution）。

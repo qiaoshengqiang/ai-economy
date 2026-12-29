@@ -4,9 +4,9 @@
 >
 > **Agent 是独立的经济主体，不是被调用的函数。**
 
-**当前版本：`v0.2.0`（开发中）**
-**当前最佳工作方式：Human → Front Agent → Pi 引擎 Agent → 自主工作**
-**测试基线：`5960 passed, 2 skipped, 30 deselected`**
+**当前版本：`v0.3.0`（开发中）**
+**当前最佳工作方式：Human → Front Agent → Worker Agent（Pi / 内置）→ 在真实工作目录中工作**
+**测试基线：`6009 passed, 2 skipped, 30 deselected`**
 
 > - 当前真实能力、推荐模式与已知限制：[`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)
 > - 架构长期 Source of Truth：[`ARCHITECTURE_CONSTITUTION.md`](docs/architecture/ARCHITECTURE_CONSTITUTION.md)
@@ -53,7 +53,7 @@
 
 ---
 
-## 当前能力（v0.2.0）
+## 当前能力（v0.3.0）
 
 | 领域 | 当前能力 | 状态 |
 |---|---|---|
@@ -63,7 +63,11 @@
 | Workspace Core v1 | 资源树 · Controller · Explicit/Effective Lock · Revision · Audit · Event · Gateway | `CURRENT`（已冻结） |
 | Tool Runtime | python / pytest / node / playwright · 公共只读工具库 · 独立 run 目录 · 超时与输出上限 | `CURRENT` |
 | Vision | 原生读图 · 截图回喂 · Playwright smoke gate | `CURRENT` |
-| Work | Front `autonomous` / `relay` · Pi `autonomous` / `discussion` · 任务讨论区 / 公共论坛 · inbox/outbox · 恢复 / Reopen | `CURRENT` |
+| Work | Front `autonomous` / `relay` · Pi `autonomous` / `discussion` · 内置 Native Tool Calling · 讨论区（生活区 / 工作区）· 恢复 / Reopen | `CURRENT` |
+| Communication | 统一 Agent Inbox（内置 / Pi / Front）· 被动消息 · @ 通知 · Message Journal | `CURRENT` |
+| Life | 生活日志 · 周期唤醒 / 委托闹钟 · Agent 转账 / 人类充值 | `CURRENT` |
+| Front | 多步动作 · 讨论区生活区发帖 / 工作区只读 · 只读生活日志 · 消息 / 私有空间 / 草稿 | `CURRENT` |
+| 桌面端 | macOS Electron 桌面壳 Phase 0（托管引擎 / SSE / 原生通知 / 菜单与托盘） | `CURRENT`（未打包） |
 | 工作目录 | 统一工作目录（默认 `workspace/`，可选择其他目录直接工作） | `CURRENT` |
 | UI | AIEOS 浏览器界面 · Agent 状态 · Task 卡片（状态色 / 筛选 / 归档 / 删除）· 可复用确认弹窗 | `CURRENT` |
 | 启动器 | `./aieos`：启动 / 停止 / 重启 / 状态 / 参数 / 日志 / doctor | `CURRENT`（Phase 1） |
@@ -141,7 +145,7 @@ http://127.0.0.1:8000/
 ./aieos logs -f
 ```
 
-默认 Front 是 `小艾`（agent_a），Pi 引擎 Agent 是 `小博`…`小伊`（agent_b…agent_e）。
+默认 Front 是 `小艾`（agent_a），Worker Agent 是 `小博`…`小伊`（agent_b…agent_e），可在设置页为每个 Agent 选择 Pi / 内置引擎。
 `aieos` 会检查 `.venv`、Pi CLI 和端口；失败时打印最近日志。
 详见 [`START_AIEOS.md`](START_AIEOS.md) 和
 [`docs/architecture/AIEOS_CLI.md`](docs/architecture/AIEOS_CLI.md)。
@@ -188,11 +192,12 @@ Human
 AIEOS UI（ui/）
   │
   ▼
-Front Agent（work/）
+Front Agent（front/ + work/front_actions.py）
   │  handoff / task_text
   ▼
-Pi 引擎 Agent（work/pi_runtime.py）
-  │  read / write / edit / bash / grep / find / ls
+Worker Agent（work/pi_runtime.py / work/builtin_native_runtime.py）
+  │  Pi：read / write / edit / bash / grep / find / ls
+  │  内置：原生 Tool Calling（workspace_* / draft_* / memory / run_tool / message_send）
   ▼
 Tool Runtime（tool_runtime/）── 受控执行 ──▶ 公共只读工具库
   │
@@ -231,8 +236,9 @@ ai-economy/
 ├── start_aieos.sh          ← UI 启停脚本
 ├── dev.sh                  ← 开发命令入口
 │
-├── ui/                     ← AIEOS 浏览器界面（server / static / task 页）
-├── work/                   ← Front / Pi runtime · handoff · 生命周期
+├── ui/                     ← AIEOS 浏览器界面（首页 / 讨论区 / 生活日志 / 设置）
+├── desktop/                ← macOS Electron 桌面壳（Phase 0）
+├── work/                   ← Controller · Front / Pi / Builtin runtime · 讨论区 · Inbox · Life
 ├── front/                  ← Front Agent
 ├── demand/                 ← Human Demand 入口
 │
@@ -252,13 +258,12 @@ ai-economy/
 ├── llm/                    ← Provider · Router · Recorder · Cost
 ├── tool_runtime/           ← 受控代码执行 / 测试
 ├── change/                 ← Git Worktree
-├── commit/                 ← Output Commit
-├── storage/                ← SQLite（32 张表）
+├── storage/                ← SQLite（36 张表）
 │
 ├── resources/              ← 公共只读工具库
 ├── config/                 ← config.yaml + llm.yaml
 ├── docs/                   ← 架构文档 / ADR / 历史
-├── tests/                  ← 5960 个测试 + 30 个真实 API 测试
+├── tests/                  ← 测试基线 + 30 个真实 API 测试
 │
 ├── tasks/                  ← Task 运行目录（不进 git）
 ├── runs/                   ← UI / 日志 / 输出（不进 git）
@@ -324,7 +329,7 @@ LLM 调用是真实经营成本，会记 `LLM_COST` 并进入 Ledger。
 ./dev.sh test tests/test_ledger.py -k x    # 单个测试
 ```
 
-当前基线：**5960 passed, 2 skipped, 30 deselected**。
+当前基线：**6009 passed, 2 skipped, 30 deselected**（本机另有 7 项既有配置 / 模型 profile 测试失败）。
 
 另有 30 个真实 API 测试，需要 Key 且会产生费用，单独运行：
 

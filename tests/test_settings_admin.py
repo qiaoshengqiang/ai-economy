@@ -146,7 +146,7 @@ def test_update_agent_model_and_credential_preserves_config_text(tmp_path):
 
     after_text = (tmp_path / "config.yaml").read_text(encoding="utf-8")
     # 文本补丁不能抹掉文件头注释与手工排版。
-    assert "# AI Economy OS v0.2.0 - 全局配置" in after_text
+    assert "# AI Economy OS v0.3.0 - 全局配置" in after_text
     after = yaml.safe_load(after_text)
     assert after["agents"]["agent_b"]["brain"]["model"] == "opencode_glm"
     assert after["agents"]["agent_b"]["brain"]["credential"] == "opencode_key"
@@ -230,7 +230,7 @@ def test_agent_update_life_only_keeps_model_and_credential(tmp_path):
 
     after_text = (tmp_path / "config.yaml").read_text(encoding="utf-8")
     after = yaml.safe_load(after_text)
-    assert "# AI Economy OS v0.2.0 - 全局配置" in after_text
+    assert "# AI Economy OS v0.3.0 - 全局配置" in after_text
     assert after["agents"]["agent_b"]["life"]["enabled"] is True
     assert after["agents"]["agent_b"]["life"]["wake_on_message"] is True
     assert after["agents"]["agent_b"]["life"][
@@ -388,7 +388,7 @@ def test_world_prompt_update_roundtrip_preserves_config(tmp_path):
 
     text = (tmp_path / "config.yaml").read_text(encoding="utf-8")
     # 文件头注释、Agent 配置均保留
-    assert "# AI Economy OS v0.2.0 - 全局配置" in text
+    assert "# AI Economy OS v0.3.0 - 全局配置" in text
     parsed = yaml.safe_load(text)
     assert parsed["system"]["name"] == "AI Economy OS"
     assert parsed["system"]["world_prompt"].strip() == new_prompt
@@ -425,7 +425,7 @@ def test_agent_system_prompt_update_roundtrip_preserves_other_fields(tmp_path):
         "system_prompt": new_prompt,
     })
     text = (tmp_path / "config.yaml").read_text(encoding="utf-8")
-    assert "# AI Economy OS v0.2.0 - 全局配置" in text
+    assert "# AI Economy OS v0.3.0 - 全局配置" in text
     parsed = yaml.safe_load(text)
     assert (
         parsed["agents"]["agent_b"]["brain"]["system_prompt"].strip()
