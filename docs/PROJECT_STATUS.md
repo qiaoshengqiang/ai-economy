@@ -102,7 +102,7 @@ Pi 引擎 Agent：agent_b / agent_c / agent_d / agent_e
 | UI 紧凑 Agent 列表 / 模式 / 计时 / 动画 / 设置页 / Markdown 回复 | `CURRENT` |
 | AIEOS Launcher CLI | `CURRENT` |
 | 成本与缓存观测（llm_calls / prompt 缓存） | `CURRENT` |
-| Team 协作 | `SHELVED`（暂停） |
+| 旧 Team 模式 | `REMOVED`（已删除；`TaskMode.TEAM` 仅保留历史数据兼容） |
 | 内置引擎 | 保留原样，待后续单独修改 |
 
 已移除：Pi Task Snapshot、Output Commit、Project Workdir 双模式、recon、
@@ -112,7 +112,7 @@ manifest/交付清单、旧任务残留、Pi workflow 阶段模式。
 
 ## 5. 已知限制
 
-- **Team 暂停**：代码保留，UI 不触发。
+- **旧 Team 模式已移除**：历史 `mode=TEAM` 任务只能作为只读记录查看，不能继续或返工；新的协作编程通过多个 SOLO 任务 + `message_send` / 讨论区完成。
 - **内置引擎**：没有自主模式，也没有接入工作目录简化；后续单独修改。
 - **同一目录串行**：默认所有任务都在 `workspace/`，因此同一时间只能跑一个任务；
   没有队列/自动重试。

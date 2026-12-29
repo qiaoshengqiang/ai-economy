@@ -28,9 +28,7 @@ DB: runs/ui/aieos.db
 ```text
 --db <path>
 --front-agent agent_a
---max-teams 3
---worker-turns 8
---integration-turns 8
+--max-teams 3          # 历史参数名；表示最大并行任务数
 --builtin-turns 24
 --cognitive-budget 65536
 ```
@@ -39,8 +37,8 @@ DB: runs/ui/aieos.db
 
 ## 2. 交互模型
 
-> **当前只允许单 Agent Task（`solo_only=True`）。** 一个任务只交给一个
-> Agent 独立完成，不做 Leader 规划、不组队。Team 代码仍保留，但 UI 不会触发。
+> **只允许单 Agent Task（SOLO）。** 一个任务只交给一个 Agent 独立完成，
+> 不做 Leader 规划、不组队；旧 Team 路径与 `TeamWorkRuntime` 已移除。
 
 ```text
 Human
@@ -283,12 +281,11 @@ GET  /api/health
 
 - 调用 `FrontAgentRuntime`（先对照进行中 / 已完成 Task，
   避免把同一请求重复建任务）；
-- `solo_only=True` 时选择一个空闲 Agent；
-- 调用 `TaskCreationService` 创建 SOLO Task；
-- 调用 `BuiltinWorkRuntime` 执行；
+- 选择一个空闲 Agent；
+- 创建 SOLO Task；
+- 调用 `BuiltinWorkRuntime` / `PiWorkRuntime` 执行；
 - 把 `WorkResult` 转成 `FrontResult` 模板，以 **system** 消息显示；
-  这条消息不是 Front LLM 的回复（Front 没有重新处理 WorkResult）；
-- `solo_only=False` 时保留旧的 Leader / Team 路径（仅用于对照实验）。
+  这条消息不是 Front LLM 的回复（Front 没有重新处理 WorkResult）。
 
 不复制：
 
@@ -296,7 +293,7 @@ GET  /api/health
 - Workspace 锁 / revision / audit；
 - Memory / Draft；
 - Work 生命周期；
-- TeamScheduler / AgentAvailability 的语义。
+- AgentAvailability 的语义。
 
 ---
 
@@ -327,7 +324,7 @@ GET  /api/health
   `runs/exports/<task_id>/`，并回复绝对路径；
 - 工具用法通过 `tool_help` 自查，文档源在
   `resources/public/tools/<tool>.md`，不在 prompt 里重复维护；
-- Team 路径的「运行中重新计划」仍沿用 `work_plan_update`（当前 UI 不触发）；
+- 旧 Team 模式已移除；历史 `mode=TEAM` 任务只作为只读记录展示，不能继续/返工；
 - 常规设置中的最大并行任务数在进程内生效；Front Agent / Front 模式 / Pi 工作模式 / 轮次 / Agent 启停 / 引擎写入 `runs/ui/ui_settings.json`；
 - 系统设置写入 `config/llm.yaml` 与 `.env`，需要重启 UI 进程；UI 显示“重启后生效”；
 - Worker Roles 写入 `config/worker_roles.yaml`，下一个任务生效；删除使用归档；

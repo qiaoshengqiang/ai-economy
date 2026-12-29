@@ -248,8 +248,8 @@ Builtin Work   → 原生工具 message_send → BuiltinNativeRuntime 发送回�
   超过 4000 字符、未知 / 停用 / 归档收件人；
 - 发送不等待回复；接收方工作中时在下一个模型调用 / phase 检查点读取，
   空闲且开启 `life.enabled && wake_on_message` 时由 LifeWakeService 唤醒；
-- 旧的 `work/actions.py` 工作动作组合仍不注册 `message_send`；
-  `TeamWorkRuntime` 团队动作管线不在 V1 覆盖范围。
+- 旧的 `work/actions.py` 工作动作组合与 `TeamWorkRuntime` 已随旧 Team 模式移除；
+  当前 Work 只有 SOLO 执行引擎（内置 / Pi）。
 
 ---
 

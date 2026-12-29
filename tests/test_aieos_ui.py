@@ -611,147 +611,6 @@ def test_controller_archives_agent_and_forces_disable():
         controller.close()
 
 
-def test_leader_plan_can_assign_all_work_to_members():
-    """单文件任务：Leader 只检查/汇总，不强制自己拥有 item。"""
-    from front import FrontBrief
-    from work.controller import WorkJob
-
-    plan_json = json.dumps({
-        "items": [{
-            "item_id": "item_1",
-            "assigned_to": "agent_b",
-            "goal": "写一个 hello.html",
-            "paths": ["hello.html"],
-        }],
-        "qa": None,
-        "directories": {".": "agent_b"},
-    })
-
-    class _Agent:
-        has_brain = True
-
-        def think(self, _prompt, **_kwargs):
-            return plan_json
-
-    runtime = SimpleNamespace(
-        directory=_Directory(["agent_a", "agent_b", "agent_c"]),
-        economy=SimpleNamespace(agent=lambda aid: _Agent()),
-        tasks=SimpleNamespace(list_tasks=lambda limit=50: []),
-    )
-    controller = AIEOSController(runtime, front_agent="agent_c")
-    try:
-        job = WorkJob(job_id="job_test", human_text="写一个 hello.html")
-        plan = controller._leader_plan(
-            job, "agent_a",
-            FrontBrief(goal="写一个 hello.html"))
-        assert plan is not None
-        assert [item.agent_id for item in plan.items] == ["agent_b"]
-    finally:
-        controller.close()
-
-
-def test_job_without_members_degrades_to_solo(monkeypatch):
-    """Leader 只分配给自己时，不失败；按 SOLO 执行。"""
-    import work.controller as controller_module
-    from front import FrontBrief, FrontDecision, FrontIntent, FrontResult
-    from work.controller import WorkJob
-    from work.plan import parse_work_plan
-
-    class _Front:
-        def decide(self, _text, active_tasks=(), completed_tasks=(), conversation=(), **kwargs):
-            return FrontDecision(
-                intent=FrontIntent.HANDOFF,
-                brief=FrontBrief(goal="写一个 hello.py"))
-
-        def result_from_work(self, _result):
-            return FrontResult(
-                task_id="task_solo", status="COMPLETED", summary="done")
-
-        def format_result(self, result):
-            return result.to_human_text()
-
-    plan, error = parse_work_plan(
-        json.dumps({
-            "items": [{
-                "item_id": "item_1",
-                "assigned_to": "agent_b",
-                "goal": "写一个 hello.py",
-            }],
-            "qa": None,
-        }),
-        participants=["agent_b", "agent_c"],
-    )
-    assert plan is not None, error
-
-    seen = {}
-
-    class _Builtin:
-        def __init__(self, _rt, task, **_kwargs):
-            seen["runner"] = "builtin"
-            seen["task_id"] = task.task_id
-
-        def run(self):
-            return SimpleNamespace(ok=True, tokens=7, turns=2)
-
-    class _Team:
-        def __init__(self, *_args, **_kwargs):
-            seen["runner"] = "team"
-
-    runtime = SimpleNamespace(
-        directory=_Directory(["agent_a", "agent_b", "agent_c"]),
-        economy=SimpleNamespace(agent=lambda aid: SimpleNamespace(
-            has_brain=True)),
-        tasks=SimpleNamespace(
-            list_tasks=lambda limit=50: [],
-            get=lambda tid: SimpleNamespace(task_id=tid),
-        ),
-    )
-    controller = AIEOSController(
-        runtime, front_agent="agent_a", solo_only=False)
-    monkeypatch.setattr(
-        controller, "_front_runtime", lambda *_args, **_kwargs: _Front())
-    monkeypatch.setattr(
-        controller, "_acquire_leader", lambda _job: "agent_b")
-    monkeypatch.setattr(
-        controller, "_leader_plan",
-        lambda _job, _leader, _brief: plan)
-
-    def _create(job, leader, members, plan_, decision, *, mode):
-        seen["members"] = list(members)
-        seen["mode"] = mode
-        return {"ok": True, "task_id": "task_solo"}
-
-    monkeypatch.setattr(controller, "_create_task", _create)
-    monkeypatch.setattr(controller_module, "BuiltinWorkRuntime", _Builtin)
-    monkeypatch.setattr(controller_module, "TeamWorkRuntime", _Team)
-
-    job = WorkJob(job_id="job_solo", human_text="写一个 hello.py")
-    try:
-        controller._run_job(job)
-    finally:
-        controller.close()
-
-    assert seen["members"] == []
-    assert seen["mode"] == "SOLO"
-    assert seen["runner"] == "builtin"
-    assert job.status == "COMPLETED"
-    assert job.task_id == "task_solo"
-
-
-def test_workspace_plan_accepts_root_marker_directory():
-    """Leader 用 "." 表示根目录时，不能变成空目录名。"""
-    from demand.task_creation import TaskCreationService
-
-    plan = AIEOSController._workspace_plan(
-        "agent_a", ["agent_b"], {".": "agent_b", "game/src": "agent_b"})
-    service = TaskCreationService(SimpleNamespace(), SimpleNamespace())
-    validated = service.validate_workspace_plan(
-        plan, people=["agent_a", "agent_b"], producer="agent_a")
-    assert "." not in validated["directories"]
-    assert validated["directories"]["game/src"] == "agent_b"
-    assert validated["directories"]["game"] == "agent_a"
-
-
 def test_task_refs_hides_legacy_team_tasks_in_solo_mode():
     tasks = [
         SimpleNamespace(
@@ -777,8 +636,8 @@ def test_task_refs_hides_legacy_team_tasks_in_solo_mode():
     assert completed == []
 
 
-def test_handoff_runs_one_agent_solo_without_leader_plan(monkeypatch):
-    """Solo 模式：Front handoff 后直接选一个 Agent，不进入 Leader 规划。"""
+def test_handoff_runs_one_agent_solo(monkeypatch):
+    """Front handoff 后直接选一个 Agent，创建 SOLO Task。"""
     import work.controller as controller_module
     from front import FrontBrief, FrontDecision, FrontIntent, FrontResult
     from work.controller import WorkJob
@@ -824,11 +683,6 @@ def test_handoff_runs_one_agent_solo_without_leader_plan(monkeypatch):
 
     monkeypatch.setattr(controller, "_create_solo_task", _create)
 
-    def _no_plan(*_args, **_kwargs):
-        raise AssertionError("solo_only 不应调用 Leader 规划")
-
-    monkeypatch.setattr(controller, "_leader_plan", _no_plan)
-
     class _Builtin:
         def __init__(self, _rt, task_, **kwargs):
             seen["runner"] = "builtin"
@@ -841,14 +695,6 @@ def test_handoff_runs_one_agent_solo_without_leader_plan(monkeypatch):
             return SimpleNamespace(ok=True, tokens=2, turns=1)
 
     monkeypatch.setattr(controller_module, "BuiltinWorkRuntime", _Builtin)
-    monkeypatch.setattr(
-        controller_module, "TeamWorkRuntime",
-        lambda *_a, **_k: (_ for _ in ()).throw(
-            AssertionError("solo_only 不应进入 Team")))
-    monkeypatch.setattr(
-        controller, "_acquire_members",
-        lambda _members: (_ for _ in ()).throw(
-            AssertionError("solo_only 不应占用多个 Agent")))
 
     job = WorkJob(job_id="job_solo_handoff", human_text="写一个 hello.py")
     try:
@@ -915,10 +761,10 @@ def test_followup_resumes_interrupted_task(monkeypatch):
             return result.to_human_text()
 
     task = SimpleNamespace(
-        task_id="task_old", status="IN_PROGRESS", mode="TEAM",
+        task_id="task_old", status="IN_PROGRESS", mode="SOLO",
         creator="agent_b", contractor="agent_b",
-        participants=["agent_b", "agent_c"], is_open=True,
-        description="写 hello world", iteration=1,
+        participants=["agent_b"], is_open=True,
+        description="写 hello world", iteration=1, acceptance={},
     )
     runtime = SimpleNamespace(
         directory=_Directory(["agent_a", "agent_b", "agent_c"]),
@@ -931,18 +777,17 @@ def test_followup_resumes_interrupted_task(monkeypatch):
         ),
     )
 
-    class _Team:
+    class _Builtin:
         def __init__(self, _rt, task_, **_kwargs):
             self.task = task_
 
         def run(self):
             return SimpleNamespace(ok=True, tokens=3, turns=1)
 
-    controller = AIEOSController(
-        runtime, front_agent="agent_a", solo_only=False)
+    controller = AIEOSController(runtime, front_agent="agent_a")
     monkeypatch.setattr(
         controller, "_front_runtime", lambda *_args, **_kwargs: _Front())
-    monkeypatch.setattr(controller_module, "TeamWorkRuntime", _Team)
+    monkeypatch.setattr(controller_module, "BuiltinWorkRuntime", _Builtin)
 
     job = WorkJob(job_id="job_resume", human_text="继续做")
     try:
@@ -981,10 +826,10 @@ def test_rework_reopens_completed_task_with_new_request(monkeypatch):
             return result.to_human_text()
 
     task = SimpleNamespace(
-        task_id="task_done", status="COMPLETED", mode="TEAM",
+        task_id="task_done", status="COMPLETED", mode="SOLO",
         creator="agent_b", contractor="agent_b",
-        participants=["agent_b", "agent_c"], is_open=False,
-        description="做一个静态网页", iteration=1,
+        participants=["agent_b"], is_open=False,
+        description="做一个静态网页", iteration=1, acceptance={},
     )
     runtime = SimpleNamespace(
         directory=_Directory(["agent_a", "agent_b", "agent_c"]),
@@ -997,7 +842,7 @@ def test_rework_reopens_completed_task_with_new_request(monkeypatch):
         ),
     )
 
-    class _Team:
+    class _Builtin:
         def __init__(self, _rt, task_, **_kwargs):
             self.task = task_
 
@@ -1005,11 +850,10 @@ def test_rework_reopens_completed_task_with_new_request(monkeypatch):
             seen["reason"] = reason
             return SimpleNamespace(ok=True, tokens=5, turns=2)
 
-    controller = AIEOSController(
-        runtime, front_agent="agent_a", solo_only=False)
+    controller = AIEOSController(runtime, front_agent="agent_a")
     monkeypatch.setattr(
         controller, "_front_runtime", lambda *_args, **_kwargs: _Front())
-    monkeypatch.setattr(controller_module, "TeamWorkRuntime", _Team)
+    monkeypatch.setattr(controller_module, "BuiltinWorkRuntime", _Builtin)
 
     job = WorkJob(
         job_id="job_rework",
@@ -1055,9 +899,9 @@ def test_rework_uses_front_instruction_and_preserves_provenance(monkeypatch):
             return result.to_human_text()
 
     task = SimpleNamespace(
-        task_id="task_done", status="COMPLETED", mode="TEAM",
+        task_id="task_done", status="COMPLETED", mode="SOLO",
         creator="agent_b", contractor="agent_b",
-        participants=["agent_b", "agent_c"], is_open=False,
+        participants=["agent_b"], is_open=False,
         description="做一个静态网页", iteration=1, acceptance={},
     )
     runtime = SimpleNamespace(
@@ -1071,7 +915,7 @@ def test_rework_uses_front_instruction_and_preserves_provenance(monkeypatch):
         ),
     )
 
-    class _Team:
+    class _Builtin:
         def __init__(self, _rt, task_, **kwargs):
             self.task = task_
             seen["brief"] = kwargs.get("brief")
@@ -1080,11 +924,10 @@ def test_rework_uses_front_instruction_and_preserves_provenance(monkeypatch):
             seen["reason"] = reason
             return SimpleNamespace(ok=True, tokens=5, turns=2)
 
-    controller = AIEOSController(
-        runtime, front_agent="agent_a", solo_only=False)
+    controller = AIEOSController(runtime, front_agent="agent_a")
     monkeypatch.setattr(
         controller, "_front_runtime", lambda *_args, **_kwargs: _Front())
-    monkeypatch.setattr(controller_module, "TeamWorkRuntime", _Team)
+    monkeypatch.setattr(controller_module, "BuiltinWorkRuntime", _Builtin)
 
     job = WorkJob(
         job_id="job_rework", human_text="格子看起来有点变形")
@@ -1401,19 +1244,6 @@ def test_cancel_running_task_marks_job_and_task():
     agent = next(
         item for item in state["agents"] if item["agent_id"] == "agent_b")
     assert agent["status"] == "STOPPING"
-
-
-def test_workspace_plan_declares_parent_directories():
-    plan = AIEOSController._workspace_plan(
-        "agent_a",
-        ["agent_b"],
-        {"game/src/entities": "agent_b"},
-    )
-    dirs = plan["directories"]
-    assert dirs["game/src/entities"] == "agent_b"
-    assert dirs["game"] == "agent_a"
-    assert dirs["game/src"] == "agent_a"
-    assert plan["root_owner"] == "agent_a"
 
 
 def test_preferred_agent_idle_is_acquired():

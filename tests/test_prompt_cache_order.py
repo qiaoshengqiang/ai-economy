@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from front.runtime import FrontAgentRuntime
-from work.prompt import build_cognition_prompt, build_work_prompt
-from work.roles import WorkContext, WorkRole
 
 
 def test_front_prompt_keeps_stable_instructions_before_volatile_context():
@@ -39,58 +37,3 @@ def test_front_prompt_keeps_stable_instructions_before_volatile_context():
     assert memory < conversation
     assert conversation < current_time
     assert agent_facts < current_time
-
-
-def test_work_prompt_keeps_action_schema_before_task_state():
-    context = WorkContext(
-        task_id="task_x",
-        agent_id="agent_b",
-        agent_name="小博",
-        role=WorkRole.SOLO,
-        iteration=2,
-        brief={"task_text": "做一个页面"},
-        workspace_id="WS",
-        acceptance_criteria=["可打开"],
-        memory_facts="记忆",
-        draft_facts="草稿",
-    )
-    prompt = build_work_prompt(
-        context,
-        task_description="做一个页面",
-        available_actions=("workspace_read", "workspace_write"),
-    )
-
-    assert prompt.index("========== 动作与参数") < prompt.index(
-        "========== 当前 Task")
-    assert prompt.index("========== 输出格式") < prompt.index(
-        "========== 当前 Task")
-    assert prompt.index("========== 当前 Task") < prompt.index(
-        "========== 任务 ==========")
-    assert prompt.index("========== 任务 ==========") < prompt.index(
-        "========== Workspace 事实")
-
-
-def test_cognition_prompt_keeps_protocol_before_task_state():
-    context = WorkContext(
-        task_id="task_x",
-        agent_id="agent_b",
-        agent_name="小博",
-        role=WorkRole.SOLO,
-        iteration=1,
-        brief={"task_text": "做一个页面"},
-        workspace_id="WS",
-        acceptance_criteria=["可打开"],
-    )
-    prompt = build_cognition_prompt(
-        context,
-        task_description="做一个页面",
-        runtime=None,
-        available_actions=("workspace_read",),
-        next_actions=("workspace_write",),
-    )
-    assert prompt.index("========== 协议") < prompt.index(
-        "========== 人类任务原文")
-    assert prompt.index("========== 本阶段可用动作") < prompt.index(
-        "========== 人类任务原文")
-    assert prompt.index("========== 人类任务原文") < prompt.index(
-        "========== 环境事实")

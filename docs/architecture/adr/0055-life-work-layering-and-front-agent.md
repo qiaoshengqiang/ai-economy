@@ -1,6 +1,6 @@
 # ADR-0055：Life / Work 分层 + Front Agent
 
-- **状态**：Accepted（**分层已确认；Front / Solo Work / Team Work / Availability 已实现；邀请协议为 `FUTURE`**）
+- **状态**：Accepted（**分层已确认；Front / Solo Work / Availability 已实现；旧 Team Work 实现已于 2026-12-29 移除；邀请协议为 `FUTURE`**）
 - **时间**：2026-11-09
 - **Supersedes**：无
 - **Superseded by**：无

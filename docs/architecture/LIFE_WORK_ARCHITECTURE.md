@@ -1,13 +1,20 @@
 # Life / Work 分层架构
 
-> **状态：目标架构 `DESIGNED`；Solo / Team / Reopen / Work / Front 契约 `CURRENT`（2026-11-09）**
+> **状态：目标架构 `DESIGNED`；Solo / Reopen / Work / Front 契约 `CURRENT`（2026-11-09）**
+>
+> **2026-12-29 更新：旧 Team 模式已彻底移除。**
+> `TeamWorkRuntime` / `TeamScheduler` / `TeamRegistry` / `WorkPlan` /
+> `Replan` / team actions / team prompts 以及 Controller / CLI 的 Team 分支
+> 均已删除；当前 Work 只支持 SOLO Task。`TaskMode.TEAM` 仅保留用于读取
+> 历史数据库记录，不能再创建或执行。以下 §3.3 / §3.4 / §5.4 / §5.4.x
+> 中关于 Team 的描述属于历史设计记录。
 >
 > 本文描述**目标架构**，不是全部已实现。
 > 当前已实现：Task Core · Workspace Core v1 · Memory · Draft Buffer Phase 1 ·
 > Tool Runtime · Demand Entry V1 · **Solo 自 SUBMIT/VERIFY/COMPLETE** ·
 > **COMPLETED Reopen / Iteration V1** ·
-> **BuiltinWorkRuntime + TeamWorkRuntime + Work 精简 prompt** ·
-> **Front 意图 / Brief / Result 契约** · **AgentAvailability / TeamRegistry**。
+> **BuiltinWorkRuntime + PiWorkRuntime** ·
+> **Front 意图 / Brief / Result 契约** · **AgentAvailability**。
 > Front 的真实邀请协议 / 调度排队仍为 `DESIGNED`。
 >
 > 相关 ADR：
@@ -278,7 +285,7 @@ work_complete       Leader 汇总后完成 Task
 阻塞不会变成一个“消息”，而是留在 runtime 的 item 状态与事件里；
 Leader 汇总时能看到 blocked item 并决定修复 / 调整 / 收尾。
 
-### 5.4 Team 工作方式（`CURRENT`）
+### 5.4 旧 Team 工作方式（已移除，仅历史记录）
 
 ```text
 Leader（Task Creator）
@@ -305,7 +312,7 @@ Leader：work_complete
   - 不设置 QA：Leader 汇总后自己完成（显式 Team 例外）；
 - 旧消息路径 `TaskExecutionService` 的 Team `producer ≠ acceptor` 规则不变。
 
-#### 运行中重新计划（`CURRENT`）
+#### 运行中重新计划（已移除）
 
 Leader 可以在两轮之间用 `work_plan_update` 调整计划：
 
@@ -322,7 +329,7 @@ update    修改目标 / 验收 / 路径
 - 当前轮不强行中断，改计划只对下一轮生效；
 - blocked / pending 未处理完时，Leader 不能 `work_complete`。
 
-#### Team 调度 / 排队（`CURRENT`，内存版）
+#### Team 调度 / 排队（已移除）
 
 ```text
 Front → Brief → TeamScheduler.queue
@@ -571,15 +578,10 @@ work/builtin_native_runtime.py BuiltinNativeRuntime：真实 workdir + 原生 To
 work/work_environment.py 真实工作目录薄访问层（路径边界 / 文件读写搜索）
 work/native_tools.py       Builtin 原生工具集（文件 / 草稿 / 记忆 / run_tool）
 work/tool_loop.py          原生 tool_calls 循环（tool 结果回传 / 取消 / 预算上限）
-work/team_runtime.py TeamWorkRuntime：Leader 计划 / 并行 / 可选 QA / 汇总收尾
-work/plan.py         WorkPlan / WorkItem / Leader 计划解析
-work/replan.py       运行中计划更新（reassign / add / cancel / update）
-work/scheduler.py    TeamScheduler：队列 / 并行上限 / 原子预占
+work/pi_runtime.py   PiWorkRuntime：Pi 原生 Work 执行引擎
 work/lifecycle.py    无消息的 START/SUBMIT/VERIFY/COMPLETE/Reopen（写 task_executions）
-work/actions.py      只注册 Workspace/Draft/Tool/Memory；无消息/经济/验收指派
-work/prompt.py       最小 Work prompt
+work/prompt.py       Work 共用 Brief 渲染
 work/availability.py IDLE/WORKING 原子切换
-work/team_registry.py 并行上限 3、WORKING 不可加入
 work/drafts.py       (agent_id, task_id) 私有草稿持久化
 work/cli.py          ./dev.sh work：Human → Front → Solo Task → Work
 ```
@@ -592,8 +594,8 @@ work/cli.py          ./dev.sh work：Human → Front → Solo Task → Work
 |---|---|---|
 | 0 | 本文档 + ADR-0055/0056 | **已完成** |
 | 1 | Front 意图 / Brief / Result 契约 | **已实现**（`front/`）+ `./dev.sh work` |
-| 2 | Solo / Team Work runtime + 精简 prompt / 动作集 | **已实现**（`work/builtin_native_runtime.py` / `work/team_runtime.py`） |
-| 3 | AgentAvailability + 并行 3 + Team 队列 | **已实现**（`work/availability.py` / `team_registry.py` / `scheduler.py`）；持久化队列为 `FUTURE` |
+| 2 | Solo Work runtime + 原生工具 / 精简 prompt | **已实现**（`work/builtin_native_runtime.py`）；旧 Team runtime 已移除 |
+| 3 | AgentAvailability + 最大并行任务数 | **已实现**（`work/availability.py`）；旧 Team 队列/注册表已移除 |
 | 4 | Solo 自 SUBMIT / VERIFY / COMPLETE | **已实现** |
 | 5 | Reopen / Iteration V1 | **已实现**（FROZEN/陈旧锁为 `FUTURE`） |
 | 6 | 生活层邀请协议 | `FUTURE` |

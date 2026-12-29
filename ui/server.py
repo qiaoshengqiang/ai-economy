@@ -592,9 +592,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--export-dir", default=None,
                     help="Front 导出产物的宿主机目录；默认 runs/exports")
     ap.add_argument("--front-agent", default="agent_a")
-    ap.add_argument("--max-teams", type=int, default=3)
-    ap.add_argument("--worker-turns", type=int, default=8)
-    ap.add_argument("--integration-turns", type=int, default=8)
+    ap.add_argument("--max-teams", type=int, default=3,
+                    help="最大并行任务数（历史参数名；兼容旧启动脚本）")
     ap.add_argument(
         "--builtin-turns", type=int, default=None,
         help="内置 Work 引擎的最大外层 turn；默认 24")
@@ -685,8 +684,6 @@ def main(argv=None) -> int:
         runtime,
         front_agent=str(args.front_agent),
         max_parallel_teams=max(1, int(args.max_teams)),
-        max_worker_turns=max(1, int(args.worker_turns)),
-        max_integration_turns=max(1, int(args.integration_turns)),
         max_builtin_turns=max(1, int(
             args.builtin_turns
             if args.builtin_turns is not None
@@ -708,8 +705,6 @@ def main(argv=None) -> int:
             Path(args.task_root).expanduser().resolve()
             if args.task_root else (ROOT / "tasks").resolve()
         ),
-        # 当前阶段只跑 SOLO Task；Team 路径保留在代码里但不由 UI 触发。
-        solo_only=True,
         settings_path=db_path.parent / "ui_settings.json",
         log_dir=db_path.parent / "jobs",
         round_log=TaskRoundLog(db_path.parent / "rounds"),

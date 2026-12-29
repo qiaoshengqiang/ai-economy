@@ -45,7 +45,7 @@
 | “单任务最大轮次” | 只对内置引擎生效，Pi 任务完全不看这个值 |
 | “Work 模式 = 自主 / 工作流” | 只对 Pi 生效；内置引擎没有 autonomous |
 | `Pi Agent` | 把执行引擎当成了 Agent 身份 |
-| `Team Lead（= Solo Agent）` | 当前 UI 没有 Team Lead，是旧 Team 路径残留 |
+| `Team Lead（= Solo Agent）` | 旧 Team 路径已移除；统一为 Front 选中的 Worker Agent |
 
 ---
 
@@ -65,7 +65,7 @@
                 执行引擎
 任务拓扑     BUILTIN              PI
 SOLO         BuiltinWorkRuntime   PiWorkRuntime
-TEAM         TeamWorkRuntime（已搁置，仅 TEAM）
+TEAM         旧 TeamWorkRuntime（2026-12-29 已移除；仅保留历史 TaskMode.TEAM 数据兼容）
 ```
 
 ---
@@ -200,7 +200,7 @@ docs / tests
 | `WorkLifecycle.complete_solo` | Solo Task 的完成语义 |
 | ADR-0056 “Solo 完成语义” | 正确使用 Solo |
 | `LIFE_WORK_ARCHITECTURE.md` §6 | 同上 |
-| `solo_only` | 只允许单 Agent Task，拓扑概念 |
+| `solo_only` | 已随旧 Team 路径移除；当前 Work 只支持 SOLO Task |
 | `_create_solo_task` / `_run_handoff_solo` | 拓扑路径 |
 | `WorkRole.SOLO` | 单 Agent 任务的 worker 角色 |
 | `protocol_version` | 不受影响 |

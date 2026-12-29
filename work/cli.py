@@ -19,7 +19,7 @@ Work CLI —— Human → Front → Solo Task → Work
       ↓
     Front 格式化结果 → Human
 
-🔒 Front 永不创建 Task；Task 由 Team Lead 创建。
+🔒 Front 永不创建 Task；Task 由 Worker Agent 创建。
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,37 +40,26 @@ from dotenv import load_dotenv                                    # noqa: E402
 load_dotenv(ROOT / ".env")
 
 from core.task import Task, TaskMode, TaskStatus                  # noqa: E402
-from demand.task_creation import TaskCreationService              # noqa: E402
 from front import (                                              # noqa: E402
     FrontAgentRuntime, FrontIntent, FrontUnavailableError,
 )
 from work.availability import AgentAvailability                   # noqa: E402
 from work.builtin_native_runtime import BuiltinNativeRuntime      # noqa: E402
 from work.project_lock import ProjectLockManager                  # noqa: E402
-from work.scheduler import RequestStatus, TeamScheduler           # noqa: E402
 from work.task_directory import TaskDirectoryManager              # noqa: E402
-from work.team_runtime import TeamWorkRuntime                     # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="work",
-        description="Human → Front Agent → Work（Solo / Team；无消息 / 无经济）")
+        description="Human → Front Agent → Work（Solo；无消息 / 无经济）")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--demand", help="直接给一段 Human 输入")
     src.add_argument("--file", help="从文本文件读 Human 输入")
     ap.add_argument("--front-agent", default="agent_a",
                     help="Front Agent（默认 agent_a）")
     ap.add_argument("--lead", default=None,
-                    help="Team Lead；默认选第一个非 Front 的 Agent")
-    ap.add_argument("--team", action="store_true",
-                    help="创建 TEAM Task（Leader 计划 / 成员并行 / 汇总）")
-    ap.add_argument("--members", default="",
-                    help="团队成员 agent_id，逗号分隔；配合 --team")
-    ap.add_argument("--budget", type=float, default=10.0,
-                    help="生产观测预算（AIC），默认 10")
-    ap.add_argument("--max-turns", type=int, default=12,
-                    help="Team 最大轮数，默认 12")
+                    help="Worker Agent；默认选第一个非 Front 的 Agent")
     ap.add_argument("--timeout", type=float, default=7200.0,
                     help="Builtin Work 单次总时长（秒）；0 = 不限，默认 7200")
     ap.add_argument("--cognitive-budget", type=int, default=65536,
@@ -128,29 +116,6 @@ def _choose_lead(runtime: Any, front_agent: str,
         if aid and aid != front_agent:
             return aid
     return None
-
-
-def _parse_members(raw: str) -> List[str]:
-    out: List[str] = []
-    for item in str(raw or "").split(","):
-        aid = item.strip()
-        if aid and aid not in out:
-            out.append(aid)
-    return out
-
-
-def _team_workspace_plan(lead: str, members: List[str]) -> Dict[str, Any]:
-    """
-    构造 Team 的初始 workspace_plan。
-
-    🔒 `TaskCreationService` 要求所有父目录都显式声明；
-       这里把 `work/` 交给 Leader，子目录交给各自成员。
-    """
-    directories: Dict[str, str] = {}
-    for aid in members:
-        directories["work"] = lead
-        directories[f"work/{aid}"] = aid
-    return {"root_owner": lead, "directories": directories, "files": {}}
 
 
 def _description_from_brief(brief: Any) -> str:
@@ -306,27 +271,20 @@ def main(argv=None) -> int:
         if task is None:
             print(f"找不到任务 {decision.task_id}")
             return 1
-        if task.mode == "TEAM":
-            team = TeamWorkRuntime(
-                runtime, task,
-                max_worker_turns=int(args.max_turns),
-                max_integration_turns=int(args.max_turns),
-                cognitive_budget=int(args.cognitive_budget),
-            )
-            work_result = team.reopen_and_run(
-                reason=decision.reply or human_text)
-        else:
-            task_directory = _task_directory_for(task)
-            builtin = BuiltinNativeRuntime(
-                runtime, task,
-                task_directory=task_directory,
-                workdir=Path(task_directory.workdir),
-                project_lock_manager=project_locks,
-                timeout_seconds=max(0.0, float(args.timeout)),
-                cognitive_budget=int(args.cognitive_budget),
-            )
-            work_result = builtin.reopen_and_run(
-                reason=decision.reply or human_text)
+        if task.mode != TaskMode.SOLO:
+            print(f"❌ 任务 {task.task_id} 是旧的 Team 任务；旧 Team 模式已移除")
+            return 1
+        task_directory = _task_directory_for(task)
+        builtin = BuiltinNativeRuntime(
+            runtime, task,
+            task_directory=task_directory,
+            workdir=Path(task_directory.workdir),
+            project_lock_manager=project_locks,
+            timeout_seconds=max(0.0, float(args.timeout)),
+            cognitive_budget=int(args.cognitive_budget),
+        )
+        work_result = builtin.reopen_and_run(
+            reason=decision.reply or human_text)
         print(front.format_result(
             front.result_from_work(work_result)))
         return 0 if work_result.ok else 1
@@ -334,103 +292,17 @@ def main(argv=None) -> int:
     # ---- handoff ----
     lead = _choose_lead(runtime, args.front_agent, args.lead)
     if lead is None:
-        print("❌ 没有可用的 Team Lead（需要至少一个非 Front 的 Agent）")
-        return 2
-
-    members = _parse_members(args.members) if args.team else []
-    participants = [lead] + [m for m in members if m != lead]
-    if args.team and len(participants) < 2:
-        print("❌ --team 至少需要一个 --members（Leader 之外的成员）")
+        print("❌ 没有可用的 Worker Agent（需要至少一个非 Front 的 Agent）")
         return 2
 
     description = _description_from_brief(decision.brief)
     criteria = _criteria_from_brief(decision.brief)
 
-    def _create_task(*, mode: str, workspace_plan: Any) -> Dict[str, Any]:
-        run = SimpleNamespace(
-            run_id=run_id,
-            root_task_id=None,
-            budget_aic=float(args.budget),
-            workspace_id="",
-            workspace_plan=None,
-            status="INIT",
-        )
-        creation = TaskCreationService(
-            runtime, run, max_agents=max(1, len(participants)))
-        return creation.create(
-            creator=lead,
-            description=description,
-            participants=participants,
-            acceptance_criteria=criteria,
-            producer=lead,
-            acceptance_assignee=None,
-            workspace_plan=workspace_plan,
-            mode=mode,
-        )
-
-    if args.team:
-        scheduler = TeamScheduler(
-            max_parallel_teams=3,
-            max_agents_per_team=5,
-        )
-        request = scheduler.submit(
-            decision.brief.to_dict(),
-            lead=lead,
-            members=[aid for aid in participants if aid != lead],
-        )
-
-        def _start(req):
-            return _create_task(
-                mode="TEAM",
-                workspace_plan=_team_workspace_plan(
-                    lead, [aid for aid in participants if aid != lead]),
-            )
-
-        started = scheduler.start_next(_start)
-        if started is None:
-            print("⏳ 当前并行 Team 已满，请求已进入队列")
-            return 0
-        if started.status != RequestStatus.RUNNING:
-            print(f"❌ Team 启动失败：{started.error or started.status}")
-            return 1
-
-        task = runtime.tasks.get(started.task_id)
-        if task is None:
-            scheduler.finish(
-                started.request_id, status=RequestStatus.FAILED,
-                error="task_not_found")
-            print("❌ Task 创建后无法读取")
-            return 1
-
-        try:
-            team = TeamWorkRuntime(
-                runtime, task,
-                brief=decision.brief.to_dict(),
-                max_worker_turns=int(args.max_turns),
-                max_integration_turns=int(args.max_turns),
-                cognitive_budget=int(args.cognitive_budget),
-            )
-            work_result = team.run()
-        except Exception as exc:                              # noqa: BLE001
-            scheduler.finish(
-                started.request_id, status=RequestStatus.FAILED,
-                error=f"{type(exc).__name__}: {exc}")
-            raise
-        scheduler.finish(
-            started.request_id,
-            status=(RequestStatus.COMPLETED if work_result.ok
-                    else RequestStatus.FAILED),
-            error=work_result.error,
-        )
-        print(front.format_result(
-            front.result_from_work(work_result)))
-        return 0 if work_result.ok else 1
-
     # ---- Builtin ----
     availability = AgentAvailability()
     availability.register(lead)
     if not availability.try_acquire(lead):
-        print(f"❌ Team Lead {lead} 当前不是 IDLE")
+        print(f"❌ Worker Agent {lead} 当前不是 IDLE")
         return 2
     try:
         try:

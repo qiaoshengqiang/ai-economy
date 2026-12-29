@@ -94,14 +94,6 @@ from actions.task_create import (
 from actions.work_complete import (
     ACTION_WORK_COMPLETE, WorkCompleteExecutor,
 )
-from actions.work_item import (
-    ACTION_WORK_ITEM_BLOCKED, ACTION_WORK_ITEM_DONE,
-    ACTION_WORK_QA_VERDICT,
-    WorkItemBlockedExecutor, WorkItemDoneExecutor, WorkQaVerdictExecutor,
-)
-from actions.work_plan_update import (
-    ACTION_WORK_PLAN_UPDATE, WorkPlanUpdateExecutor,
-)
 from actions.public_working_memory import (
     ACTION_PUBLIC_WORKING_MEMORY_READ,
     ACTION_PUBLIC_WORKING_MEMORY_UPDATE,
@@ -169,11 +161,6 @@ __all__ = [
     "ACTION_TOOL_HELP", "ToolHelpExecutor",
     "ACTION_TASK_CREATE", "TaskCreateExecutor",
     "ACTION_WORK_COMPLETE", "WorkCompleteExecutor",
-    "ACTION_WORK_ITEM_DONE", "ACTION_WORK_ITEM_BLOCKED",
-    "ACTION_WORK_QA_VERDICT",
-    "WorkItemDoneExecutor", "WorkItemBlockedExecutor",
-    "WorkQaVerdictExecutor",
-    "ACTION_WORK_PLAN_UPDATE", "WorkPlanUpdateExecutor",
     "ACTION_PUBLIC_WORKING_MEMORY_READ",
     "ACTION_PUBLIC_WORKING_MEMORY_UPDATE",
     "PublicWorkingMemoryReadExecutor", "PublicWorkingMemoryUpdateExecutor",

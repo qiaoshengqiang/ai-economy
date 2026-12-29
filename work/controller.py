@@ -2,7 +2,7 @@
 AIEOSController —— Human → Front → Worker Agent 的持续运行控制面
 ==============================================================
 
-当前阶段只跑 SOLO Task（`solo_only=True`）：
+只跑 SOLO Task（旧 Team 路径已移除）：
 
     Human 输入
       ↓
@@ -15,12 +15,9 @@ AIEOSController —— Human → Front → Worker Agent 的持续运行控制面
                     ↓
               创建 SOLO Task
                     ↓
-              BuiltinWorkRuntime
+              BuiltinWorkRuntime / PiWorkRuntime
                     ↓
               FrontResult → Human
-
-🕘 Team 路径（Leader 规划 / TeamWorkRuntime）保留在代码里，
-   但 UI 的 `solo_only=True` 不会触发它；需要时显式设回 False。
 
 🔒 这里不重复实现 Task / Workspace / Memory / Work runtime；
    只负责编排已经存在的机制。
@@ -40,7 +37,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Dict, List, Mapping, Optional
 
 from llm import prompt_log
@@ -50,7 +46,6 @@ from core.alarm_store import AlarmStore
 from core.task import Task, TaskMode, TaskStatus
 from core.system_prompt import world_prompt_from_config
 from core.timezones import DEFAULT_TIMEZONE, normalize_timezone
-from demand.task_creation import TaskCreationService
 from services.alarm_service import AlarmService, WakeupDispatcher
 from services.wake_pool import WakePool
 from services.artifacts import MAX_READ_LINES, read_artifact
@@ -99,13 +94,10 @@ from work.task_directory import TaskDirectoryManager
 from work.worker_roles import (
     WorkerRoleError, WorkerRoleStore, render_discussion_role_prompt,
 )
-from work.plan import WorkPlan, parse_work_plan
-from work.prompt import WORK_SYSTEM_PROMPT, build_lead_plan_prompt
-from work.roles import WorkContext, WorkRole, resolve_agent_name
+from work.roles import resolve_agent_name
 from work.builtin_native_runtime import (
     BuiltinNativeRuntime as BuiltinWorkRuntime,
 )
-from work.team_runtime import TeamWorkRuntime
 
 
 logger = logging.getLogger(__name__)
@@ -120,9 +112,6 @@ class JobStatus:
     QUEUED = "QUEUED"
     FRONT_ANALYZING = "FRONT_ANALYZING"
     WAITING_FOR_AGENT = "WAITING_FOR_AGENT"
-    WAITING_FOR_LEADER = "WAITING_FOR_LEADER"
-    LEADER_PLANNING = "LEADER_PLANNING"
-    WAITING_FOR_MEMBERS = "WAITING_FOR_MEMBERS"
     RUNNING = "RUNNING"
     CANCELLING = "CANCELLING"
     CANCELLED = "CANCELLED"
@@ -154,9 +143,6 @@ MAX_BATCH_TASKS = 8
 _RUNNING_JOB_STATUSES = frozenset({
     JobStatus.FRONT_ANALYZING,
     JobStatus.WAITING_FOR_AGENT,
-    JobStatus.WAITING_FOR_LEADER,
-    JobStatus.LEADER_PLANNING,
-    JobStatus.WAITING_FOR_MEMBERS,
     JobStatus.RUNNING,
     JobStatus.CANCELLING,
 })
@@ -287,15 +273,11 @@ class AIEOSController:
         *,
         front_agent: str = "agent_a",
         max_parallel_teams: int = 3,
-        max_agents_per_team: int = 5,
-        max_worker_turns: int = 8,
-        max_integration_turns: int = 8,
         max_builtin_turns: Optional[int] = None,
         max_solo_turns: Optional[int] = None,
         max_read_only_turns: int = 8,
         front_max_inspect: int = 4,
         cognitive_budget: int = 65536,
-        solo_only: bool = True,
         pi_work_agents: Any = (),
         pi_cli_path: str = "pi",
         pi_provider: str = "",
@@ -354,12 +336,8 @@ class AIEOSController:
             archive_base / "archived_tasks.json"
             if archive_base is not None else None)
         self._archived_tasks = self._load_archived_tasks()
-        #: 当前阶段只允许一个 Agent 独立完成（不组队）。
-        self.solo_only = bool(solo_only)
+        #: 历史字段名 max_parallel_teams：现在表示“最大并行任务数”。
         self.max_parallel_teams = max(1, int(max_parallel_teams))
-        self.max_agents_per_team = max(2, int(max_agents_per_team))
-        self.max_worker_turns = max(1, int(max_worker_turns))
-        self.max_integration_turns = max(1, int(max_integration_turns))
         #: 旧设置兼容字段：仍读写 max_builtin_turns / max_solo_turns，
         #: 但不再作为内置引擎的执行轮次上限；内置与 Pi 共用 pi_timeout_*。
         builtin_turns = (
@@ -437,7 +415,7 @@ class AIEOSController:
         # _active_jobs + max_parallel_teams 动态控制，这样设置可以即时生效。
         self._executor = ThreadPoolExecutor(
             max_workers=8,
-            thread_name_prefix="aieos-team",
+            thread_name_prefix="aieos-jobs",
         )
         self._active_jobs = 0
         self._closed = False
@@ -488,9 +466,9 @@ class AIEOSController:
         front = str(data.get("front_agent") or "").strip()
         if front in self._agent_ids:
             self.front_agent = front
-        max_teams = data.get("max_parallel_teams")
-        if isinstance(max_teams, int) and max_teams > 0:
-            self.max_parallel_teams = max_teams
+        max_jobs = data.get("max_parallel_teams")
+        if isinstance(max_jobs, int) and max_jobs > 0:
+            self.max_parallel_teams = max_jobs
         max_turns = data.get("max_builtin_turns")
         if not isinstance(max_turns, int) or max_turns <= 0:
             # 兼容旧 settings 文件。
@@ -711,7 +689,6 @@ class AIEOSController:
         return {
             "front_agent": self.front_agent,
             "max_parallel_teams": self.max_parallel_teams,
-            "max_agents_per_team": self.max_agents_per_team,
             "max_builtin_turns": self.max_builtin_turns,
             "max_read_only_turns": self.max_read_only_turns,
             "front_max_inspect": self.front_max_inspect,
@@ -1912,7 +1889,7 @@ class AIEOSController:
             self._notify()
 
     def _admit_job(self, job: WorkJob) -> bool:
-        """等待一个并行 Team 槽位；设置修改后可立即生效。"""
+        """等待一个并行任务槽位；设置修改后可立即生效。"""
         with self._condition:
             while not self._closed:
                 if self._active_jobs < self.max_parallel_teams:
@@ -2043,122 +2020,9 @@ class AIEOSController:
                 except ValueError as exc:
                     self._fail(job, str(exc))
                     return
-            if self.solo_only:
-                leader, members = self._run_handoff_solo(
-                    job, decision, front)
-                return
-
-            leader = self._acquire_leader(job)
-            if not leader:
-                self._fail(job, "没有空闲 Agent 可以作为 Leader")
-                return
-            job.leader = leader
-            self._bind_agent(leader, job, "LEADER")
-            self._set_job(job, JobStatus.LEADER_PLANNING)
-
-            plan = self._leader_plan(job, leader, decision.brief)
-            if plan is None:
-                self._fail(job, "Leader 没有产出可执行计划")
-                return
-            members = [
-                item.agent_id for item in plan.items
-                if item.agent_id != leader
-            ]
-            members = list(dict.fromkeys(members))
-            # Leader 不选成员 = 它决定独立完成：按 SOLO 执行，
-            # 不把「没分配给别人」当成失败。
-            if not members:
-                self._message(
-                    "system",
-                    f"Leader {leader} 决定独立完成；按 Solo 执行。",
-                    job_id=job.job_id)
-
-            acquired = self._acquire_members(members)
-            if acquired is None:
-                self._fail(job, "Leader 选择的成员已被占用，请重试")
-                return
-            job.members = list(members)
-            for aid in members:
-                self._bind_agent(aid, job, "MEMBER")
-
-            mode = TaskMode.TEAM if members else TaskMode.SOLO
-            try:
-                self._resolve_brief_files(decision.brief)
-            except ValueError as exc:
-                self._fail(job, str(exc))
-                return
-            created = self._create_task(
-                job, leader, members, plan, decision, mode=mode)
-            if not created.get("ok"):
-                self._fail(job, created.get("message") or "Task 创建失败")
-                return
-            task_id = str(created["task_id"])
-            job.task_id = task_id
-            self._bind_task_to_agents([leader, *members], task_id)
-            self._set_job(job, JobStatus.RUNNING)
-            if decision.reply:
-                self._message(
-                    "front", decision.reply,
-                    job_id=job.job_id, task_id=task_id,
-                    duration_ms=self._job_duration_ms(job),
-                    thinking=job.front_thinking)
-            detail = (
-                f"已选择成员 {', '.join(members)}" if members
-                else "独立执行")
-            self._message(
-                "system",
-                f"Leader {leader} {detail}；Task {task_id} 开始执行。",
-                job_id=job.job_id, task_id=task_id)
-
-            task = self.rt.tasks.get(task_id)
-            if task is None:
-                self._fail(job, "Task 创建后无法读取")
-                return
-            if members:
-                runner = TeamWorkRuntime(
-                    self.rt, task,
-                    brief=decision.brief.to_dict(),
-                    initial_plan=plan,
-                    max_worker_turns=self.max_worker_turns,
-                    max_integration_turns=self.max_integration_turns,
-                    cognitive_budget=self.cognitive_budget,
-                    should_stop=lambda: job.cancelled,
-                )
-            else:
-                requested_workdir = str(
-                    getattr(job, "workdir", "") or "").strip()
-                if requested_workdir:
-                    try:
-                        workdir = self._validate_workdir(requested_workdir)
-                    except ValueError as exc:
-                        self._fail(job, str(exc))
-                        return
-                    acceptance = dict(
-                        getattr(task, "acceptance", None) or {})
-                    acceptance["workdir"] = workdir
-                    task.acceptance = acceptance
-                    self.rt.tasks.save(task)
-                task_directory = self._task_directory(task)
-                runner = BuiltinWorkRuntime(
-                    self.rt, task,
-                    task_directory=task_directory,
-                    workdir=Path(task_directory.workdir),
-                    project_lock_manager=self.project_locks,
-                    brief=decision.brief.to_dict(),
-                    max_read_only_turns=self.max_read_only_turns,
-                    cognitive_budget=self.cognitive_budget,
-                    timeout_seconds=self._pi_timeout(),
-                    agent_unavailable_reason_fn=(
-                        self._life_agent_unavailable_reason),
-                    should_stop=lambda: job.cancelled,
-                    round_sink=lambda payload: self._record_round(
-                        task_id, payload),
-                )
-            result = runner.run()
-            if job.cancelled:
-                self._finish_cancelled(job, task_id)
-                return
-            self._finish_work(job, front, task_id, result)
+            leader, members = self._run_handoff_solo(
+                job, decision, front)
+            return
         except Exception as exc:                              # noqa: BLE001
             self._fail(job, f"{type(exc).__name__}: {exc}")
         finally:
@@ -3533,23 +3397,6 @@ class AIEOSController:
             text = "已更新：" + "；".join(parts) + "。"
         self._reply_direct(job, text)
 
-    def _acquire_leader(self, job: WorkJob) -> Optional[str]:
-        candidates = [
-            aid for aid in self._agent_ids
-            if aid != self.front_agent
-            and aid not in self.disabled_agents
-            and self._agent_has_brain(aid)
-        ]
-        with self._condition:
-            while not self._closed:
-                for aid in sorted(candidates):
-                    if self.availability.try_acquire(aid):
-                        return aid
-                job.status = JobStatus.WAITING_FOR_LEADER
-                self._touch(job)
-                self._condition.wait(timeout=1.0)
-        return None
-
     def _acquire_worker(self, job: WorkJob) -> Optional[str]:
         """Solo 模式：等待一个空闲 Agent 承接整个 Task。"""
         candidates = [
@@ -3721,9 +3568,6 @@ class AIEOSController:
             self._fail(
                 job, "批量派发只支持 handoff；"
                 "rework / follow_up 一次只能一个")
-            return []
-        if not self.solo_only:
-            self._fail(job, "批量 handoff 仅在 Solo 模式可用")
             return []
         root = str(getattr(job, "workdir", "") or "")
         candidate_dirs: List[str] = []
@@ -4306,127 +4150,6 @@ class AIEOSController:
             "description": task.description,
         }
 
-    def _leader_plan(
-        self,
-        job: WorkJob,
-        leader: str,
-        brief: Any,
-    ) -> Optional[WorkPlan]:
-        """Leader 规划，并从当前 IDLE Agent 中选择成员。"""
-        for attempt in range(1, 3):
-            idle = [
-                aid for aid in self._agent_ids
-                if aid != self.front_agent
-                and self._agent_has_brain(aid)
-                and (aid == leader or self.availability.is_idle(aid))
-            ]
-            # 至少给 Leader 自己 + 一个候选成员
-            if len(idle) < 2:
-                return None
-            context = WorkContext(
-                task_id=f"pending_{job.job_id}",
-                agent_id=leader,
-                agent_name=resolve_agent_name(self.rt, leader),
-                agent_names={
-                    aid: resolve_agent_name(self.rt, aid) for aid in idle
-                },
-                role=WorkRole.LEAD,
-                iteration=1,
-                brief=brief.to_dict(),
-                acceptance_criteria=[_task_text_from_brief(brief)],
-            )
-            prompt = build_lead_plan_prompt(
-                context,
-                task_description=brief.goal,
-                participants=idle,
-                workspace_facts="",
-            )
-            agent = self._agent(leader)
-            try:
-                raw = agent.think(
-                    prompt,
-                    cognitive=False,
-                    system=WORK_SYSTEM_PROMPT,
-                )
-            except Exception as exc:                          # noqa: BLE001
-                self._message(
-                    "system", f"Leader 规划失败：{exc}",
-                    job_id=job.job_id)
-                continue
-            plan, error = parse_work_plan(raw, participants=idle)
-            if plan is None:
-                self._message(
-                    "system", f"Leader 计划无效：{error}",
-                    job_id=job.job_id)
-                continue
-            # Leader 不强制拥有 item：
-            #   单文件任务常常由成员生产，Leader 只负责检查/汇总/交付。
-            assigned = {
-                item.agent_id for item in plan.items
-                if item.agent_id != leader
-            }
-            busy = [
-                aid for aid in assigned
-                if not self.availability.is_idle(aid)
-            ]
-            if busy:
-                self._message(
-                    "system",
-                    f"成员 {', '.join(sorted(busy))} 已被占用，重新规划。",
-                    job_id=job.job_id)
-                continue
-            return plan
-        return None
-
-    def _acquire_members(self, members: List[str]) -> Optional[List[str]]:
-        acquired: List[str] = []
-        for aid in members:
-            if not self.availability.try_acquire(aid):
-                for done in acquired:
-                    self.availability.release(done)
-                return None
-            acquired.append(aid)
-        return acquired
-
-    def _create_task(
-        self,
-        job: WorkJob,
-        leader: str,
-        members: List[str],
-        plan: WorkPlan,
-        decision: Any,
-        *,
-        mode: str = TaskMode.TEAM,
-    ) -> Dict[str, Any]:
-        participants = [leader, *members]
-        run = SimpleNamespace(
-            run_id=f"aieos_{job.job_id}",
-            root_task_id=None,
-            budget_aic=10.0,
-            workspace_id="",
-            workspace_plan=None,
-            status="INIT",
-        )
-        creation = TaskCreationService(
-            self.rt, run, max_agents=self.max_agents_per_team)
-        criteria = [_task_text_from_brief(decision.brief)]
-        # SOLO 没有其他成员，Leader 计划里的成员目录不适用；
-        # 交给默认的 workspace 供给。
-        workspace_plan = (
-            self._workspace_plan(leader, members, plan.directories)
-            if members else None
-        )
-        return creation.create(
-            creator=leader,
-            description=_description_from_brief(decision.brief),
-            participants=participants,
-            acceptance_criteria=criteria,
-            producer=leader,
-            acceptance_assignee=None,
-            workspace_plan=workspace_plan,
-            mode=mode,
-        )
-
     # ------------------------------------------------------------
     # follow_up / rework：继续或重跑已有 Task
     # ------------------------------------------------------------
@@ -4546,10 +4269,10 @@ class AIEOSController:
             save_task(task)
         role_prompt = self.worker_roles.render(role)
 
-        if self.solo_only and task.mode != TaskMode.SOLO:
+        if task.mode != TaskMode.SOLO:
             self._reply_direct(
                 job,
-                f"任务 {task.task_id} 是旧的 Team 任务；当前只支持 Solo，"
+                f"任务 {task.task_id} 是旧的 Team 任务；旧 Team 模式已移除，"
                 "不能继续它。请重新提交为一个新任务；"
                 "如果要停止它，直接说停止。",
                 task.task_id,
@@ -4576,34 +4299,29 @@ class AIEOSController:
             )
             return "", []
 
-        participants = [str(p) for p in (task.participants or [])]
-        if task.creator not in participants:
-            participants.insert(0, task.creator)
-        leader = task.creator
+        leader = str(
+            getattr(task, "contractor", "") or task.creator or "").strip()
+        if not leader:
+            self._reply_direct(
+                job,
+                f"任务 {task.task_id} 没有可用的执行 Agent，无法继续。",
+                task.task_id,
+            )
+            return "", []
         if not self.availability.try_acquire(leader):
             self._reply_direct(
                 job,
-                f"原团队（{leader}）正在忙，等它空闲后我再继续这个任务。",
+                f"原执行 Agent（{leader}）正在忙，等它空闲后我再继续这个任务。",
                 task.task_id,
             )
             return "", []
-        members = [aid for aid in participants if aid != leader]
-        if self._acquire_members(members) is None:
-            self.availability.release(leader)
-            self._reply_direct(
-                job,
-                "原团队成员正在忙，等他们空闲后我再继续这个任务。",
-                task.task_id,
-            )
-            return "", []
+        members: List[str] = []
 
         job.leader = leader
-        job.members = list(members)
+        job.members = []
         job.task_id = task.task_id
-        self._bind_agent(leader, job, "LEADER")
-        for aid in members:
-            self._bind_agent(aid, job, "MEMBER")
-        self._bind_task_to_agents([leader, *members], task.task_id)
+        self._bind_agent(leader, job, "WORKER")
+        self._bind_task_to_agents([leader], task.task_id)
         self._set_job(job, JobStatus.RUNNING)
 
         if decision.reply:
@@ -4628,7 +4346,7 @@ class AIEOSController:
             if callable(save_task):
                 save_task(task)
             self._message(
-                "system", f"原团队开始第 {turn} 轮返工。",
+                "system", f"任务开始第 {turn} 轮返工。",
                 job_id=job.job_id, task_id=task.task_id)
             reason = instruction
         else:
@@ -4654,56 +4372,44 @@ class AIEOSController:
                 logger.warning("任务讨论区重新打开失败：%s", task.task_id,
                                exc_info=True)
 
-        if task.mode == TaskMode.TEAM:
-            runner = TeamWorkRuntime(
-                self.rt, task,
-                brief=brief_dict,
-                max_worker_turns=self.max_worker_turns,
-                max_integration_turns=self.max_integration_turns,
-                cognitive_budget=self.cognitive_budget,
+        checkpoint = self._read_checkpoint(task.task_id)
+        if checkpoint is None:
+            rounds = self._rounds(task.task_id)
+            if rounds:
+                checkpoint = checkpoint_from_rounds(
+                    task.task_id, rounds,
+                    iteration=int(getattr(task, "iteration", 1) or 1),
+                    status=str(task.status or ""),
+                    files=self._workspace_files(task))
+        resume_context = (
+            checkpoint.render() if checkpoint is not None else "")
+        if self._pi_enabled(leader):
+            runner = self._pi_runner(
+                task,
+                round_sink=lambda payload: self._record_round(
+                    task.task_id, payload),
                 should_stop=lambda: job.cancelled,
-            )
+                role_prompt=role_prompt,
+                role=role)
         else:
-            checkpoint = self._read_checkpoint(task.task_id)
-            if checkpoint is None:
-                rounds = self._rounds(task.task_id)
-                if rounds:
-                    checkpoint = checkpoint_from_rounds(
-                        task.task_id, rounds,
-                        iteration=int(getattr(task, "iteration", 1) or 1),
-                        status=str(task.status or ""),
-                        files=self._workspace_files(task))
-            # 只传事实正文；两个 prompt（cognition / first Work）
-            # 各自负责加自己的标题，避免标题重复两次。
-            resume_context = (
-                checkpoint.render() if checkpoint is not None else "")
-            if self._pi_enabled(leader):
-                runner = self._pi_runner(
-                    task,
-                    round_sink=lambda payload: self._record_round(
-                        task.task_id, payload),
-                    should_stop=lambda: job.cancelled,
-                    role_prompt=role_prompt,
-                    role=role)
-            else:
-                task_directory = self._task_directory(task)
-                runner = BuiltinWorkRuntime(
-                    self.rt, task,
-                    task_directory=task_directory,
-                    workdir=Path(task_directory.workdir),
-                    project_lock_manager=self.project_locks,
-                    brief=brief_dict,
-                    max_read_only_turns=self.max_read_only_turns,
-                    cognitive_budget=self.cognitive_budget,
-                    timeout_seconds=self._pi_timeout(),
-                    resume_context=resume_context,
-                    role_prompt=role_prompt,
-                    agent_unavailable_reason_fn=(
-                        self._life_agent_unavailable_reason),
-                    should_stop=lambda: job.cancelled,
-                    round_sink=lambda payload: self._record_round(
-                        task.task_id, payload),
-                )
+            task_directory = self._task_directory(task)
+            runner = BuiltinWorkRuntime(
+                self.rt, task,
+                task_directory=task_directory,
+                workdir=Path(task_directory.workdir),
+                project_lock_manager=self.project_locks,
+                brief=brief_dict,
+                max_read_only_turns=self.max_read_only_turns,
+                cognitive_budget=self.cognitive_budget,
+                timeout_seconds=self._pi_timeout(),
+                resume_context=resume_context,
+                role_prompt=role_prompt,
+                agent_unavailable_reason_fn=(
+                    self._life_agent_unavailable_reason),
+                should_stop=lambda: job.cancelled,
+                round_sink=lambda payload: self._record_round(
+                    task.task_id, payload),
+            )
         if action == "rework":
             if isinstance(runner, PiWorkRuntime):
                 result = runner.reopen_and_run(
@@ -5104,40 +4810,6 @@ class AIEOSController:
             job_id=job.job_id, task_id=task_id)
         self._touch(job)
 
-    @staticmethod
-    def _workspace_plan(
-        leader: str,
-        members: List[str],
-        directories: Dict[str, str],
-    ) -> Dict[str, Any]:
-        dirs: Dict[str, str] = {}
-        for path, owner in (directories or {}).items():
-            # Leader 常用 "." / "/" 表示根目录；root_owner 已经单独表达，
-            # 这里必须丢弃这些标记，否则会变成空目录名。
-            clean = "/".join(
-                part for part in
-                str(path).strip().replace("\\", "/").split("/")
-                if part and part != "."
-            )
-            if clean:
-                dirs[clean] = str(owner)
-        if not dirs:
-            for aid in members:
-                dirs[f"work/{aid}"] = aid
-            dirs["work"] = leader
-        # TaskCreationService 要求父目录显式声明；缺失的父目录交给 Leader。
-        for path in list(dirs):
-            parts = path.split("/")
-            for i in range(1, len(parts)):
-                parent = "/".join(parts[:i])
-                dirs.setdefault(parent, leader)
-        dirs["work"] = dirs.get("work", leader)
-        return {
-            "root_owner": leader,
-            "directories": dirs,
-            "files": {},
-        }
-
     # ------------------------------------------------------------
     # 状态 / 消息
     # ------------------------------------------------------------
@@ -5202,9 +4874,6 @@ class AIEOSController:
                     if job.status in (
                         JobStatus.FRONT_ANALYZING,
                         JobStatus.WAITING_FOR_AGENT,
-                        JobStatus.WAITING_FOR_LEADER,
-                        JobStatus.LEADER_PLANNING,
-                        JobStatus.WAITING_FOR_MEMBERS,
                         JobStatus.RUNNING,
                         JobStatus.ALARM_RUNNING,
                     )
@@ -5695,7 +5364,7 @@ class AIEOSController:
                 continue
             # Solo 模式不把旧的 TEAM 任务当作可继续 / 可返工的对象；
             # 它们只保留在任务卡片里作为历史。
-            if self.solo_only and task.mode != TaskMode.SOLO:
+            if task.mode != TaskMode.SOLO:
                 continue
             ref = {
                 "task_id": task.task_id,
