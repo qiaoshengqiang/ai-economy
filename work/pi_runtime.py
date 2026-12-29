@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
-from core.identity import format_agent_identity
+from core.identity import format_agent_identity, format_agent_label
 from core.system_prompt import (
     has_world_prompt_layer,
     render_system_prompt,
@@ -39,11 +39,12 @@ from llm.base import LLMResponse, TOKEN_SOURCE_API
 from llm.session import agent_session_id
 from work.llm_proxy import AIEOSLLMProxy
 from work.lifecycle import WorkLifecycle
-from work.pi_comm import PiInboxBridge, PiOutboxBridge
+from work.agent_inbox import CONVERSATIONAL_MESSAGE_TYPES, drain_inbox
+from work.pi_comm import PiOutboxBridge
 from work.pi_memory import PiMemoryBridge
 from work.pi_rpc import PiRpcClient, PiRunResult
 from work.prompt import render_brief_sections
-from work.roles import WorkResult
+from work.roles import WorkResult, resolve_agent_name
 from work.worker_roles import (
     render_discussion_role_prompt, render_role_prompt,
 )
@@ -94,7 +95,6 @@ class PiWorkRuntime:
         pi_agent_dir: Optional[Path] = None,
         use_llm_proxy: bool = True,
         upstream_base_url: str = "",
-        inbox_bridge: Any = None,
         role_prompt: str = "",
         role: Any = None,
         extra_args: Optional[List[str]] = None,
@@ -163,16 +163,8 @@ class PiWorkRuntime:
         self._resume_reason = ""
         communication = getattr(runtime, "communication", None)
         actor = task.contractor or task.creator
-        # Phase 2：UI 会注入一个 Agent 级常驻 Inbox Bridge。
-        # 没注入时（测试 / 旧调用）仍使用任务级临时 bridge。
-        self._owns_inbox_bridge = inbox_bridge is None
-        self._inbox_bridge = inbox_bridge
-        if self._inbox_bridge is None and communication is not None:
-            self._inbox_bridge = PiInboxBridge(
-                communication,
-                agent_id=actor,
-                aieos_dir=task_directory.aieos,
-            )
+        # 统一 Agent Inbox：从 communication pending 读取，不再使用
+        # Pi 专用的 pending 文件；PiOutboxBridge 只负责发送。
         self._outbox_bridge = (
             PiOutboxBridge(
                 communication,
@@ -605,13 +597,28 @@ class PiWorkRuntime:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(str(content), encoding="utf-8")
 
+    def _drain_inbox(self, actor: str) -> str:
+        """统一 Agent Inbox：phase 开始时取走 pending 消息并注入 prompt。"""
+        communication = getattr(self.rt, "communication", None)
+
+        def _label(agent_id: str) -> str:
+            return format_agent_label(
+                resolve_agent_name(self.rt, agent_id), agent_id)
+
+        return drain_inbox(
+            communication,
+            actor,
+            limit=20,
+            message_types=CONVERSATIONAL_MESSAGE_TYPES,
+            label_for=_label,
+        )
+
     def _communication_section(self) -> str:
-        if self._inbox_bridge is None or self._outbox_bridge is None:
+        if self._outbox_bridge is None:
             return ""
         return f"""
 ========== Agent 通信 ==========
-- 每轮开始前读取 `{self._inbox_bridge.inbox_md}`；
-  里面是其他 Agent 发来的消息。
+- 其他 Agent 发来的消息会出现在每轮 prompt 的「Agent 消息」部分。
 - 需要给其他 Agent 发消息时，在 `{self._outbox_bridge.pending}` 下
   写一个独立 JSON 文件（文件名任意唯一，例如 msg-<时间戳>.json）：
   {{"to":"agent_c","text":"...","task_id":"{self.task.task_id}"}}
@@ -702,7 +709,8 @@ thread_id: {self.discussion_thread_id}
 你可以在 `{outbox}` 下写 JSON 文件（一条一个文件，文件名任意）：
 - 邀请成员：{{"action":"invite","agent_id":"agent_c","role_id":"frontend_engineer"}}
 - 发帖：{{"action":"post","content":"...","mentions":["agent_c"]}}
-  只有 mentions 里显式写出的成员会被唤醒（Owner 自己除外，Owner 总能收到回复）。
+  只有 mentions 里显式写出的成员会收到信箱消息（Owner 自己除外，Owner 总能收到回复）；
+  @ 不直接唤醒对方，对方下次唤醒时处理。
   每个主题帖子数有上限；若讨论区上下文显示「已满 / 不能再回帖」，不要再写 post，
   改为继续工作或写 wait / close。
 - 等待回复：{{"action":"wait"}}
@@ -1162,7 +1170,6 @@ thread_id: {self.discussion_thread_id}
             iteration=task.iteration,
         )
         lock = None
-        inbox_started = False
         try:
             if self.should_stop():
                 result.error = "任务已被停止"
@@ -1206,8 +1213,6 @@ thread_id: {self.discussion_thread_id}
                 return result
 
             self.task_directory.ensure()
-            if self._owns_inbox_bridge and self._inbox_bridge is not None:
-                inbox_started = self._inbox_bridge.start()
             self.task_directory.write_meta(
                 "TASK.md",
                 f"# Task {task.task_id}\n\n{task.description or ''}\n")
@@ -1288,9 +1293,7 @@ thread_id: {self.discussion_thread_id}
 
                 for phase in phase_plan:
                     thinking = self._phase_thinking(phase)
-                    inbox_text = ""
-                    if self._inbox_bridge is not None:
-                        inbox_text = self._inbox_bridge.drain_for_prompt()
+                    inbox_text = self._drain_inbox(actor)
                     prompt = self._phase_prompt(phase, memory_context)
                     if inbox_text:
                         prompt = (
@@ -1520,8 +1523,6 @@ thread_id: {self.discussion_thread_id}
         finally:
             if self._outbox_bridge is not None:
                 self._outbox_bridge.drain_and_send()
-            if inbox_started and self._inbox_bridge is not None:
-                self._inbox_bridge.stop()
             if lock is not None:
                 lock.release()
 

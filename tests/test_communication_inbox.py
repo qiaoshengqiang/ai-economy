@@ -315,7 +315,7 @@ def test_solo_runtime_drains_inbox_to_checkpoint(wired):
     assert runner._drain_inbox("agent_b") == ""
 
 
-def test_controller_enables_solo_inbox_without_consumer(wired):
+def test_controller_enables_unified_inbox_without_pi_consumer(wired):
     from types import SimpleNamespace
     from work.controller import AIEOSController
 
@@ -337,10 +337,10 @@ def test_controller_enables_solo_inbox_without_consumer(wired):
         resolved_config=SimpleNamespace(inbox_enabled=True),
     )
     controller = AIEOSController(
-        runtime, front_agent="agent_a", pi_work_agents=[])
+        runtime, front_agent="agent_a", pi_work_agents=["agent_b"])
     try:
-        assert controller._pi_inbox_service is not None
-        assert controller._pi_inbox_service.active_agents == []
+        # 统一 Inbox：Pi 不再启动常驻搬运消费者，pending 直接留在 DB。
+        assert not hasattr(controller, "_pi_inbox_service")
         assert controller._front_inbox_consumer is None
         assert journal.get_inbox_state("agent_b")["enabled"] is True
     finally:

@@ -634,45 +634,39 @@ def test_last_assistant_error_surfaces_upstream_message():
         "401: Authentication Fails")
 
 
-def test_pi_runtime_accepts_persistent_inbox_bridge(tmp_path):
-    task = Task.create(
-        task_id="T-PEERSISTENT-INBOX",
-        creator="agent_c",
-        description="persistent inbox",
-        workspace_id="WS-INBOX",
-        participants=["agent_c"],
-        mode=TaskMode.SOLO,
-    )
-    directory = TaskDirectoryManager(tmp_path / "tasks").for_task(task.task_id)
+def test_pi_runtime_reads_unified_inbox_at_phase_start():
+    from communication import CommunicationManager, LocalTransport
+    from communication.recorder import CommunicationRecorder
+    from storage.database import Database
+    from work.comm_bridge import run_coro
 
-    class _Inbox:
-        inbox_md = tmp_path / "inbox" / "pi-inbox.md"
+    db = Database(":memory:")
+    db.initialize()
+    try:
+        recorder = CommunicationRecorder(db=db, store_payload=True)
+        manager = CommunicationManager(LocalTransport(), recorder=recorder)
+        for agent_id in ("agent_a", "agent_c"):
+            manager.register(
+                SimpleNamespace(agent_id=agent_id, name=agent_id),
+                capabilities=())
+        recorder.initialize_inbox(
+            "agent_c", enabled=True,
+            cutover_at="2000-01-01T00:00:00+00:00")
+        message = run_coro(manager.send(
+            "agent_a", "agent_c", text="统一信箱消息",
+            message_type="TEXT",
+            payload={"kind": "agent_message"}))
+        runner = PiWorkRuntime.__new__(PiWorkRuntime)
+        runner.rt = SimpleNamespace(communication=manager)
 
-        def start(self):
-            raise AssertionError("persistent inbox 不应由 PiWorkRuntime 启动")
+        text = runner._drain_inbox("agent_c")
 
-        def stop(self):
-            raise AssertionError("persistent inbox 不应由 PiWorkRuntime 停止")
-
-        def drain_for_prompt(self):
-            return ""
-
-    inbox = _Inbox()
-    runtime = SimpleNamespace(
-        tasks=SimpleNamespace(),
-        economy=SimpleNamespace(agent=lambda _aid: SimpleNamespace(
-            has_brain=True, brain=_FakeBrain(),
-            workspace=_FakeWorkspace(tmp_path / "agent_c"))),
-        communication=None,
-    )
-    runner = PiWorkRuntime(
-        runtime, task,
-        task_directory=directory,
-        use_llm_proxy=False,
-        inbox_bridge=inbox,
-    )
-    assert runner._owns_inbox_bridge is False
-    assert runner._inbox_bridge is inbox
+        assert "Agent 收件箱" in text
+        assert "统一信箱消息" in text
+        assert recorder.get_message(message.message_id)["processed_once"] == 1
+        assert runner._drain_inbox("agent_c") == ""
+    finally:
+        db.close()
 
 
 def test_pi_prompts_include_unified_world_and_agent_persona(db, tmp_path):

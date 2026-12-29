@@ -42,7 +42,11 @@ PI_INBOX_MESSAGE_TYPES = CONVERSATIONAL_MESSAGE_TYPES
 
 
 class PiInboxBridge:
-    """把发给 Pi Worker 的消息落成文件，供 Pi 在 turn 边界读取。"""
+    """旧版 Pi 文件信箱（保留兼容测试）。
+
+    🔒 2026-12-29 起统一 Agent Inbox 使用 `communication_messages` 的
+       pending 行；Controller 不再启动本桥作为 pending 权威。
+    """
 
     def __init__(
         self,

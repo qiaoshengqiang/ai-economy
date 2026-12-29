@@ -33,7 +33,7 @@ from core.identity import utc_now_iso
 from work.life_policy import LifePolicy
 from work.life_turn import (
     LIFE_MESSAGE_TYPES, LifeMessage, LifeStimulus, LifeTurnResult,
-    LifeTurnRuntime, extract_message_ids,
+    LifeTurnRuntime,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,10 +90,7 @@ class LifeWakeService:
         turn_runtime: LifeTurnRuntime,
         availability: Any,
         agent_ids: Iterable[str],
-        pi_agents: Iterable[str],
-        pi_bridge_fn: Callable[[str], Any],
         pending_messages_fn: Callable[[str], List[Dict[str, Any]]],
-        message_lookup_fn: Callable[[str], Optional[Dict[str, Any]]],
         mark_processed_fn: Callable[[str, List[str]], Any],
         conversation_fn: Callable[[str], List[Dict[str, Any]]],
         alarm_store: Any = None,
@@ -106,10 +103,7 @@ class LifeWakeService:
         self.turn_runtime = turn_runtime
         self.availability = availability
         self.agent_ids = tuple(str(x) for x in agent_ids)
-        self.pi_agents = frozenset(str(x) for x in pi_agents)
-        self.pi_bridge_fn = pi_bridge_fn
         self.pending_messages_fn = pending_messages_fn
-        self.message_lookup_fn = message_lookup_fn
         self.mark_processed_fn = mark_processed_fn
         self.conversation_fn = conversation_fn
         self.alarm_store = alarm_store
@@ -246,63 +240,20 @@ class LifeWakeService:
         future.add_done_callback(clear_inflight)
         return True
 
-    def _message_plan(self, agent_id: str) -> Optional[_StimulusPlan]:
-        if agent_id in self.pi_agents:
-            return self._pi_message_plan(agent_id)
-        return self._builtin_message_plan(agent_id)
-
-    def _pi_message_plan(self, agent_id: str) -> Optional[_StimulusPlan]:
-        bridge = self.pi_bridge_fn(agent_id)
-        if bridge is None:
-            return None
-        text = str(bridge.peek_for_prompt() or "").strip()
-        if not text:
-            return None
-        message_ids = extract_message_ids(text)
-        messages: List[LifeMessage] = []
-        for message_id in message_ids:
-            row = self.message_lookup_fn(message_id)
-            if row is None:
-                continue
-            message = self._row_to_message(row)
-            if not message.text:
-                continue
-            if message.message_type not in LIFE_MESSAGE_TYPES:
-                continue
-            if message.from_agent == agent_id:
-                continue
-            if message.from_agent in SYSTEM_SENDERS:
-                continue
-            messages.append(message)
-        if not messages:
-            # 空 text / 非 TEXT 的历史 inbox 不唤醒 Life；
-            # 直接消费掉，避免每秒重复扫描同一个空块。
-            try:
-                bridge.consume_text(text)
-            except Exception:                                 # noqa: BLE001
-                pass
-            return None
-        conversation = ""
-        if len(messages) == 1:
-            conversation = messages[0].conversation_id
-        stimulus = LifeStimulus(
-            agent_id=agent_id,
-            wake_id=f"msgwake_{uuid.uuid4().hex[:12]}",
-            kind="message",
-            conversation_id=conversation,
-            messages=messages,
-            inbox_text=text,
-        )
-        return _StimulusPlan(
-            stimulus=stimulus,
-            consume=lambda: bridge.consume_text(text),
-        )
-
-    def _builtin_message_plan(
-        self, agent_id: str,
+    def _message_plan(
+        self, agent_id: str, *, include_passive: bool = False,
     ) -> Optional[_StimulusPlan]:
+        """统一消息计划：内置与 Pi 引擎都从 communication pending 读取。
+
+        被动消息（payload.wake=false，如讨论区 @ 通知）：
+        · 只存在被动消息时，`scan_once`（include_passive=False）不唤醒、
+          不消费，让它留在信箱里等下一次真实唤醒；
+        · 任意闹钟唤醒（include_passive=True）或同时有待处理主动消息时，
+          被动消息随本次唤醒一起呈现并在成功后消费。
+        """
         rows = list(self.pending_messages_fn(agent_id) or [])
         messages: List[LifeMessage] = []
+        has_waking = False
         for row in rows:
             message = self._row_to_message(row)
             if not message.text:
@@ -314,7 +265,11 @@ class LifeWakeService:
             if message.from_agent in SYSTEM_SENDERS:
                 continue
             messages.append(message)
+            if not message.is_passive:
+                has_waking = True
         if not messages:
+            return None
+        if not include_passive and not has_waking:
             return None
         conversation = ""
         if len({m.conversation_id for m in messages}) == 1:
@@ -388,13 +343,16 @@ class LifeWakeService:
         )
 
     def _alarm_plan(self, event: WakeupEvent) -> _StimulusPlan:
-        pending = self._message_plan(event.agent_id)
+        pending = self._message_plan(event.agent_id, include_passive=True)
         messages = list(pending.stimulus.messages) if pending else []
         conversation = (
             str(event.conversation_id or "").strip()
             or (messages[0].conversation_id if len(messages) == 1 else ""))
         event_kind = str(getattr(event, "kind", "") or "alarm")
-        kind = "mixed" if messages else (
+        # 只有被动消息时仍按原闹钟类型处理；避免被动通知把 discussion /
+        # life_cycle 变成 mixed 后意外出现可回复对象。
+        waking_messages = [item for item in messages if not item.is_passive]
+        kind = "mixed" if waking_messages else (
             "discussion" if event_kind == "discussion" else "alarm")
         stimulus = LifeStimulus(
             agent_id=event.agent_id,

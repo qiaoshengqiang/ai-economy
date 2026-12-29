@@ -40,21 +40,6 @@ class _Turn:
         return self.result
 
 
-class _Bridge:
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.consumed = False
-
-    def peek_for_prompt(self) -> str:
-        return self.text
-
-    def consume_text(self, expected: str) -> bool:
-        assert self.text.startswith(expected)
-        self.text = ""
-        self.consumed = True
-        return True
-
-
 def _row(
     message_id: str,
     *,
@@ -80,7 +65,6 @@ def _row(
 def _service(
     db,
     *,
-    bridge=None,
     rows=None,
     turn=None,
     availability=None,
@@ -94,20 +78,13 @@ def _service(
     turn = turn or _Turn(LifeTurnResult(
         outcome="replied", summary="你好小艾", reply="你好小艾"))
     rows = rows if rows is not None else {}
-    by_id = {
-        item["message_id"]: item
-        for values in rows.values() for item in values
-    }
     processed = []
     service = LifeWakeService(
         policy_fn=lambda _aid: policy,
         turn_runtime=turn,
         availability=availability,
         agent_ids=["agent_e"],
-        pi_agents=["agent_e"] if bridge is not None else [],
-        pi_bridge_fn=lambda _aid: bridge,
         pending_messages_fn=lambda aid: rows.get(aid, []),
-        message_lookup_fn=lambda mid: by_id.get(mid),
         mark_processed_fn=lambda aid, ids: processed.extend(ids),
         conversation_fn=conversation or (lambda _cid: []),
         alarm_store=AlarmStore(db),
@@ -116,14 +93,7 @@ def _service(
     return service, turn, availability, processed
 
 
-def _pi_text(message_id: str = "msg_1", text: str = "你好小伊") -> str:
-    return (
-        f"### {message_id} · 小艾（Agent ID: agent_a） · TEXT\n"
-        f"{text}\n\n"
-    )
-
-
-def _pi_empty_error_row(message_id: str = "msg_error") -> dict:
+def _empty_error_row(message_id: str = "msg_error") -> dict:
     return {
         "message_id": message_id,
         "from_agent": "agent_a",
@@ -135,27 +105,20 @@ def _pi_empty_error_row(message_id: str = "msg_error") -> dict:
     }
 
 
-def test_pi_empty_or_non_text_inbox_is_ignored_and_consumed(db):
-    bridge = _Bridge(
-        "### msg_error · 小艾（Agent ID: agent_a） · ERROR\n\n")
-    service, turn, _availability, _ = _service(
-        db, bridge=bridge, rows={"agent_e": [_pi_empty_error_row()]})
+def test_empty_or_non_text_inbox_does_not_wake(db):
+    service, turn, _availability, processed = _service(
+        db, rows={"agent_e": [_empty_error_row()]})
 
     started = service.scan_once()
 
     assert started == 0
     assert turn.calls == []
-    assert bridge.consumed is True
-    assert bridge.text == ""
+    assert processed == []
 
 
-def test_pi_request_message_wakes_idle_agent(db):
-    bridge = _Bridge(
-        "### msg_req · 小艾（Agent ID: agent_a） · REQUEST\n"
-        "请查一下浙江高考物理赋分\n\n")
-    service, turn, _availability, _ = _service(
+def test_request_message_wakes_idle_agent(db):
+    service, turn, _availability, processed = _service(
         db,
-        bridge=bridge,
         rows={"agent_e": [_row(
             "msg_req", text="请查一下浙江高考物理赋分",
             message_type="REQUEST")]},
@@ -166,14 +129,12 @@ def test_pi_request_message_wakes_idle_agent(db):
     assert started == 1
     assert len(turn.calls) == 1
     assert turn.calls[0][0].messages[0].message_type == "REQUEST"
-    assert bridge.consumed is True
+    assert processed == ["msg_req"]
 
 
-def test_pi_message_wakes_idle_agent_and_consumes_after_success(db):
-    bridge = _Bridge(_pi_text())
+def test_message_wakes_idle_agent_and_consumes_after_success(db):
     rows = {"agent_e": [_row("msg_1")]}
-    service, turn, availability, _ = _service(
-        db, bridge=bridge, rows=rows)
+    service, turn, availability, processed = _service(db, rows=rows)
 
     started = service.scan_once()
 
@@ -181,7 +142,7 @@ def test_pi_message_wakes_idle_agent_and_consumes_after_success(db):
     assert len(turn.calls) == 1
     assert turn.calls[0][0].agent_id == "agent_e"
     assert turn.calls[0][0].messages[0].message_id == "msg_1"
-    assert bridge.consumed is True
+    assert processed == ["msg_1"]
     assert availability.acquired == 1
     assert availability.idle is True
     runs = AlarmStore(db).recent_runs("agent_e")
@@ -190,10 +151,8 @@ def test_pi_message_wakes_idle_agent_and_consumes_after_success(db):
 
 
 def test_busy_agent_is_not_interrupted(db):
-    bridge = _Bridge(_pi_text())
-    service, turn, _availability, _ = _service(
+    service, turn, _availability, processed = _service(
         db,
-        bridge=bridge,
         rows={"agent_e": [_row("msg_1")]},
         availability=_Availability(idle=False),
     )
@@ -202,14 +161,12 @@ def test_busy_agent_is_not_interrupted(db):
 
     assert started == 0
     assert turn.calls == []
-    assert bridge.consumed is False
+    assert processed == []
 
 
 def test_no_op_consumes_message_and_records_no_notify(db):
-    bridge = _Bridge(_pi_text())
-    service, _turn, _availability, _ = _service(
+    service, _turn, _availability, processed = _service(
         db,
-        bridge=bridge,
         rows={"agent_e": [_row("msg_1")]},
         turn=_Turn(LifeTurnResult(outcome="no_op", summary="no_op")),
     )
@@ -217,16 +174,14 @@ def test_no_op_consumes_message_and_records_no_notify(db):
     started = service.scan_once()
 
     assert started == 1
-    assert bridge.consumed is True
+    assert processed == ["msg_1"]
     runs = AlarmStore(db).recent_runs("agent_e")
     assert runs[0]["outcome"] == "no_notify"
 
 
 def test_failure_keeps_message_for_retry(db):
-    bridge = _Bridge(_pi_text())
-    service, turn, _availability, _ = _service(
+    service, turn, _availability, processed = _service(
         db,
-        bridge=bridge,
         rows={"agent_e": [_row("msg_1")]},
         turn=_Turn(LifeTurnResult(outcome="failed", summary="boom")),
     )
@@ -234,17 +189,14 @@ def test_failure_keeps_message_for_retry(db):
     started = service.scan_once()
 
     assert started == 1
-    assert bridge.consumed is False
-    assert bridge.text
+    assert processed == []
     runs = AlarmStore(db).recent_runs("agent_e")
     assert runs[0]["outcome"] == "failed"
 
 
 def test_rate_limit_stops_message_wakeups(db):
-    bridge = _Bridge(_pi_text())
-    service, turn, _availability, _ = _service(
+    service, turn, _availability, processed = _service(
         db,
-        bridge=bridge,
         rows={"agent_e": [_row("msg_1")]},
         policy=LifePolicy(
             enabled=True, wake_on_message=True,
@@ -259,14 +211,12 @@ def test_rate_limit_stops_message_wakeups(db):
 
     assert started == 0
     assert turn.calls == []
-    assert bridge.consumed is False
+    assert processed == []
 
 
 def test_conversation_limit_consumes_and_records_throttled(db):
-    bridge = _Bridge(_pi_text())
-    service, turn, _availability, _ = _service(
+    service, turn, _availability, processed = _service(
         db,
-        bridge=bridge,
         rows={"agent_e": [_row("msg_1")]},
         policy=LifePolicy(
             enabled=True, wake_on_message=True,
@@ -281,12 +231,12 @@ def test_conversation_limit_consumes_and_records_throttled(db):
 
     assert started == 0
     assert turn.calls == []
-    assert bridge.consumed is True
+    assert processed == ["msg_1"]
     runs = AlarmStore(db).recent_runs("agent_e")
     assert runs[0]["outcome"] == "throttled"
 
 
-def test_builtin_pending_message_is_marked_processed_after_success(db):
+def test_pending_message_is_marked_processed_after_success(db):
     rows = {"agent_e": [_row("msg_1")]}
     service, turn, _availability, processed = _service(
         db, rows=rows)
@@ -296,7 +246,6 @@ def test_builtin_pending_message_is_marked_processed_after_success(db):
     assert started == 1
     assert turn.calls[0][0].messages[0].from_agent == "agent_a"
     assert processed == ["msg_1"]
-    assert rows["agent_e"]
 
 
 def test_alarm_wakes_idle_agent(db):
@@ -349,3 +298,50 @@ def test_system_sender_does_not_wake_builtin_agent(db):
 
     assert started == 0
     assert turn.calls == []
+
+
+def test_passive_message_does_not_wake_but_alarm_delivers_it(db):
+    rows = {"agent_e": [_row(
+        "msg_mention", payload={
+            "kind": "discussion_mention", "wake": False})]}
+    service, turn, _availability, processed = _service(db, rows=rows)
+
+    # 被动消息（如 @ 通知）只进信箱，不触发消息唤醒，也不被消费。
+    assert service.scan_once() == 0
+    assert turn.calls == []
+    assert processed == []
+
+    # 下一次真实唤醒（周期/普通闹钟）会把它一起带给 Agent 并消费。
+    result = service.run_alarm(WakeupEvent(
+        wakeup_id="alarm_cycle", agent_id="agent_e",
+        kind="life_cycle", created_by="system",
+        scheduled_for="2026-12-29T00:00:00+00:00"))
+    assert result.outcome == "replied"
+    assert len(turn.calls) == 1
+    stimulus = turn.calls[0][0]
+    assert stimulus.kind == "alarm"
+    assert len(stimulus.messages) == 1
+    assert stimulus.messages[0].message_id == "msg_mention"
+    assert stimulus.messages[0].is_passive is True
+    assert stimulus.senders() == []
+    assert stimulus.reply_target_with_reason()[0] == ""
+    assert processed == ["msg_mention"]
+
+
+def test_active_message_wakes_and_includes_passive_inbox(db):
+    rows = {"agent_e": [
+        _row("msg_mention", payload={
+            "kind": "discussion_mention", "wake": False}),
+        _row("msg_normal", text="真正的消息"),
+    ]}
+    service, turn, _availability, processed = _service(db, rows=rows)
+
+    started = service.scan_once()
+
+    assert started == 1
+    assert len(turn.calls) == 1
+    stimulus = turn.calls[0][0]
+    assert [m.message_id for m in stimulus.messages] == [
+        "msg_mention", "msg_normal"]
+    assert stimulus.senders() == ["agent_a"]
+    assert processed == ["msg_mention", "msg_normal"]

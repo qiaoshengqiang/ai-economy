@@ -35,10 +35,17 @@
     最小 60，0 关闭；执行任务时 `skipped_busy`，不调 LLM）。指令只陈述
     「当前状态：生活层周期唤醒」，不附加「查看某处 / 可以 no_op」等引导语；
     启动/设置变更时会把旧的引导式活动闹钟指令同步为状态描述；
-  - `discussion`：邀请 / `@` / 成员回帖通知 Owner / Agent 自设讨论唤醒；
+  - `discussion`：邀请 / 成员回帖通知 Owner / Agent 自设讨论唤醒；
   - `alarm`：普通/委托闹钟；`message`：Life 消息唤醒。
 - 生活层闹钟与讨论唤醒同时存在、互不压制。
-- 邀请 / `@` / 自设唤醒写入 `kind='discussion'` 闹钟；忙碌时保持 ACTIVE 5 秒后重试。
+- 邀请 / 自设唤醒写入 `kind='discussion'` 闹钟；忙碌时保持 ACTIVE 5 秒后重试。
+- **`@` 不直接唤醒**：帖子中的 `mentions` 只向被 @ 的 Agent 信箱投递一条
+  `kind='discussion_mention'`、`wake=false` 的消息（同时仍使其成为参与者），
+  不创建 `kind='discussion'` 闹钟。对方在下一次周期唤醒、自设唤醒、普通消息
+  或其他闹钟唤醒时看到该消息；只有被动通知时不会触发 Life 唤醒。
+  任务讨论区 Owner 仍会因成员新帖收到 `member_post` 恢复通知（即使被 @）。
+- 连续 `@` 不再合并/触发立即唤醒；被动消息不成为 Life `reply` 的目标，
+  不会形成“回复消息 → 又唤醒对方”的回路。
 - **并发执行**：唤醒由统一 `WakePool` 调度：
   - 全局并发上限 `wake_max_concurrency`（默认 4）；
   - 不同 Agent 的唤醒并行执行；
@@ -49,7 +56,8 @@
 - **讨论唤醒合并**：同一 `(agent_id, thread_id)` 的讨论唤醒不取消重建：
   - 已有 ACTIVE 待执行闹钟时原地合并上下文（保留更早触发时间）；
   - 已有 RUNNING 唤醒时，新建一条 ACTIVE 后续唤醒，当前结束后再执行；
-  - 连续 `@` 不会把尚未执行的唤醒取消掉。
+  - 连续 `@` 不再产生 discussion 闹钟（改为被动信箱消息），因此不再需要
+    mention 合并 / follow-up 唤醒。
 - 可邀请 / 可 @ 的 Agent 只包含启用且未归档的 Worker Agent；Front Agent、已停用、
   已归档 Agent 不在可用名单中。Pi Owner 讨论 prompt 会列出可用名单；
   对不可用 Agent 的 `invite` 跳过并记录 warning，`post.mentions` 中的不可用
@@ -66,7 +74,9 @@
     - 首次加入（`recap_pending`）或重新开启（`seen_epoch < epoch`）时带历史回顾；
     - 成功唤醒后推进 `last_seen_seq / last_notified_seq / seen_epoch`，失败不推进；
   - 可用 `project_list/project_read/project_read_image` 只读工作目录；
-  - 可用 `discussion_post` 回帖/@、`discussion_wake_set`（5–3600s）、`discussion_wake_cancel`。
+  - 可用 `discussion_post` 回帖/@、`discussion_wake_set`（5–3600s）、`discussion_wake_cancel`；
+  - 被 `@` 只产生一条信箱消息（`discussion_mention`，`wake=false`），
+    不直接触发 Life 唤醒；对方下次唤醒时会连同未读讨论上下文一起看到。
 - **非参与者**：
   - 只看到概览标题，不收到帖子正文；
   - 可主动 `discussion_list(scope=all|life|work)` / `discussion_read` 查看任意主题，

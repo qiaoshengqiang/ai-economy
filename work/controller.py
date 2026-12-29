@@ -86,12 +86,10 @@ from work.life_policy import LifePolicy
 from work.life_tools import LifeTools, clip_text, list_task_files, read_text_slice
 from work.life_turn import LifeTurnRuntime
 from work.life_wake_service import LifeAlarmWakeupHandler, LifeWakeService
-from work.pi_comm import PiInboxBridge
 from work.discussion_service import (
     DiscussionService, board_of_thread, normalize_scope,
 )
 from work.images import read_image_data_url
-from work.pi_inbox_service import PiInboxService
 from work.pi_runtime import PiWorkRuntime
 from work.project_context import (
     ProjectAccessError, list_project, read_project_file, render_project_context,
@@ -443,8 +441,6 @@ class AIEOSController:
         )
         self._active_jobs = 0
         self._closed = False
-        #: Phase 2：Pi 引擎 Agent 的常驻收件箱服务。
-        self._pi_inbox_service: Optional[PiInboxService] = None
         #: Phase 3：Front 的常驻收件箱消费者。
         self._front_inbox_consumer: Optional[InboxConsumer] = None
         #: Phase 5：Life 层空闲 Agent 的可选自动回复。
@@ -452,7 +448,6 @@ class AIEOSController:
         #: Life Wake：消息 / 闹钟唤醒（独立于 Work 引擎）。
         self._life_wake: Optional[LifeWakeService] = None
         self._life_policy_cache: Dict[str, LifePolicy] = {}
-        self._life_pi_fallback_bridges: Dict[str, Any] = {}
         #: Front 自己的持久草稿（按 agent 私有空间隔离）。
         self._front_drafts_store: Optional[TaskDraftStore] = None
         self._load_settings()
@@ -2471,27 +2466,14 @@ class AIEOSController:
             return InboxPolicy()
 
     def _sync_inbox_services(self) -> None:
-        """按当前设置启停 Pi 常驻 Inbox 与 Front Inbox。"""
+        """按当前设置同步统一 Agent Inbox（DB pending）与 Front Inbox。
+
+        内置 / Pi 引擎共用同一套待处理信箱：不再为 Pi 启动常驻
+        PiInboxBridge 搬运消息，也不再提前标记 processed。
+        """
         resolved = getattr(self.rt, "resolved_config", None)
         enabled = bool(getattr(resolved, "inbox_enabled", False))
         communication = getattr(self.rt, "communication", None)
-
-        # ---- Pi 引擎 Agent 持久 Inbox ----
-        if not enabled or communication is None:
-            if self._pi_inbox_service is not None:
-                self._pi_inbox_service.stop_all()
-                self._pi_inbox_service = None
-        else:
-            if self._pi_inbox_service is None:
-                self._pi_inbox_service = PiInboxService(communication)
-            wanted = sorted(
-                aid for aid in self.pi_work_agents
-                if aid in self._agent_ids
-                and aid != self.front_agent
-                and aid not in self.disabled_agents
-                and aid not in self.archived_agents
-            )
-            self._pi_inbox_service.sync(wanted)
 
         # ---- Front Inbox（Phase 3）----
         if (not enabled or communication is None
@@ -2522,8 +2504,9 @@ class AIEOSController:
                                 "Front inbox state 开启失败：%s",
                                 self.front_agent, exc_info=True)
 
-        # ---- Builtin Inbox（Phase 4）----
-        # 内置引擎只入队 / 观测，不启动消费者，也不自动调用 Brain。
+        # ---- 统一 Agent Inbox（内置 + Pi）----
+        # inbox_enabled 状态对两种引擎一致；消息只在 Life / Work
+        # 真正取走时标记 processed，不再由引擎适配器提前认领。
         if communication is None:
             return
         recorder = self._inbox_recorder()
@@ -2531,8 +2514,6 @@ class AIEOSController:
             return
         for agent_id in sorted(self._agent_ids):
             if agent_id == self.front_agent:
-                continue
-            if agent_id in self.pi_work_agents:
                 continue
             desired = (
                 enabled
@@ -2545,7 +2526,7 @@ class AIEOSController:
                     recorder.set_inbox_enabled(agent_id, desired)
             except Exception:                             # noqa: BLE001
                 logger.warning(
-                    "Builtin inbox state 更新失败：%s", agent_id,
+                    "Agent inbox state 更新失败：%s", agent_id,
                     exc_info=True)
 
         # ---- Life 层自动回复（Phase 5，默认 never）----
@@ -2557,10 +2538,6 @@ class AIEOSController:
         auto_policies: Dict[str, InboxPolicy] = {}
         for agent_id in sorted(self._agent_ids):
             if agent_id == self.front_agent:
-                continue
-            if agent_id in self.pi_work_agents:
-                # Pi 的持久 Inbox 已由 PiInboxService 消费；
-                # Life 自动回复 V1 暂不与它叠加。
                 continue
             if (agent_id in self.disabled_agents
                     or agent_id in self.archived_agents):
@@ -2693,6 +2670,7 @@ class AIEOSController:
                 scheduler=self._schedule_discussion_wake,
                 cancel_thread=self._cancel_discussion_thread_alarms,
                 cancel_member=self._cancel_discussion_member_alarm,
+                mention_inbox=self._send_discussion_mention_message,
             )
         except Exception:                                     # noqa: BLE001
             logger.warning("绑定讨论唤醒钩子失败", exc_info=True)
@@ -2707,6 +2685,50 @@ class AIEOSController:
             return 0
         return int(
             self.alarm_service.cancel_discussion_member(thread_id, agent_id) or 0)
+
+    def _send_discussion_mention_message(
+        self, event: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """讨论区 @ → 被 @ 者信箱的被动消息（wake=false，不直接唤醒）。"""
+        if getattr(self.rt, "communication", None) is None:
+            return {"ok": False, "error": "no_communication"}
+        target = str(event.get("agent_id") or "").strip()
+        author = str(event.get("author_agent") or "").strip()
+        thread_id = str(event.get("thread_id") or "").strip()
+        if not target or not author or not thread_id:
+            return {"ok": False, "error": "missing_mention_fields"}
+        title = str(event.get("title") or thread_id)
+        scope = str(event.get("scope") or "life")
+        area = "工作区" if scope == "task" else "生活区"
+        seq = int(event.get("seq") or 0)
+        content = str(event.get("content") or "").strip()
+        excerpt = content if len(content) <= 400 else content[:400] + "…"
+        text = (
+            f"你在{area}「{title}」#{seq} 被 {author} @ 了"
+            f"（thread_id: {thread_id}）：{excerpt}")
+        payload: Dict[str, Any] = {
+            "kind": "discussion_mention",
+            "wake": False,
+            "thread_id": thread_id,
+            "post_id": str(event.get("post_id") or ""),
+            "seq": seq,
+            "scope": scope,
+            "task_id": str(event.get("task_id") or ""),
+            "title": title,
+            "author_agent": author,
+        }
+        result = self._send_life_message(
+            from_agent=author,
+            to_agent=target,
+            text=text,
+            payload=payload,
+            conversation_id=f"conv_discussion_{thread_id}",
+        )
+        if not result.get("ok"):
+            logger.warning(
+                "讨论区 @ 信箱消息投递失败：%s → %s: %s",
+                author, target, result.get("message") or result.get("error"))
+        return result
 
     def _schedule_discussion_wake(self, event: Mapping[str, Any]) -> Dict[str, Any]:
         """DiscussionService 的唤醒事件 → 统一 agent_alarms（kind=discussion）。"""
@@ -3381,11 +3403,6 @@ class AIEOSController:
             should_stop=should_stop or (lambda: False),
             round_sink=round_sink,
             pi_agent_dir=self.pi_agent_dir,
-            inbox_bridge=(
-                self._pi_inbox_service.bridge_for(
-                    task.contractor or task.creator)
-                if self._pi_inbox_service is not None else None
-            ),
             role_prompt=role_prompt,
             role=role,
             thinking=self._thinking_for_agent(
@@ -6527,7 +6544,7 @@ class AIEOSController:
                     "error": f"agents_unavailable: {unavailable}",
                     "message": (
                         "这些 Agent 已停用、归档或为 Front Agent，"
-                        "不能被 @ 唤醒参与讨论。可 @ 的 Agent："
+                        "不能被 @ 提及参与讨论。可 @ 的 Agent："
                         + ", ".join(sorted(eligible))
                     ),
                 }
@@ -6799,10 +6816,7 @@ class AIEOSController:
             availability=self.availability,
             agent_ids=[aid for aid in self._agent_ids
                        if aid != self.front_agent],
-            pi_agents=self.pi_work_agents,
-            pi_bridge_fn=self._life_pi_bridge,
             pending_messages_fn=self._life_pending_messages,
-            message_lookup_fn=self._life_message_lookup,
             mark_processed_fn=self._life_mark_processed,
             conversation_fn=self._life_conversation,
             alarm_store=(
@@ -6927,44 +6941,15 @@ class AIEOSController:
         return world_prompt_from_config(
             getattr(self.rt, "resolved_config", None))
 
-    def _life_pi_bridge(self, agent_id: str) -> Any:
-        service = self._pi_inbox_service
-        if service is not None:
-            bridge = service.bridge_for(agent_id)
-            if bridge is not None:
-                return bridge
-        communication = getattr(self.rt, "communication", None)
-        if communication is None:
-            return None
-        cached = self._life_pi_fallback_bridges.get(agent_id)
-        if cached is not None:
-            return cached
-        from core.paths import AGENTS_DIR
-        bridge = PiInboxBridge(
-            communication,
-            agent_id=agent_id,
-            inbox_dir=Path(AGENTS_DIR) / str(agent_id) / "inbox",
-        )
-        self._life_pi_fallback_bridges[agent_id] = bridge
-        return bridge
-
     def _life_pending_messages(self, agent_id: str) -> List[Dict[str, Any]]:
         recorder = self._inbox_recorder()
         if recorder is None:
             return []
         try:
-            return list(recorder.list_pending(agent_id) or [])
+            # 统一 pending 读取；多留余量，避免大量被动通知挤占窗口。
+            return list(recorder.list_pending(agent_id, limit=200) or [])
         except Exception:                                     # noqa: BLE001
             return []
-
-    def _life_message_lookup(self, message_id: str) -> Optional[Dict[str, Any]]:
-        recorder = self._inbox_recorder()
-        if recorder is None:
-            return None
-        try:
-            return recorder.get_message(message_id)
-        except Exception:                                     # noqa: BLE001
-            return None
 
     def _life_mark_processed(self, agent_id: str, message_ids: List[str]) -> int:
         recorder = self._inbox_recorder()
@@ -7425,9 +7410,6 @@ class AIEOSController:
         if self._wake_pool is not None:
             self._wake_pool.shutdown(wait=False)
             self._wake_pool = None
-        if self._pi_inbox_service is not None:
-            self._pi_inbox_service.stop_all()
-            self._pi_inbox_service = None
         self._notify()
         self._executor.shutdown(wait=False, cancel_futures=True)
         prompt_log.clear_job()

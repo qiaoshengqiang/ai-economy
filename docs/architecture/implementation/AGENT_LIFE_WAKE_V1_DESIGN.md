@@ -62,13 +62,15 @@ Balance    ≠ Mint          余额可转出 ≠ 可以给自己充值 / 铸币
 
 | Agent 类型 | 消息落点 | 唤醒来源 |
 |---|---|---|
-| Pi 引擎 | `agents/<id>/inbox/pi-inbox.md` | `LifeWakeService` 读取 inbox 文件 |
-| 内置引擎 | `communication_messages` pending | `LifeWakeService` 扫描 pending |
+| Pi 引擎 | `communication_messages` pending | `LifeWakeService` 扫描统一 pending（`work/agent_inbox.py`） |
+| 内置引擎 | `communication_messages` pending | `LifeWakeService` 扫描统一 pending |
 | Front | Front InboxConsumer | 已有 Front Job / 中转逻辑 |
 
 规则：
 
-- 只处理 `message_type = TEXT` 的普通消息；
+- 只处理普通对话消息（`TEXT/INFO/NOTE/QUESTION/REQUEST`）；
+- `payload.wake=false` 的被动消息（如讨论区 @ 通知）不触发消息唤醒，
+  只在其他唤醒（周期 / 闹钟 / 普通消息）时一并呈现并消费；
 - 跳过 `system` / `human_gateway` 等系统发送者；
 - Agent 忙（WORKING）时**不打断**，消息留在 Inbox，空闲后再唤醒；
 - 同一 Agent 短时间多条消息合并成一次 Life Turn；

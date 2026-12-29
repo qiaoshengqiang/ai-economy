@@ -174,7 +174,7 @@ class DiscussionTurnRuntime:
             "如果不需要参与：",
             '{"no_reply":true,"reason":"..."}',
             f"- 最多 {MAX_READ_ACTIONS} 次只读查看；不要重复读取同一文件。",
-            "- 只有你在 mentions 里显式写出的 Agent 才会被唤醒。",
+            "- 你在 mentions 里显式写出的 Agent 会收到一条信箱消息（不直接唤醒，对方下次唤醒时处理）。",
         ])
         return "\n".join(lines)
 
@@ -529,7 +529,7 @@ class PiDiscussionOutbox:
                                 if item not in valid
                             ]
                             if unavailable:
-                                # @ 不可用 Agent 不唤醒也不加入成员，只移除 mention。
+                                # @ 不可用 Agent 不通知也不加入成员，只移除 mention。
                                 clean_mentions = [
                                     item for item in clean_mentions
                                     if item in valid

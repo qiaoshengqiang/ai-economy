@@ -1,4 +1,7 @@
-"""Pi Worker 的持久 Inbox Service。
+"""Pi Worker 的持久 Inbox Service（旧实现，保留兼容测试）。
+
+⚠️ 2026-12-29 起统一 Agent Inbox 使用 `communication_messages` pending；
+   Controller 不再启动本服务作为 pending 权威。
 
 Phase 2：消息不再只在 Pi 任务运行期间被消费。
 每个启用的 Pi 引擎 Agent 都有一个常驻 `PiInboxBridge`：

@@ -410,7 +410,9 @@ def test_controller_discussion_wake_invite_self_wake_and_interrupt(tmp_path, mon
         assert alarms[0].context["thread_id"] == thread["thread_id"]
         assert alarms[0].context["trigger"] == "invite"
 
-        # @ 非成员 → 自动成为参与者 + 立刻唤醒
+        # @ 非成员 → 自动成为参与者，但不再创建 mention 立即唤醒；
+        # 提及改为进入对方信箱（测试 runtime 没有 communication，投递失败但
+        # 不产生 discussion alarm）。
         service.post(thread["thread_id"], "agent_b", "@小迪 来看看",
                      mentions=["agent_d"])
         member = service.get_member(thread["thread_id"], "agent_d")
@@ -418,7 +420,7 @@ def test_controller_discussion_wake_invite_self_wake_and_interrupt(tmp_path, mon
         assert int(member["recap_pending"]) == 1
         alarms_d = [a for a in controller.alarm_service.store.list_for_agent("agent_d")
                     if a.kind == "discussion"]
-        assert len(alarms_d) == 1 and alarms_d[0].context["trigger"] == "mention"
+        assert alarms_d == []
 
         # 参与者自设下次讨论唤醒：复用 agent_alarms
         result = service.schedule_self_wake(
@@ -1365,21 +1367,69 @@ def test_controller_eligible_agents_and_pi_prompt_exclude_disabled_and_front(tmp
         db.close()
 
 
-def test_discussion_mention_coalesces_active_alarm_and_creates_followup(tmp_path):
+def test_discussion_mention_emits_inbox_event_not_wake(tmp_path):
     db = create_memory_database()
-    task, _workdir = _task(db, tmp_path, task_id="task_coalesce")
+    task, _workdir = _task(db, tmp_path, task_id="task_mention_inbox")
     service = _service(db)
-    thread = service.ensure_task_thread(task.task_id, "agent_b", "合并唤醒")
+    thread = service.ensure_task_thread(task.task_id, "agent_b", "提及进信箱")
+    wakes = []
+    mentions = []
+    service.bind_wake_hooks(
+        scheduler=lambda event: wakes.append(dict(event)) or {"ok": True},
+        mention_inbox=lambda event: mentions.append(dict(event)) or {"ok": True},
+    )
+
+    post = service.post(
+        thread["thread_id"], "agent_b", "@小迪 第一轮", mentions=["agent_d"])
+
+    assert not [item for item in wakes if item.get("trigger") == "mention"]
+    assert len(mentions) == 1
+    event = mentions[0]
+    assert event["agent_id"] == "agent_d"
+    assert event["thread_id"] == thread["thread_id"]
+    assert event["post_id"] == post["post_id"]
+    assert event["seq"] == post["seq"]
+    assert event["scope"] == "task"
+    assert event["author_agent"] == "agent_b"
+    assert "第一轮" in event["content"]
+
+    # 任务讨论区 Owner 即使被 @ 也仍要收到成员新帖通知，避免等待 Task 停住。
+    service.post(thread["thread_id"], "agent_d", "@小博 回你",
+                 mentions=["agent_b"])
+    owner_wakes = [item for item in wakes if item.get("trigger") == "member_post"]
+    assert owner_wakes and owner_wakes[-1]["agent_id"] == "agent_b"
+    assert any(item["agent_id"] == "agent_b" for item in mentions)
+    db.close()
+
+
+def test_controller_mention_sends_passive_inbox_message(tmp_path):
+    db = create_memory_database()
+    service = _service(db)
     agents = {
         "agent_a": SimpleNamespace(name="小艾", has_brain=True),
         "agent_b": SimpleNamespace(name="小博", has_brain=True),
         "agent_c": SimpleNamespace(name="小希", has_brain=True),
         "agent_d": SimpleNamespace(name="小迪", has_brain=True),
     }
+
+    class _Comm:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, **kwargs):
+            self.sent.append(kwargs)
+            return SimpleNamespace(message_id=f"msg_m{len(self.sent)}")
+
+        def is_woken(self, _agent_id):
+            return False
+
+    comm = _Comm()
     runtime = SimpleNamespace(
-        directory=_Directory(list(agents)),
-        economy=SimpleNamespace(agent=lambda aid: agents.get(aid), db=db),
-        tasks=TaskStore(db), communication=None,
+        directory=_Directory(["agent_a", "agent_b", "agent_c", "agent_d"]),
+        economy=SimpleNamespace(
+            agent=lambda aid: agents.get(aid), db=db),
+        tasks=TaskStore(db),
+        communication=comm,
     )
     controller = AIEOSController(
         runtime, front_agent="agent_a", pi_work_agents=[],
@@ -1388,52 +1438,33 @@ def test_discussion_mention_coalesces_active_alarm_and_creates_followup(tmp_path
     )
     try:
         controller.alarm_service.stop()
-        store = controller.alarm_service.store
-        service.add_member(thread["thread_id"], "agent_d", actor="agent_b")
-        dedupe = f"discussion:{thread['thread_id']}:agent_d"
-        initial = store.find_active_dedupe("agent_d", dedupe)
-        assert initial is not None
-        first_id = initial.alarm_id
+        thread = service.create_life_thread("agent_b", "能力提升讨论")
+        result = controller._life_tools().discussion_post(
+            "agent_b", thread["thread_id"], "来聊聊怎么提升能力",
+            ["agent_c"])
+        assert result["ok"] is True
 
-        # 连续 @ 不应取消重建：保留同一个 ACTIVE alarm，只合并上下文。
-        post1 = service.post(
-            thread["thread_id"], "agent_b", "@小迪 第一轮", mentions=["agent_d"])
-        post2 = service.post(
-            thread["thread_id"], "agent_b", "@小迪 第二轮补充",
-            mentions=["agent_d"])
-        active = store.find_active_dedupe("agent_d", dedupe)
-        assert active is not None
-        assert active.alarm_id == first_id
-        assert int(active.context.get("seq") or 0) == max(
-            post1["seq"], post2["seq"])
-        same_dedupe = [
-            alarm for alarm in store.list_for_agent(
-                "agent_d", include_inactive=True)
-            if alarm.dedupe_key == dedupe
-        ]
-        assert len(same_dedupe) == 1
-        assert same_dedupe[0].status == "ACTIVE"
+        assert len(comm.sent) == 1
+        sent = comm.sent[0]
+        assert sent["from_agent"] == "agent_b"
+        assert sent["to"] == "agent_c"
+        assert sent["message_type"] == "TEXT"
+        assert "能力提升讨论" in sent["text"]
+        assert "agent_b" in sent["text"]
+        payload = sent["payload"]
+        assert payload["kind"] == "discussion_mention"
+        assert payload["wake"] is False
+        assert payload["thread_id"] == thread["thread_id"]
+        assert payload["seq"] == result["post"]["seq"]
+        assert payload["scope"] == "life"
 
-        # 如果上一条还在 RUNNING，新 @ 创建一个 ACTIVE 后续唤醒，
-        # 不取消正在执行的 wake。
-        with db.transaction() as conn:
-            conn.execute(
-                "UPDATE agent_alarms SET status = 'RUNNING' WHERE alarm_id = ?",
-                (active.alarm_id,),
-            )
-        post3 = service.post(
-            thread["thread_id"], "agent_b", "@小迪 第三轮", mentions=["agent_d"])
-        followup = store.find_active_dedupe("agent_d", dedupe)
-        assert followup is not None
-        assert followup.alarm_id != active.alarm_id
-        assert followup.status == "ACTIVE"
-        assert int(followup.context.get("seq") or 0) == post3["seq"]
-        all_d = [
-            alarm for alarm in store.list_for_agent(
-                "agent_d", include_inactive=True)
-            if alarm.dedupe_key == dedupe
+        # @ 不创建 discussion 立即唤醒。
+        alarms = [
+            alarm for alarm in controller.alarm_service.store.list_for_agent(
+                "agent_c", include_inactive=True)
+            if alarm.kind == "discussion"
         ]
-        assert {alarm.status for alarm in all_d} == {"RUNNING", "ACTIVE"}
+        assert alarms == []
     finally:
         controller.close()
         db.close()

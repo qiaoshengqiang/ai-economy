@@ -218,7 +218,6 @@ def test_life_wake_message_scan_uses_coordinator_in_parallel(tmp_path: Path):
             }, ensure_ascii=False),
         }
         rows[agent_id] = [row]
-        by_id[row["message_id"]] = row
     processed: list[tuple[str, list[str]]] = []
     policy = LifePolicy(
         enabled=True, wake_on_message=True, wake_on_alarm=True,
@@ -228,10 +227,7 @@ def test_life_wake_message_scan_uses_coordinator_in_parallel(tmp_path: Path):
         turn_runtime=turn,
         availability=availability,
         agent_ids=list(agents),
-        pi_agents=[],
-        pi_bridge_fn=lambda _aid: None,
         pending_messages_fn=lambda aid: rows.get(aid, []),
-        message_lookup_fn=lambda mid: by_id.get(mid),
         mark_processed_fn=lambda aid, ids: processed.append((aid, list(ids))),
         conversation_fn=lambda _cid: [],
         alarm_store=AlarmStore(db),

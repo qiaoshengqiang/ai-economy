@@ -2,6 +2,13 @@
 
 > **状态：Phase 0–4 `CURRENT`；Phase 5 V1 `CURRENT`，其余 `DESIGNED`（2026-11-15）**
 >
+> **2026-12-29 统一 Agent Inbox：** 内置与 Pi 引擎都直接读取
+> `communication_messages` 的 pending 行（`processed_once=0`，通过
+> `work/agent_inbox.py`）；Pi 不再用 `PiInboxBridge` 把消息搬进
+> `pi-inbox.md` 并提前标记 processed。`processed_once` 现在表示
+> **Agent Runtime 在 Life 唤醒 / Work 检查点 / Pi phase 开始真正取走消息**。
+> 引擎切换不再改变消息存放位置。
+>
 > Phase 0（边界 / flag / legacy cutover）、Phase 1（持久化 Inbox Core /
 > 统计 / API）、Phase 2（Pi 持久 Inbox）、Phase 3（Front Inbox-first）
 > 与 Phase 4（内置引擎入队 / checkpoint）已实现；
@@ -22,7 +29,7 @@
 |---|---|---|
 | Phase 0：边界与迁移准备 | **`CURRENT`** | `runtime.inbox_enabled` · `communication_inbox_state` · legacy cutover |
 | Phase 1：持久化 Inbox Core | **`CURRENT`** | pending / IGNORED / stats / startup recovery / `/api/inbox` |
-| Phase 2：Pi 持久 Inbox | **`CURRENT`** | `PiInboxService` 常驻消费；写入 `agents/<id>/inbox/` |
+| Phase 2：Pi 持久 Inbox | **`CURRENT`** | 已并入统一 Agent Inbox：Pi 与内置都读 `communication_messages` pending（`work/agent_inbox.py`）；旧 `PiInboxBridge` 仅保留兼容测试 |
 | Phase 3：Front Inbox-first | **`CURRENT`** | Human → Front inbox → Job dispatch |
 | Phase 4：内置引擎入队 / Life | **`CURRENT`** | 内置引擎只入队；work checkpoint 注入；默认不自动回复 |
 | Phase 5：Life 通信 | **V1 `CURRENT`** | 空闲内置引擎 Agent 可选自动回复；其余 `DESIGNED` |
@@ -178,19 +185,17 @@ Pi      → 持久 Inbox Bridge
 ### 4.1 两层 Inbox
 
 ```text
-Transport Inbox（持久投递队列）
+统一 Agent Inbox（内置 + Pi 共用）
   communication_messages
-  DELIVERED → CLAIMED → PROCESSED / FAILED
-
-Agent Inbox（Runtime 持有的待处理队列）
-  Front / 内置引擎：Runtime pending queue
-  Pi：tasks/<task_id>/.aieos/pi-inbox.md 或
-      agents/<id>/inbox/
+  pending = processed_once=0（+ inbox enabled + cutover 之后）
+  → work/agent_inbox.py（pending / render / consume / passive）
+  → 内置 Life / Builtin Work / Pi Life / Pi Work 共用
+  → Agent Runtime 在唤醒或 phase 检查点取走后置 processed_once=1
 ```
 
 V1 不新增“每条消息的 Agent 阅读状态表”。
 `communication_messages.processed_once` 表示
-**已被 Runtime 认领并交给 Agent / Adapter**，不表示 Agent 已经行动。
+**Agent Runtime 已取走 / 注入该消息**，不表示 Agent 已经行动。
 
 ### 4.2 Agent 状态
 
@@ -318,11 +323,13 @@ FrontInboxHandler
   - handoff_accept / handoff_error
   - 未来 Worker → Front 的 Agent 消息
 
-PiInboxHandler
-  - 写入持久 pi-inbox
-  - 任务运行时由 Pi 读取
+PiInboxHandler（统一后不再使用）
+  - 旧实现：写入持久 pi-inbox，任务运行时由 Pi 读取
+  - 2026-12-29 起 Pi 也通过 `work/agent_inbox.py` 读 DB pending；
+    `PiInboxBridge` 仅保留兼容测试，不在 Controller 中启动
 
 BuiltinInboxHandler
+  - 通过 `work/agent_inbox.py` 读 DB pending
   - V1 只记录 / 计入 unread
   - 不自动调用 Brain
 ```
@@ -382,14 +389,16 @@ Task lifecycle 消息驱动的改造属于后续独立阶段。
 [ ] 无消费者时 pending 数量正确
 ```
 
-### Phase 2：Pi 持久 Inbox（`CURRENT`）
+### Phase 2：Pi 持久 Inbox（`CURRENT`，2026-12-29 已统一）
 
-- `PiInboxService` 在 UI 组合根启动；
-- 每个 Pi 引擎 Agent 一个常驻 `PiInboxBridge`；
-- 空闲 Pi 引擎 Agent 收到消息 → `agents/<id>/inbox/pi-inbox.md`；
-- Pi 下一次 phase / turn 读取；
-- 只启用 Pi 引擎 Agent 的 `communication_inbox_state.enabled`；
-- Front / 内置引擎状态仍为 disabled。
+- ✅ 已统一到 `work/agent_inbox.py`：Pi 与内置引擎都读
+  `communication_messages` 的 pending（`processed_once=0`），
+  Pi phase 开始时由 Python 侧注入 prompt 并标 processed；
+- 旧 `PiInboxService` / `PiInboxBridge` 不再由 Controller 启动，
+  仅保留类与兼容测试；`agents/<id>/inbox/pi-inbox.md` 不再是 pending 权威；
+- 切换引擎（内置 ↔ Pi）不需要迁移或同步文件，待处理消息留在 DB pending；
+- 旧 `pi-inbox.md` 若存在未读内容，需要单独的迁移流程（不能把
+  `processed_once` 改回 0）。
 
 **验收**：
 
@@ -499,8 +508,8 @@ class InboxOutcome:
 | 邮箱 | V1 是否消费 | 说明 |
 |---|---|---|
 | Front | ✅ Phase 3 | Human / handoff 回复 |
-| Pi Worker | ✅ Phase 2 | 持久 pi-inbox |
-| 内置引擎 Worker | ⚠️ 只入队 | 不自动 Brain |
+| Pi Worker | ✅ Phase 2 | 统一 `communication_messages` pending（原持久 pi-inbox 已并入） |
+| 内置引擎 Worker | ✅ 统一 pending | 不自动 Brain；Life / Work 检查点读取同一 pending |
 | TaskService | ❌ | TaskLifecycleClient 已同步处理 |
 | HumanGateway | ❌ | UI 从 Journal 读，不消费自己的信箱 |
 

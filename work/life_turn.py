@@ -183,6 +183,11 @@ class LifeMessage:
     def human_id(self) -> str:
         return str(self.payload.get("human_id") or "")
 
+    @property
+    def is_passive(self) -> bool:
+        """只进信箱、不触发 Life 唤醒的被动消息（如讨论区 @ 通知）。"""
+        return self.payload.get("wake") is False
+
 
 @dataclass
 class LifeStimulus:
@@ -202,9 +207,13 @@ class LifeStimulus:
     #: 唤醒来源上下文（如 discussion 闹钟的 thread_id / task_id / trigger）。
     context: Dict[str, Any] = field(default_factory=dict)
 
+    def waking_messages(self) -> List[LifeMessage]:
+        """只把主动消息当作可回复来源；被动信箱通知不算唤醒来源。"""
+        return [item for item in self.messages if not item.is_passive]
+
     def senders(self) -> List[str]:
         out: List[str] = []
-        for item in self.messages:
+        for item in self.waking_messages():
             if item.from_agent and item.from_agent not in out:
                 out.append(item.from_agent)
         return out
@@ -242,18 +251,21 @@ class LifeStimulus:
         return target
 
     def reply_to_message(self) -> str:
-        if len(self.messages) == 1:
-            return self.messages[0].message_id
+        waking = self.waking_messages()
+        if len(waking) == 1:
+            return waking[0].message_id
         return ""
 
     def origin_job_id(self) -> str:
-        if len(self.messages) == 1:
-            return self.messages[0].origin_job_id
+        waking = self.waking_messages()
+        if len(waking) == 1:
+            return waking[0].origin_job_id
         return ""
 
     def human_id(self) -> str:
-        if len(self.messages) == 1:
-            return self.messages[0].human_id
+        waking = self.waking_messages()
+        if len(waking) == 1:
+            return waking[0].human_id
         return ""
 
 
@@ -953,6 +965,7 @@ class LifeTurnRuntime:
             "你可以用 discussion_list(scope=all|life|work) / discussion_read 主动查看任何讨论区"
             "（未参与的不自动推送正文，但主动查看是允许的），"
             "用 discussion_post 回帖（回帖或 @ 即成为参与者），"
+            "被 @ 只会作为消息进入对方信箱、不会直接唤醒对方；"
             "用 discussion_create 在生活区创建新主题，"
             "用 discussion_wake_set 设置下次讨论唤醒、discussion_wake_cancel 取消；"
             "参与者可用 project_list/project_read/project_read_image 只读查看该任务工作目录。"
@@ -1110,7 +1123,8 @@ class LifeTurnRuntime:
                 "- 工作目录（project_*）：只有你是该任务讨论区活跃参与者且讨论区 open 时可读。",
                 "",
                 "写动作边界：",
-                "- discussion_post：任何开放讨论区都可回帖；回帖或被 @ 后自动成为参与者。",
+                "- discussion_post：任何开放讨论区都可回帖；回帖或被 @ 后自动成为参与者。"
+                "@ 会向对方信箱投递一条消息（不直接唤醒；对方下次唤醒时处理）。",
                 "- discussion_create：只能在生活区创建新主题。",
                 "- discussion_wake_set：仅活跃参与者，且任务讨论区 open 时可用；"
                 "任务 paused/closed 后会被拒绝。",

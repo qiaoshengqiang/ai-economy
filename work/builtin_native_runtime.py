@@ -14,16 +14,16 @@
 
 from __future__ import annotations
 
-import json
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
-from core.identity import format_agent_identity, format_agent_label
+from core.identity import format_agent_identity
 from core.system_prompt import render_system_prompt, world_prompt_from_config
 from core.task import Task, TaskMode, TaskStatus
 from core.task_execution import TaskResultRef
+from work.agent_inbox import drain_inbox
 from work.drafts import TaskDraftStore
 from work.lifecycle import WorkLifecycle, WorkLifecycleError
 from work.native_tools import NativeToolbox
@@ -546,48 +546,19 @@ class BuiltinNativeRuntime:
                 "message": str(exc),
             }
 
+    def _inbox_label(self, agent_id: str) -> str:
+        from core.identity import format_agent_label
+
+        return format_agent_label(
+            resolve_agent_name(self.rt, agent_id), agent_id)
+
     def _drain_inbox(self, actor: str) -> str:
-        communication = getattr(self.rt, "communication", None)
-        recorder = getattr(communication, "recorder", None)
-        if recorder is None:
-            return ""
-        try:
-            rows = recorder.list_pending(actor, limit=20)
-        except Exception:                                     # noqa: BLE001
-            return ""
-        lines: List[str] = []
-        for row in rows:
-            payload = row.get("payload")
-            if isinstance(payload, str):
-                try:
-                    payload = json.loads(payload)
-                except (TypeError, ValueError):
-                    payload = {"text": payload}
-            if not isinstance(payload, dict):
-                payload = {"text": str(payload or "")}
-            text = str(
-                payload.get("text")
-                or payload.get("message")
-                or payload.get("summary")
-                or ""
-            ).strip()
-            if not text:
-                text = json.dumps(
-                    payload, ensure_ascii=False, default=str)[:500]
-            from_agent = str(row.get("from_agent") or "")
-            from_label = format_agent_label(
-                resolve_agent_name(self.rt, from_agent), from_agent)
-            lines.append(
-                f"- 来自 {from_label or '?'} "
-                f"· {row.get('message_type') or '?'}: {text}")
-            try:
-                recorder.mark_processed_id(
-                    str(row.get("message_id") or ""), actor)
-            except Exception:                                 # noqa: BLE001
-                pass
-        if not lines:
-            return ""
-        return "========== Agent 收件箱 ==========\n" + "\n".join(lines)
+        return drain_inbox(
+            getattr(self.rt, "communication", None),
+            actor,
+            limit=20,
+            label_for=self._inbox_label,
+        )
 
     # ------------------------------------------------------------
     # 基础 helper

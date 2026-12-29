@@ -5,7 +5,8 @@
       也不是 Task Shared Context / Workspace；
     · 帖子只是 Agent 发言（Agent 观点），不是系统事实；
     · 只有 Owner 能邀请 / 关闭任务讨论区；开放讨论区任何 Agent 可查看/回帖；
-    · 任何 Agent 回帖即自动成为参与者；@ 会唤醒并使其成为参与者；
+    · 任何 Agent 回帖即自动成为参与者；@ 会使其成为参与者，并把提及
+      作为消息投递到对方信箱（不直接唤醒）；
     · 唤醒不轮询：通过绑定的 scheduler 写入统一 agent_alarms(kind='discussion')；
     · 任务中断时讨论区 paused（历史可读，禁止发帖/@/设置唤醒），完成时 closed。
 
@@ -122,6 +123,8 @@ class DiscussionService:
         self._wake_scheduler: Optional[Any] = None
         self._cancel_thread_fn: Optional[Any] = None
         self._cancel_member_fn: Optional[Any] = None
+        #: 把 @ 提及作为消息投递到被提及 Agent 的信箱（不直接唤醒）。
+        self._mention_inbox_fn: Optional[Any] = None
 
     def bind_wake_hooks(
         self,
@@ -129,14 +132,17 @@ class DiscussionService:
         scheduler: Optional[Any] = None,
         cancel_thread: Optional[Any] = None,
         cancel_member: Optional[Any] = None,
+        mention_inbox: Optional[Any] = None,
     ) -> None:
-        """绑定统一闹钟调度钩子；未绑定（如纯服务单测）时只持久化讨论状态。"""
+        """绑定统一闹钟调度 / 信箱投递钩子；未绑定时只持久化讨论状态。"""
         if scheduler is not None:
             self._wake_scheduler = scheduler
         if cancel_thread is not None:
             self._cancel_thread_fn = cancel_thread
         if cancel_member is not None:
             self._cancel_member_fn = cancel_member
+        if mention_inbox is not None:
+            self._mention_inbox_fn = mention_inbox
 
     # ------------------------------------------------------------
     # threads
@@ -369,6 +375,35 @@ class DiscussionService:
         }
         try:
             result = cb(payload)
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return dict(result) if isinstance(result, Mapping) else {"ok": True}
+
+    def _emit_mention_inbox(
+        self,
+        agent_id: str,
+        thread: Mapping[str, Any],
+        post: Mapping[str, Any],
+        *,
+        actor: str,
+    ) -> Dict[str, Any]:
+        """@ 提及 → 投递到对方信箱（被动消息，不直接唤醒）。"""
+        cb = self._mention_inbox_fn
+        if cb is None:
+            return {"ok": False, "error": "mention_inbox_unavailable"}
+        event = {
+            "agent_id": str(agent_id),
+            "thread_id": str(thread.get("thread_id") or ""),
+            "post_id": str(post.get("post_id") or ""),
+            "seq": int(post.get("seq") or 0),
+            "scope": str(thread.get("scope") or ""),
+            "task_id": str(thread.get("task_id") or ""),
+            "title": str(thread.get("title") or thread.get("thread_id") or ""),
+            "author_agent": str(actor or post.get("author_agent") or ""),
+            "content": str(post.get("content") or ""),
+        }
+        try:
+            result = cb(event)
         except Exception as exc:                              # noqa: BLE001
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         return dict(result) if isinstance(result, Mapping) else {"ok": True}
@@ -690,21 +725,14 @@ class DiscussionService:
         )
         post = _post_dict(row)
 
-        # 显式 @ 唤醒；任务讨论区里 Owner 也会被成员新帖通知。
-        mentioned_targets: List[str] = []
+        # 显式 @：只作为消息进入对方信箱，不直接唤醒。
         for item in clean_mentions:
             if item == author:
                 continue
-            mentioned_targets.append(item)
-            self._emit_wake(
-                item, thread, trigger="mention", actor=author, seq=seq,
-                reason=f"{author} 在讨论区 @ 了你",
-                instruction=(
-                    "有人 @ 你：查看你参与的讨论区未读内容，按需要回帖/@ 其他 Agent，"
-                    "或决定下次唤醒时间。"),
-            )
-        if (scope == "task" and owner and owner != author
-                and owner not in mentioned_targets):
+            self._emit_mention_inbox(item, thread, post, actor=author)
+        # 任务讨论区里，成员新帖仍通知 Owner（即使 Owner 被 @，也
+        # 不能只靠已取消的 mention 唤醒，否则等待讨论的 Task 会停住）。
+        if scope == "task" and owner and owner != author:
             self._emit_wake(
                 owner, thread, trigger="member_post", actor=author, seq=seq,
                 reason=f"任务讨论区有新回复（{author}）",
