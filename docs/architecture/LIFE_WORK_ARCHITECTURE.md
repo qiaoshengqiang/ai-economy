@@ -5,9 +5,10 @@
 > **2026-12-29 更新：旧 Team 模式已彻底移除。**
 > `TeamWorkRuntime` / `TeamScheduler` / `TeamRegistry` / `WorkPlan` /
 > `Replan` / team actions / team prompts 以及 Controller / CLI 的 Team 分支
-> 均已删除；当前 Work 只支持 SOLO Task。`TaskMode.TEAM` 仅保留用于读取
-> 历史数据库记录，不能再创建或执行。以下 §3.3 / §3.4 / §5.4 / §5.4.x
-> 中关于 Team 的描述属于历史设计记录。
+> 均已删除；当前 Controller / CLI 的 Work 只支持 SOLO Task。
+> `TaskMode.TEAM` 仅保留用于读取历史数据库记录与旧 demand 兼容层，
+> Controller / CLI 不再创建或执行 Team 任务。以下 §3.3 / §3.4 /
+> §5.4 / §5.4.x 中关于 Team 的描述属于历史设计记录。
 >
 > 本文描述**目标架构**，不是全部已实现。
 > 当前已实现：Task Core · Workspace Core v1 · Memory · Draft Buffer Phase 1 ·
