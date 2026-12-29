@@ -261,10 +261,6 @@
       name: $("role-name").value.trim(),
       description: $("role-description").value.trim(),
       system_prompt: $("role-prompt").value.trim(),
-      prototype: $("role-prototype").value,
-      engineering: $("role-engineering").value,
-      evolution: $("role-evolution").value,
-      summary: $("role-summary").value,
     };
   }
 
@@ -1705,11 +1701,15 @@
       if (!role.archived && role.role_id !== "generalist") {
         actions.push(["归档", () => archiveRole(role.role_id), true]);
       }
-      list.appendChild(card(
+      const item = card(
         `${role.name || role.role_id} (${role.role_id})`,
         `${role.archived ? "已归档 · " : ""}${
           role.builtin ? "内置" : "自定义"} · ${role.description || ""}`,
-        actions));
+        actions);
+      if (editing.role === role.role_id) {
+        item.classList.add("active");
+      }
+      list.appendChild(item);
     });
     if (!roles.length) list.appendChild(el("div", "empty", "还没有角色。"));
   }
@@ -1724,14 +1724,12 @@
     $("role-name").value = role.name || "";
     $("role-description").value = role.description || "";
     $("role-prompt").value = role.system_prompt || "";
-    const phase = role.phase_requirements || {};
-    $("role-prototype").value = (phase.prototype || []).join("\n");
-    $("role-engineering").value = (phase.engineering || []).join("\n");
-    $("role-evolution").value = (phase.evolution || []).join("\n");
-    $("role-summary").value = (role.summary_sections || []).join("\n");
     $("role-preview").hidden = true;
     roleInitial = clone(roleSnapshot());
+    renderRoles();
     updateFooter();
+    const editor = $("role-editor");
+    if (editor) editor.scrollIntoView({ block: "nearest" });
   }
 
   function newRole() {
@@ -1741,13 +1739,12 @@
     $("role-name").value = "";
     $("role-description").value = "";
     $("role-prompt").value = "";
-    $("role-prototype").value = "";
-    $("role-engineering").value = "";
-    $("role-evolution").value = "";
-    $("role-summary").value = "";
     $("role-preview").hidden = true;
     roleInitial = clone(roleSnapshot());
+    if (data) renderRoles();
     updateFooter();
+    const editor = $("role-editor");
+    if (editor) editor.scrollIntoView({ block: "nearest" });
   }
 
   async function saveRole() {
@@ -1756,16 +1753,6 @@
       name: $("role-name").value.trim(),
       description: $("role-description").value.trim(),
       system_prompt: $("role-prompt").value.trim(),
-      phase_requirements: {
-        prototype: $("role-prototype").value.split("\n")
-          .map((item) => item.trim()).filter(Boolean),
-        engineering: $("role-engineering").value.split("\n")
-          .map((item) => item.trim()).filter(Boolean),
-        evolution: $("role-evolution").value.split("\n")
-          .map((item) => item.trim()).filter(Boolean),
-      },
-      summary_sections: $("role-summary").value.split("\n")
-        .map((item) => item.trim()).filter(Boolean),
     };
     try {
       await api("/api/settings/roles", {
@@ -1817,25 +1804,12 @@
     const id = $("role-id").value.trim() || "(new)";
     const name = $("role-name").value.trim() || "(未命名)";
     const prompt = $("role-prompt").value.trim();
-    const summary = $("role-summary").value.split("\n")
-      .map((item) => item.trim()).filter(Boolean);
     const lines = [
       "========== Worker 角色 ==========",
       `role_id: ${id}`,
       `role_name: ${name}`,
     ];
     if (prompt) lines.push("通用专业要求：", prompt);
-    ["prototype", "engineering", "evolution"].forEach((phase) => {
-      const items = $(`role-${phase}`).value.split("\n")
-        .map((item) => item.trim()).filter(Boolean);
-      if (!items.length) return;
-      lines.push(`${phase} 阶段：`);
-      items.forEach((item) => lines.push(`- ${item}`));
-    });
-    if (summary.length) {
-      lines.push("角色额外总结项：");
-      summary.forEach((item) => lines.push(`- ${item}`));
-    }
     const box = $("role-preview");
     box.textContent = lines.join("\n");
     box.hidden = false;

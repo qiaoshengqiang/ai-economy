@@ -15,14 +15,13 @@ def test_custom_role_round_trips_to_disk(tmp_path):
         "name": "数据工程师",
         "description": "数据处理与验证",
         "system_prompt": "Work as a data engineer.",
-        "summary_sections": ["Data sources", "Validation"],
     })
 
     reloaded = WorkerRoleStore(path)
     role = reloaded.resolve("data_engineer")
     assert role is not None
     assert role.name == "数据工程师"
-    assert role.summary_sections == ["Data sources", "Validation"]
+    assert role.system_prompt == "Work as a data engineer."
     assert reloaded.catalog()
 
 
@@ -64,4 +63,16 @@ def test_reset_restores_builtin_role(tmp_path):
     role = store.resolve("writer")
     assert role is not None
     assert role.name == "写作者"
+    assert role.system_prompt
     assert role.system_prompt != "changed prompt"
+
+
+def test_upsert_requires_system_prompt(tmp_path):
+    store = WorkerRoleStore(tmp_path / "worker_roles.yaml")
+    with pytest.raises(WorkerRoleError):
+        store.upsert({
+            "role_id": "no_prompt",
+            "name": "无提示词角色",
+            "description": "missing prompt",
+            "phase_requirements": {"prototype": ["旧字段"]},
+        })

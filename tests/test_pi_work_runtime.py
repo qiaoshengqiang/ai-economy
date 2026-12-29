@@ -264,8 +264,9 @@ def test_pi_work_runtime_completes_and_ingests_memory(db, monkeypatch, tmp_path)
         discussion_thread_id="disc_test",
     )
     role_prompt = role_runner._discussion_system_prompt()
-    assert "核心玩法必须可操作" in role_prompt
-    assert "检查核心交互" in role_prompt
+    assert "以游戏开发者的方式工作" in role_prompt
+    assert "核心玩法必须可操作" not in role_prompt
+    assert "角色额外总结项" not in role_prompt
     assert "讨论模式" in role_prompt
     assert "disc_test" in role_prompt
 

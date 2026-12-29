@@ -2971,3 +2971,29 @@ def test_life_log_api_and_detail(server):
     with pytest.raises(urllib.error.HTTPError) as excinfo:
         _get(base + "/api/life-log/run/wake_missing")
     assert excinfo.value.code == 404
+
+
+def test_role_settings_uses_master_detail_and_has_no_phase_fields():
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parent.parent / "ui" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    js = (static / "settings.js").read_text(encoding="utf-8")
+    css = (static / "style.css").read_text(encoding="utf-8")
+
+    assert 'class="role-layout"' in html
+    assert 'id="role-editor"' in html
+    assert "角色提示词" in html
+    for removed_id in (
+        "role-prototype", "role-engineering", "role-evolution",
+        "role-summary",
+    ):
+        assert f'id="{removed_id}"' not in html
+        assert removed_id not in js
+    assert "phase_requirements" not in js
+    assert "summary_sections" not in js
+    assert "角色额外总结项" not in js
+    assert "阶段要求与总结项" not in html
+    assert ".role-layout" in css
+    assert ".role-editor-card" in css
+    assert "scrollIntoView" in js

@@ -227,9 +227,11 @@ runs/ui/prompts/prompts-YYYY-MM-DD.jsonl
 - 归档角色不出现在 Front 目录里，但历史 Task resume 仍可读取；
 - `generalist` 不能归档，且至少保留一个可用角色；
 - 内置角色可编辑，也可恢复默认；
-- 角色按阶段保存 `phase_requirements`（Prototype / Engineering / Evolution），
-  旧 `system_prompt` 作为通用要求保留；
-- 保存前校验：ID、名称、描述、阶段要求、summary sections；
+- 角色只保存 `system_prompt`（工作方式与专业要求）；不再保存阶段要求
+  (`phase_requirements`) 或额外总结项 (`summary_sections`)；
+- 旧配置里的 `phase_requirements` / `summary_sections` 会被忽略，下次保存不再写出；
+- 保存前校验：ID、名称、描述、`system_prompt`；
+- 角色设置页采用主从布局（左侧列表、右侧编辑区），点击编辑无需滚动到页面底部；
 - UI 提供 Front 目录与实际 Worker prompt 的预览。
 
 角色仍然是**任务级专业视角**，不是 Agent 身份、权限、能力或预算。

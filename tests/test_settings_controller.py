@@ -274,7 +274,6 @@ def test_worker_roles_crud_through_controller(tmp_path):
             "name": "数据工程师",
             "description": "数据处理",
             "system_prompt": "Work as a data engineer.",
-            "summary_sections": ["Data validation"],
         })
         snapshot = controller.settings_snapshot()
         ids = {item["role_id"] for item in snapshot["roles"]["roles"]}

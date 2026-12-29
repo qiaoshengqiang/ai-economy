@@ -1106,84 +1106,61 @@
             <div class="pane-title-row">
               <div>
                 <h3>Worker Roles</h3>
-                <p>角色决定 Front 如何理解任务，以及 Work 在各阶段的要求。</p>
+                <p>角色决定 Front 如何理解任务，以及 Worker 以什么专业视角和方式工作。</p>
               </div>
               <span class="scope-badge">新任务生效</span>
             </div>
 
-            <section class="setting-card">
-              <div class="setting-card-head">
-                <div>
-                  <h4>角色列表</h4>
-                  <p>内置角色可以恢复默认；自定义角色可以归档。</p>
+            <div class="role-layout">
+              <section class="setting-card role-list-card">
+                <div class="setting-card-head">
+                  <div>
+                    <h4>角色列表</h4>
+                    <p>内置角色可以恢复默认；自定义角色可以归档。</p>
+                  </div>
+                  <button type="button" class="mini-btn" id="role-new">+ 新建角色</button>
                 </div>
-                <button type="button" class="mini-btn" id="role-new">+ 新建角色</button>
-              </div>
-              <div class="settings-list" id="role-list"></div>
-            </section>
+                <div class="settings-list role-list-scroll" id="role-list"></div>
+              </section>
 
-            <section class="setting-card">
-              <div class="setting-card-head">
-                <div>
-                  <h4>编辑角色</h4>
-                  <p>普通要求直接编辑；阶段要求收进「高级」。</p>
+              <section class="setting-card role-editor-card" id="role-editor">
+                <div class="setting-card-head">
+                  <div>
+                    <h4>编辑角色</h4>
+                    <p>角色只描述工作方式与专业要求，不附加阶段要求或额外总结项。</p>
+                  </div>
+                  <button type="button" class="mini-btn" id="role-preview-btn">预览 Prompt</button>
                 </div>
-                <button type="button" class="mini-btn" id="role-preview-btn">预览 Prompt</button>
-              </div>
 
-              <div class="setting-row">
-                <div class="setting-label"><span>Role ID</span></div>
-                <div class="setting-control"><input id="role-id" placeholder="game_developer" /></div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-label"><span>名称</span></div>
-                <div class="setting-control"><input id="role-name" placeholder="游戏开发者" /></div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-label">
-                  <span>Front 可见描述</span>
-                  <small>Front 用它判断什么时候该选这个角色。</small>
-                </div>
-                <div class="setting-control">
-                  <input id="role-description" placeholder="一句话说明这个角色适合什么任务" />
-                </div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-label"><span>通用专业要求</span></div>
-                <div class="setting-control">
-                  <textarea id="role-prompt" rows="3"></textarea>
-                </div>
-              </div>
-
-              <details class="advanced">
-                <summary>高级：阶段要求与总结项</summary>
                 <div class="setting-row">
-                  <div class="setting-label"><span>Prototype</span><small>每行一项</small></div>
+                  <div class="setting-label"><span>Role ID</span></div>
+                  <div class="setting-control"><input id="role-id" placeholder="game_developer" /></div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-label"><span>名称</span></div>
+                  <div class="setting-control"><input id="role-name" placeholder="游戏开发者" /></div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-label">
+                    <span>Front 可见描述</span>
+                    <small>Front 用它判断什么时候该选这个角色。</small>
+                  </div>
                   <div class="setting-control">
-                    <textarea id="role-prototype" rows="3"></textarea>
+                    <input id="role-description" placeholder="一句话说明这个角色适合什么任务" />
                   </div>
                 </div>
                 <div class="setting-row">
-                  <div class="setting-label"><span>Engineering</span><small>每行一项</small></div>
+                  <div class="setting-label">
+                    <span>角色提示词</span>
+                    <small>Worker 按这段说明工作。</small>
+                  </div>
                   <div class="setting-control">
-                    <textarea id="role-engineering" rows="3"></textarea>
+                    <textarea id="role-prompt" rows="6"></textarea>
                   </div>
                 </div>
-                <div class="setting-row">
-                  <div class="setting-label"><span>Evolution</span><small>每行一项</small></div>
-                  <div class="setting-control">
-                    <textarea id="role-evolution" rows="3"></textarea>
-                  </div>
-                </div>
-                <div class="setting-row">
-                  <div class="setting-label"><span>额外总结项</span><small>每行一项</small></div>
-                  <div class="setting-control">
-                    <textarea id="role-summary" rows="2"></textarea>
-                  </div>
-                </div>
-              </details>
-              <pre class="role-preview" id="role-preview" hidden></pre>
-            </section>
+                <pre class="role-preview" id="role-preview" hidden></pre>
+              </section>
+            </div>
           </section>
         </div>
       </div>

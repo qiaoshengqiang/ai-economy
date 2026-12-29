@@ -1453,6 +1453,31 @@ details.advanced .setting-row:first-of-type { padding-top: 8px; }
   text-align: left;
 }
 
+/* ---------- role master-detail ---------- */
+.role-layout {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.role-layout .setting-card { margin-bottom: 0; }
+.role-list-scroll {
+  max-height: clamp(220px, calc(100vh - 390px), 560px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.role-list-card .settings-item.active {
+  border-color: rgba(94, 224, 255, .45);
+  background: rgba(94, 224, 255, .08);
+}
+.role-editor-card .setting-row {
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 12px;
+  padding: 9px 0;
+}
+.role-editor-card .setting-label > span { font-size: 11px; }
+.role-editor-card .setting-label small { font-size: 9.5px; }
+
 .role-preview {
   margin-top: 12px;
   max-height: 260px;
@@ -3161,3 +3186,8 @@ details.advanced .setting-row:first-of-type { padding-top: 8px; }
   white-space: pre-wrap;
 }
 .prompt-textarea:disabled { opacity: .55; cursor: not-allowed; }
+
+@media (max-width: 760px) {
+  .role-layout { grid-template-columns: 1fr; }
+  .role-list-scroll { max-height: 260px; }
+}

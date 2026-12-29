@@ -23,8 +23,8 @@ def test_new_roles_have_responsibilities_boundaries_and_references():
         assert role.name and role.description
         for keyword in ("工作职责", "核心能力", "能力边界", "参考资料方向"):
             assert keyword in role.system_prompt, (role_id, keyword)
-        assert role.phase_requirements
-        assert role.summary_sections
+        assert not hasattr(role, "phase_requirements")
+        assert not hasattr(role, "summary_sections")
 
     root = Path(__file__).resolve().parent.parent
     store = WorkerRoleStore(root / "config" / "worker_roles.yaml")
@@ -37,6 +37,12 @@ def test_new_roles_have_responsibilities_boundaries_and_references():
     ):
         assert role_id in configured, role_id
     assert configured["domain_expert"].builtin is True
+    for role in configured.values():
+        assert not hasattr(role, "phase_requirements")
+        assert not hasattr(role, "summary_sections")
+    for item in store.to_dict()["roles"]:
+        assert "phase_requirements" not in item
+        assert "summary_sections" not in item
 
     lib = RoleLibrary()
     for role_id in (
@@ -80,6 +86,9 @@ def test_render_roles_prompt_keeps_single_output_and_marks_primary():
     assert "主角色 · 游戏开发者" in multi
     assert "协作角色 · 仿真工程师" in multi
     assert "不要重复完成同一项工作" in multi
+    assert "角色额外总结项" not in multi
+    assert "本阶段的专业要求" not in multi
+    assert "prototype 阶段" not in multi
 
 
 def test_parse_front_decision_roles_list_and_legacy_role():

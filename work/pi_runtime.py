@@ -1093,10 +1093,11 @@ thread_id: {self.discussion_thread_id}
         return "\n".join(lines)
 
     def _role_phase_section(self, phase: str) -> str:
+        # 角色只描述工作方式与专业要求，不随任务阶段改变。
         if self.roles:
-            return render_roles_prompt(self.roles, phase=phase).strip()
+            return render_roles_prompt(self.roles).strip()
         if self.role is not None:
-            return render_role_prompt(self.role, phase=phase).strip()
+            return render_role_prompt(self.role).strip()
         if self.role_prompt:
             return (
                 "========== Worker 角色 ==========\n"
@@ -1142,7 +1143,7 @@ thread_id: {self.discussion_thread_id}
         result_path = self._document_path("RESULT.md")
         role_section = self._role_phase_section(phase)
         role_block = (
-            f"\n========== Worker 角色（本阶段要求） ==========\n{role_section}\n"
+            f"\n========== Worker 角色 ==========\n{role_section}\n"
             if role_section else ""
         )
         if phase == "direct":

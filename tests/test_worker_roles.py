@@ -26,41 +26,84 @@ def test_empty_role_defaults_to_generalist():
     assert resolve_role("   ").role_id == DEFAULT_ROLE
 
 
-def test_role_prompt_includes_identity_and_summary_additions():
-    prompt = render_role_prompt(ROLES["game_developer"])
+def test_role_prompt_includes_identity_and_system_prompt_only():
+    role = ROLES["game_developer"]
+    prompt = render_role_prompt(role)
 
     assert "role_id: game_developer" in prompt
-    assert "game_developer" in prompt
-    assert "角色额外总结项" in prompt
-    assert "操作方式与玩法" in prompt
+    assert "role_name: 游戏开发者" in prompt
+    assert "通用专业要求：" in prompt
+    assert "以游戏开发者的方式工作" in prompt
+    assert "角色额外总结项" not in prompt
+    assert "本阶段的专业要求" not in prompt
+    assert "prototype 阶段" not in prompt
+    # phase 参数仅为兼容，不再影响角色内容。
+    assert render_role_prompt(role, phase="prototype") == prompt
 
 
-def test_role_renders_only_current_phase_requirements():
-    from work.worker_roles import render_role_prompt
+def test_role_model_no_longer_has_phase_or_summary_fields():
+    import dataclasses
 
-    prompt = render_role_prompt(ROLES["game_developer"], phase="prototype")
-    assert "prototype" in prompt
-    assert "核心玩法必须可操作" in prompt
-    assert "检查核心交互" not in prompt
+    from work.worker_roles import WorkerRole
+
+    names = {item.name for item in dataclasses.fields(WorkerRole)}
+    assert "phase_requirements" not in names
+    assert "summary_sections" not in names
+    for role in ROLES.values():
+        assert not hasattr(role, "phase_requirements")
+        assert not hasattr(role, "summary_sections")
 
 
-def test_role_store_round_trips_phase_requirements(tmp_path):
+def test_role_store_round_trips_system_prompt(tmp_path):
     from work.worker_roles import WorkerRoleStore
 
     path = tmp_path / "worker_roles.yaml"
     store = WorkerRoleStore(path)
     store.upsert({
-        "role_id": "phase_role",
-        "name": "阶段角色",
+        "role_id": "custom_role",
+        "name": "自定义角色",
         "description": "test",
-        "system_prompt": "",
-        "phase_requirements": {
-            "prototype": ["先产出原型"],
-            "engineering": ["再检查效果"],
-            "evolution": ["最后持续迭代"],
-        },
+        "system_prompt": "按自定义方式工作。",
     })
     reloaded = WorkerRoleStore(path)
-    role = reloaded.resolve("phase_role")
-    assert role.phase_requirements["prototype"] == ["先产出原型"]
-    assert role.phase_requirements["engineering"] == ["再检查效果"]
+    role = reloaded.resolve("custom_role")
+    assert role is not None
+    assert role.system_prompt == "按自定义方式工作。"
+    dumped = reloaded.to_dict()["roles"][-1]
+    assert "phase_requirements" not in dumped
+    assert "summary_sections" not in dumped
+
+
+def test_old_yaml_phase_and_summary_fields_are_ignored(tmp_path):
+    from work.worker_roles import WorkerRoleStore
+
+    path = tmp_path / "worker_roles.yaml"
+    legacy_yaml = (
+        "version: 1\n"
+        "roles:\n"
+        "  legacy_role:\n"
+        "    name: 旧角色\n"
+        "    description: legacy\n"
+        "    system_prompt: 只保留这段角色提示词。\n"
+        "    phase_requirements:\n"
+        "      prototype:\n"
+        "      - 旧的阶段要求\n"
+        "    summary_sections:\n"
+        "    - 旧的总结项\n"
+        "    builtin: false\n"
+        "    archived: false\n"
+    )
+    path.write_text(legacy_yaml, encoding="utf-8")
+    store = WorkerRoleStore(path)
+    role = store.resolve("legacy_role")
+    assert role is not None
+    assert role.system_prompt == "只保留这段角色提示词。"
+    prompt = render_role_prompt(role)
+    assert "只保留这段角色提示词" in prompt
+    assert "旧的阶段要求" not in prompt
+    assert "旧的总结项" not in prompt
+    dumped = next(
+        item for item in store.to_dict()["roles"]
+        if item["role_id"] == "legacy_role")
+    assert "phase_requirements" not in dumped
+    assert "summary_sections" not in dumped
