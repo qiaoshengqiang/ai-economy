@@ -2996,4 +2996,6 @@ def test_role_settings_uses_master_detail_and_has_no_phase_fields():
     assert "阶段要求与总结项" not in html
     assert ".role-layout" in css
     assert ".role-editor-card" in css
+    assert ".role-list-item" in css
+    assert "role-list-item" in js
     assert "scrollIntoView" in js

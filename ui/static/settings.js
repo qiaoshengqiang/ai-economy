@@ -1694,21 +1694,42 @@
     clear(list);
     const roles = (data.roles && data.roles.roles) || [];
     roles.forEach((role) => {
-      const actions = [["编辑", () => editRole(role.role_id)]];
+      const item = el(
+        "div",
+        `settings-item role-list-item${
+          editing.role === role.role_id ? " active" : ""}`);
+
+      const head = el("div", "role-list-item-head");
+      head.appendChild(el(
+        "div", "role-list-item-name", role.name || role.role_id));
+      head.appendChild(el(
+        "span", "role-list-item-id", role.role_id));
+      item.appendChild(head);
+
+      const metaParts = [role.builtin ? "内置" : "自定义"];
+      if (role.archived) metaParts.push("已归档");
+      item.appendChild(el(
+        "div", "role-list-item-meta", metaParts.join(" · ")));
+      item.appendChild(el(
+        "div", "role-list-item-desc",
+        role.description || "（暂无描述）"));
+
+      const tools = el("div", "role-list-item-actions");
+      const addAction = (label, handler, danger = false) => {
+        const button = el(
+          "button", `mini-btn${danger ? " danger" : ""}`, label);
+        button.type = "button";
+        button.addEventListener("click", handler);
+        tools.appendChild(button);
+      };
+      addAction("编辑", () => editRole(role.role_id));
       if (role.builtin) {
-        actions.push(["恢复默认", () => resetRole(role.role_id), true]);
+        addAction("恢复默认", () => resetRole(role.role_id), true);
       }
       if (!role.archived && role.role_id !== "generalist") {
-        actions.push(["归档", () => archiveRole(role.role_id), true]);
+        addAction("归档", () => archiveRole(role.role_id), true);
       }
-      const item = card(
-        `${role.name || role.role_id} (${role.role_id})`,
-        `${role.archived ? "已归档 · " : ""}${
-          role.builtin ? "内置" : "自定义"} · ${role.description || ""}`,
-        actions);
-      if (editing.role === role.role_id) {
-        item.classList.add("active");
-      }
+      item.appendChild(tools);
       list.appendChild(item);
     });
     if (!roles.length) list.appendChild(el("div", "empty", "还没有角色。"));
