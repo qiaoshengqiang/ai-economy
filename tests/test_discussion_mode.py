@@ -599,6 +599,123 @@ def test_discussion_wake_run_posts_and_acks_context(tmp_path):
 # ------------------------------------------------------------
 # Public forum via Life tools + wake
 # ------------------------------------------------------------
+def test_discussion_post_limit_visible_to_agents(tmp_path):
+    db = create_memory_database()
+    service = DiscussionService(db, max_posts_per_thread=10)
+    agents = {
+        "agent_a": SimpleNamespace(name="小艾", has_brain=True),
+        "agent_b": SimpleNamespace(name="小博", has_brain=True),
+        "agent_c": SimpleNamespace(name="小希", has_brain=True),
+        "agent_d": SimpleNamespace(name="小迪", has_brain=True),
+    }
+    runtime = SimpleNamespace(
+        directory=_Directory(["agent_a", "agent_b", "agent_c", "agent_d"]),
+        economy=SimpleNamespace(agent=lambda aid: agents.get(aid), db=db),
+        tasks=TaskStore(db),
+        communication=None,
+    )
+    controller = AIEOSController(
+        runtime, front_agent="agent_a", pi_work_agents=[],
+        discussion_service=service, task_root=tmp_path / "tasks",
+    )
+    try:
+        tools = controller._life_tools()
+        created = tools.discussion_create("agent_b", "满帖主题")
+        assert created["ok"] is True
+        tid = created["thread"]["thread_id"]
+        assert created["thread"]["post_count"] == 0
+        assert created["thread"]["max_posts"] == 10
+        assert created["thread"]["is_full"] is False
+
+        for index in range(10):
+            author = "agent_c" if index == 5 else "agent_b"
+            posted = tools.discussion_post(
+                author, tid, f"帖子 {index}", [])
+            assert posted["ok"] is True
+
+        listing = tools.discussion_list("agent_b", 10, "life")
+        entry = next(
+            item for item in listing["threads"]
+            if item["thread_id"] == tid)
+        assert entry["post_count"] == 10
+        assert entry["max_posts"] == 10
+        assert entry["posts_remaining"] == 0
+        assert entry["is_full"] is True
+        assert entry["can_post"] is False
+
+        read = tools.discussion_read("agent_d", tid, 10)
+        assert read["ok"] is True
+        assert read["is_full"] is True
+        assert read["post_count"] == 10
+        assert read["thread"]["is_full"] is True
+        assert "10/10" in read["rendered"]
+        assert "已满" in read["rendered"]
+        assert "discussion_create" in read["rendered"]
+
+        forum_listing = tools.forum_list("agent_c", 5)
+        assert forum_listing["threads"][0]["is_full"] is True
+        assert forum_listing["threads"][0]["can_post"] is False
+        forum_read = tools.forum_read("agent_c", tid, 5)
+        assert forum_read["is_full"] is True
+
+        denied = tools.discussion_post("agent_c", tid, "还能回吗", [])
+        assert denied["ok"] is False
+        assert denied["error"] == "thread_posts_full"
+        assert "10/10" in denied["message"]
+        assert "discussion_create" in denied["message"]
+        assert service.post_stats(tid)["post_count"] == 10
+
+        overview = controller._discussion_context_for_agent("agent_d")
+        assert "帖子:10/10（已满）" in overview["text"]
+        assert "is_full=true 时不要再 discussion_post" in overview["text"]
+        participant = controller._discussion_context_for_agent("agent_b")
+        assert "本主题帖子已满" in participant["text"]
+        assert "帖子: 10/10" in participant["text"]
+        assert "不要再使用 discussion_post 回帖" in participant["text"]
+
+        # Service 层错误信息也带配额与替代动作
+        try:
+            service.post(tid, "agent_c", "越界")
+            raise AssertionError("full thread should reject direct post")
+        except ValueError as exc:
+            assert "已达上限" in str(exc)
+            assert "10/10" in str(exc)
+            assert "discussion_create" in str(exc)
+    finally:
+        controller.close()
+        db.close()
+
+
+def test_pi_discussion_outbox_skips_post_when_thread_full(tmp_path):
+    db = create_memory_database()
+    service = DiscussionService(db, max_posts_per_thread=10)
+    thread = service.create_life_thread("agent_b", "满帖主题")
+    tid = thread["thread_id"]
+    for index in range(10):
+        service.post(tid, "agent_b", f"p{index}")
+    outbox = PiDiscussionOutbox(tmp_path / "aieos")
+    outbox.pending.mkdir(parents=True, exist_ok=True)
+    (outbox.pending / "01-post.json").write_text(
+        json.dumps({"action": "post", "content": "再多说一句"}),
+        encoding="utf-8")
+    (outbox.pending / "02-wait.json").write_text(
+        json.dumps({"action": "wait"}), encoding="utf-8")
+
+    outcome = outbox.drain(service, thread_id=tid, actor="agent_b")
+
+    assert outcome["errors"] == []
+    assert outcome["wait"] is True
+    assert any(
+        item.get("action") == "post"
+        and item.get("error") == "thread_posts_full"
+        for item in outcome["warnings"])
+    assert any(
+        item.get("file") == "01-post.json"
+        for item in outcome["skipped"])
+    assert service.post_stats(tid)["post_count"] == 10
+    db.close()
+
+
 def test_public_forum_life_tools_and_wake(tmp_path):
     db = create_memory_database()
     service = _service(db)

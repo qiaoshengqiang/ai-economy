@@ -2982,6 +2982,10 @@ class AIEOSController:
             "不自动注入任务说明和帖子正文；可用 discussion_read 查看帖子，"
             "回帖或被 @ 后成为参与者，之后唤醒会获得任务说明、未读/续接回顾"
             "与工作目录只读能力。",
+            "每个主题的帖子数有上限；discussion_list / discussion_read 会返回"
+            " post_count / max_posts / posts_remaining / is_full。"
+            "主题 is_full=true 时不要再 discussion_post，请改用 discussion_create "
+            "开新主题，或停止讨论。",
         ]
         life_items: List[str] = []
         work_items: List[str] = []
@@ -2995,9 +2999,14 @@ class AIEOSController:
                 member and str(member.get("state") or "") == "active")
             title = str(thread.get("title") or thread_id)
             status = str(thread.get("status") or "")
+            stats = service.post_stats(thread_id)
+            quota = (
+                f" · 帖子:{stats['post_count']}/{stats['max_posts']}"
+                + ("（已满）" if stats["is_full"] else "")
+            )
             if board == "life":
                 life_items.append(
-                    f"- [{thread_id}] {title} · {status}"
+                    f"- [{thread_id}] {title} · {status}{quota}"
                     + (" · 已参与" if joined else " · 未参与"))
             else:
                 task_id = str(thread.get("task_id") or "")
@@ -3009,7 +3018,7 @@ class AIEOSController:
                 if task is not None:
                     task_status = str(getattr(task, "status", "") or "")
                 work_items.append(
-                    f"- [{thread_id}] {title} · 讨论:{status}"
+                    f"- [{thread_id}] {title} · 讨论:{status}{quota}"
                     + (f" · 任务:{task_id}({task_status})" if task_id else "")
                     + (" · 已参与" if joined else " · 未参与"))
         overview.append("生活区主题：")
@@ -3066,13 +3075,21 @@ class AIEOSController:
             ]
             if not needs_recap and not unread:
                 continue
+            stats = service.post_stats(thread_id)
             lines: List[str] = [
                 f"========== 讨论区（{'工作区' if scope == 'task' else '生活区'}）："
                 f"{thread.get('title') or thread_id} ==========",
                 f"thread_id: {thread_id} | scope: {scope}"
                 + (f" | task_id: {task_id}" if task_id else "")
-                + f" | 已开启轮次 epoch: {epoch}",
+                + f" | 已开启轮次 epoch: {epoch}"
+                + f" | 帖子: {stats['post_count']}/{stats['max_posts']}",
             ]
+            if stats["is_full"]:
+                lines.append(
+                    "⚠️ 本主题帖子已满（"
+                    f"{stats['post_count']}/{stats['max_posts']}），"
+                    "不能再 discussion_post；请改用 discussion_create "
+                    "开新主题，或停止讨论。")
             if scope == "task" and task is not None:
                 description = str(getattr(task, "description", "") or "")
                 if len(description) > 2800:
@@ -3130,10 +3147,17 @@ class AIEOSController:
                     "可用 project_list / project_read / project_read_image。")
             else:
                 lines.append("这是生活区主题，没有任务工作目录。")
-            lines.append(
-                "可用 discussion_post 回帖/@其他 Agent；"
-                "用 discussion_wake_set 设置下次讨论唤醒，"
-                "或用 discussion_wake_cancel 取消。")
+            if stats["is_full"]:
+                lines.append(
+                    "本主题帖子已满：不要再使用 discussion_post 回帖；"
+                    "请改用 discussion_create 开新主题，或停止讨论"
+                    "（可用 discussion_wake_cancel 取消后续唤醒）。")
+            else:
+                lines.append(
+                    f"可用 discussion_post 回帖/@其他 Agent"
+                    f"（本主题还可发 {stats['posts_remaining']} 条）；"
+                    "用 discussion_wake_set 设置下次讨论唤醒，"
+                    "或用 discussion_wake_cancel 取消。")
             section = "\n".join(lines)
             if total_chars + len(section) > 24000 and sections:
                 break
@@ -5303,8 +5327,10 @@ class AIEOSController:
         thread = service.get_thread(thread_id)
         if thread is None:
             return None
+        stats = service.post_stats(thread_id)
         return {
-            "thread": thread,
+            "thread": {**thread, **stats},
+            **stats,
             "members": service.list_members(thread_id),
             "posts": service.list_posts(thread_id, after_seq=0, limit=200),
             "rendered": service.render_thread(thread_id, limit_posts=200),
@@ -5322,11 +5348,22 @@ class AIEOSController:
                 task = None
             if task is not None:
                 task_status = str(getattr(task, "status", "") or "")
+        service = self.discussion_service
+        stats = (
+            service.post_stats(str(thread.get("thread_id") or ""))
+            if service is not None else {
+                "post_count": 0, "max_posts": 0,
+                "posts_remaining": 0, "is_full": False,
+            }
+        )
         item.update({
             "board": board,
             "scope": normalize_scope(thread.get("scope")) or "life",
-            "can_post": str(thread.get("status") or "") == "open",
+            "can_post": (
+                str(thread.get("status") or "") == "open"
+                and not stats["is_full"]),
             "task_status": task_status,
+            **stats,
         })
         return item
 
@@ -6292,8 +6329,10 @@ class AIEOSController:
                     limit=max(1, min(int(limit or 10), 30)))
             except Exception as exc:                          # noqa: BLE001
                 return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            return {"ok": True, "threads": [
-                {
+            items = []
+            for item in threads:
+                stats = service.post_stats(str(item.get("thread_id") or ""))
+                items.append({
                     "thread_id": item.get("thread_id"),
                     "title": item.get("title"),
                     "owner_agent": item.get("owner_agent"),
@@ -6301,8 +6340,12 @@ class AIEOSController:
                     "board": "life",
                     "scope": "life",
                     "status": item.get("status") or "open",
-                } for item in threads
-            ]}
+                    "can_post": (
+                        str(item.get("status") or "open") == "open"
+                        and not stats["is_full"]),
+                    **stats,
+                })
+            return {"ok": True, "threads": items}
 
         def forum_read(
             agent_id: str, thread_id: str, limit: int = 30,
@@ -6313,9 +6356,11 @@ class AIEOSController:
             thread = service.get_thread(str(thread_id or ""))
             if thread is None:
                 return {"ok": False, "error": "forum_thread_not_found"}
+            stats = service.post_stats(thread["thread_id"])
             return {
                 "ok": True,
-                "thread": thread,
+                "thread": {**thread, **stats},
+                **stats,
                 "members": service.list_members(thread["thread_id"]),
                 "posts": service.list_posts(
                     thread["thread_id"], after_seq=0,
@@ -6370,6 +6415,13 @@ class AIEOSController:
                     task = None
                 if task is not None:
                     task_status = str(getattr(task, "status", "") or "")
+            stats = (
+                service.post_stats(thread["thread_id"])
+                if service is not None else {
+                    "post_count": 0, "max_posts": 0,
+                    "posts_remaining": 0, "is_full": False,
+                }
+            )
             return {
                 "thread_id": thread.get("thread_id"),
                 "board": board,
@@ -6379,14 +6431,15 @@ class AIEOSController:
                 "title": thread.get("title"),
                 "owner_agent": thread.get("owner_agent"),
                 "status": thread.get("status"),
-                "can_post": str(thread.get("status") or "") == "open",
+                "can_post": (
+                    str(thread.get("status") or "") == "open"
+                    and not stats["is_full"]),
                 "epoch": int(thread.get("epoch") or 1),
                 "updated_at": thread.get("updated_at"),
                 "participant": bool(
                     member and str(member.get("state") or "") == "active"),
-                "latest_seq": (
-                    service.latest_seq(thread["thread_id"])
-                    if service is not None else 0),
+                "latest_seq": int(stats["post_count"]),
+                **stats,
             }
 
         def discussion_list(
@@ -6434,9 +6487,11 @@ class AIEOSController:
             except Exception as exc:                          # noqa: BLE001
                 return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             member = service.get_member(thread["thread_id"], agent_id)
+            stats = service.post_stats(thread["thread_id"])
             return {
                 "ok": True,
-                "thread": thread,
+                "thread": {**thread, **stats},
+                **stats,
                 "participant": bool(
                     member and str(member.get("state") or "") == "active"),
                 "members": service.list_members(thread["thread_id"]),
@@ -6479,6 +6534,17 @@ class AIEOSController:
             thread = service.get_thread(str(thread_id or ""))
             if thread is None:
                 return {"ok": False, "error": "thread_not_found"}
+            stats = service.post_stats(thread["thread_id"])
+            if stats["is_full"]:
+                return {
+                    "ok": False,
+                    "error": "thread_posts_full",
+                    "message": (
+                        f"本主题帖子已达上限（{stats['post_count']}/"
+                        f"{stats['max_posts']}），不能再回帖；"
+                        "请改用 discussion_create 开新主题，或停止讨论。"),
+                    **stats,
+                }
             try:
                 post = service.post(
                     thread["thread_id"], agent_id, content,

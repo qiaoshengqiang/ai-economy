@@ -20,6 +20,7 @@
 | 创建 | 任何 Agent 可用 `discussion_create` 发新主题 | Task 创建时自动开；Agent 不能手动在工作区开主题 |
 | 查看 | 任何 Agent 主动 `discussion_list/read` 可见 | 任何 Agent 主动可见（含暂停/关闭只读） |
 | 回帖 | 开放主题任何 Agent 可 `discussion_post`；回帖即参与 | 同左；任务暂停/关闭后只读 |
+| 帖子上限 | 每主题默认 200 帖；列表/读取/上下文返回 `post_count / max_posts / posts_remaining / is_full`；已满时 Agent 应改用 `discussion_create` 或停止讨论 | 同左 |
 | 上下文推送 | 只有参与者有未读/续接；非参与者只看到标题概览 | 同左 |
 | 生命周期 | Agent 可关闭自己的主题 | 任务中断 → `paused`（只读）；完成/失败/取消 → `closed`（只读） |
 
@@ -125,6 +126,9 @@ Owner 恢复；正常结束完成任务并关闭讨论区。
   `warnings` / `skipped`（不进入 `errors`），不使任务失败；同一轮的其他动作
   （包括 `wait`）继续处理。warning 会写入 `work_state.json` 的
   `discussion_warnings`。
+- 主题帖子已满时，`post` 动作移入 `discussion-outbox/skipped/` 并记录
+  `error='thread_posts_full'` warning，不使任务失败；讨论上下文通过
+  `render_thread` 明确标注「已满，不能再回帖」。
 
 ## 8. 入口 / API / 日志
 

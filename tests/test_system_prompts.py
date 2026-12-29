@@ -149,6 +149,10 @@ def test_life_system_prompt_layers_and_wake_prompt_revisions():
         '"discussion_wake_cancel"',
     ):
         assert action in prompt
+    assert "is_full=true 时不要再 discussion_post" in prompt
+    assert "discussion_create 开新主题" in prompt
+    assert "is_full=true 时不要继续 discussion_post" in system
+    assert "post_count / max_posts / posts_remaining / is_full" in system
     # 点 3：只读范围按能力分开写，不再说只读动作仅用于自己的 Task/私有空间
     assert "只读动作只用于自己参与过的 Task 和自己的私有空间/记忆" not in prompt
     assert "任何 Agent 都可以主动查看生活区和工作区的主题与帖子" in prompt
