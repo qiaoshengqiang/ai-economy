@@ -379,3 +379,73 @@ def test_life_log_ui_and_forum_entries_are_linked():
     assert ".fx-rainbow" in css
     assert "@keyframes fx-glow" in css
     assert "@media (prefers-reduced-motion: reduce)" in css
+
+
+def test_front_can_view_life_log_and_read_detail_via_actions(tmp_path):
+    db, controller = _controller(tmp_path)
+    try:
+        life_run = _seed_run(
+            db, controller, agent_id="agent_b", kind="life_cycle",
+            started_at="2026-12-26T16:30:00+00:00",
+            outcome="replied", summary="生活层做了一些事",
+            detail=_detail_bundle())
+        _seed_run(
+            db, controller, agent_id="agent_b", kind="message",
+            started_at="2026-12-26T17:00:00+00:00",
+            outcome="no_notify", summary="收到消息",
+            detail={"reply": "", "tokens": 10, "cost_ai": 0.01,
+                    "llm_calls": 1})
+
+        agent = controller.rt.economy.agent("agent_a")
+        prompts = []
+
+        def think(prompt, **kwargs):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return json.dumps({"actions": [{
+                    "type": "life_log_list",
+                    "parameters": {
+                        "date": "2026-12-27",
+                        "agent_id": "agent_b",
+                    }}]})
+            return json.dumps({
+                "intent": "direct_reply", "reply": "已查看生活日志"})
+
+        agent.think = think
+        front = controller._front_runtime()
+        assert front is not None
+        assert {"life_log_list", "life_log_read"} <= set(front.action_types)
+        turn = front.decide_turn("看看小博今天的生活日志")
+        assert turn.decisions[0].intent == "direct_reply"
+        assert "run_id" in prompts[1]
+        assert "收到消息" in prompts[1]
+        assert life_run in prompts[1]
+
+        listed = controller._front_life_log_list(
+            date="2026-12-27", agent_id="agent_b")
+        assert listed["ok"] is True
+        agent_item = listed["agents"][0]
+        assert agent_item["agent_id"] == "agent_b"
+        assert agent_item["runs_total"] == 2
+        # 最新在前，且列表只带摘要字段，不塞原始 detail
+        assert [run["outcome"] for run in agent_item["runs"]] == [
+            "no_notify", "replied"]
+        assert "raw_output" not in agent_item["runs"][1]
+        assert "actions" not in agent_item["runs"][1]
+
+        detail = controller._front_life_log_read(life_run)
+        assert detail["ok"] is True
+        assert detail["run"]["run_id"] == life_run
+        assert detail["run"]["actions"][0]["type"] == "discussion_post"
+        assert detail["trace_total"] == 3
+        assert detail["trace"][0]["kind"] == "llm"
+        assert detail["trace"][0]["content"] == '{"actions":[]}'
+        assert "output" not in detail["trace"][1]
+
+        bad_date = controller._front_life_log_list(date="2026/12/27")
+        assert bad_date["ok"] is False
+        missing = controller._front_life_log_read("wake_missing")
+        assert missing["ok"] is False
+    finally:
+        controller.close()
+        db.close()

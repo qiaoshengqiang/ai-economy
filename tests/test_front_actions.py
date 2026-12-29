@@ -73,6 +73,11 @@ def test_front_can_write_and_read_drafts(tmp_path):
 def test_front_action_set_is_scoped():
     assert "artifact_read" in FRONT_ACTION_TYPES
     assert "message_send" in FRONT_ACTION_TYPES
+    assert {
+        "discussion_list", "discussion_read",
+        "discussion_create", "discussion_post",
+        "life_log_list", "life_log_read",
+    } <= FRONT_ACTION_TYPES
     assert {"project_list", "project_read"} <= FRONT_ACTION_TYPES
     assert {
         "private_read", "private_write", "private_list", "private_delete",
@@ -248,3 +253,153 @@ def test_front_action_names_match_executor():
     from front.parser import FRONT_ACTION_NAMES
 
     assert FRONT_ACTION_NAMES == FRONT_ACTION_TYPES
+
+
+def _discussion_dispatcher(tmp_path, calls):
+    workspace = Workspace(tmp_path / "agent_a", "agent_a")
+    drafts = TaskDraftStore(
+        task_id="front", workspace_of=lambda _aid: workspace)
+
+    def discussion_list(agent_id, limit=20, scope="all"):
+        calls.append(("list", agent_id, limit, scope))
+        return {"ok": True, "threads": [], "scope": scope}
+
+    def discussion_read(agent_id, thread_id, limit=30):
+        calls.append(("read", agent_id, thread_id, limit))
+        return {"ok": True, "thread": {"thread_id": thread_id}, "posts": []}
+
+    def discussion_create(agent_id, title):
+        calls.append(("create", agent_id, title))
+        return {"ok": True, "thread": {
+            "thread_id": "life_1", "title": title, "board": "life"}}
+
+    def discussion_post(agent_id, thread_id, content, mentions):
+        calls.append(("post", agent_id, thread_id, content, mentions))
+        if thread_id == "task_1":
+            return {"ok": False, "error": "front_post_life_only"}
+        return {"ok": True, "post": {
+            "post_id": "post_1", "thread_id": thread_id,
+            "content": content, "mentions": mentions}}
+
+    def life_log_list(*, date="", agent_id="all", trigger="all"):
+        calls.append(("life_log_list", date, agent_id, trigger))
+        return {"ok": True, "agents": [], "totals": {"runs": 0}}
+
+    def life_log_read(*, run_id=""):
+        calls.append(("life_log_read", run_id))
+        if run_id == "missing":
+            return {"ok": False, "error": "生活日志记录不存在"}
+        return {"ok": True, "run": {"run_id": run_id}}
+
+    return build_front_dispatcher(
+        workspace_of=lambda _aid: workspace, drafts=drafts,
+        discussion_list_fn=discussion_list,
+        discussion_read_fn=discussion_read,
+        discussion_create_fn=discussion_create,
+        discussion_post_fn=discussion_post,
+        life_log_list_fn=life_log_list,
+        life_log_read_fn=life_log_read,
+    )
+
+
+def test_front_can_list_read_create_and_post_life_discussion(tmp_path):
+    calls = []
+    dispatcher = _discussion_dispatcher(tmp_path, calls)
+
+    receipt = execute_front_actions(
+        dispatcher,
+        [
+            {"type": "discussion_list", "parameters": {
+                "scope": "life", "limit": 10}},
+            {"type": "discussion_read", "parameters": {
+                "thread_id": "life_1", "limit": 20}},
+            {"type": "discussion_create", "parameters": {
+                "title": "周末去哪儿"}},
+            {"type": "discussion_post", "parameters": {
+                "thread_id": "life_1", "content": "大家有什么推荐？",
+                "mentions": ["agent_b", " agent_b "]}},
+        ],
+        agent_id="agent_a",
+    )
+
+    assert calls[0] == ("list", "agent_a", 10, "life")
+    assert calls[1] == ("read", "agent_a", "life_1", 20)
+    assert calls[2] == ("create", "agent_a", "周末去哪儿")
+    assert calls[3] == (
+        "post", "agent_a", "life_1", "大家有什么推荐？", ["agent_b"])
+    assert "thread_id" in receipt
+    assert "post_1" in receipt
+    # discussion_post 回执不重复回显完整正文
+    assert "content_chars" in receipt
+
+
+def test_front_discussion_post_rejects_work_thread_and_bad_params(tmp_path):
+    calls = []
+    dispatcher = _discussion_dispatcher(tmp_path, calls)
+
+    work = execute_front_actions(
+        dispatcher,
+        [{"type": "discussion_post", "parameters": {
+            "thread_id": "task_1", "content": "试图回复任务讨论"}}],
+        agent_id="agent_a",
+    )
+    assert "front_post_life_only" in work
+    assert calls == [("post", "agent_a", "task_1", "试图回复任务讨论", [])]
+
+    missing = execute_front_actions(
+        dispatcher,
+        [
+            {"type": "discussion_read", "parameters": {}},
+            {"type": "discussion_post", "parameters": {
+                "thread_id": "life_1", "content": "x",
+                "mentions": "agent_b"}},
+            {"type": "discussion_list", "parameters": {"scope": "bad"}},
+        ],
+        agent_id="agent_a",
+    )
+    assert "missing_thread_id" in missing
+    assert "bad_mentions" in missing
+    assert "bad_scope" in missing
+
+
+def test_front_can_view_life_log_and_read_detail(tmp_path):
+    calls = []
+    dispatcher = _discussion_dispatcher(tmp_path, calls)
+
+    receipt = execute_front_actions(
+        dispatcher,
+        [
+            {"type": "life_log_list", "parameters": {
+                "date": "2026-12-27", "agent_id": "agent_b",
+                "trigger": "discussion"}},
+            {"type": "life_log_read", "parameters": {"run_id": "wake_1"}},
+            {"type": "life_log_read", "parameters": {"run_id": "missing"}},
+        ],
+        agent_id="agent_a",
+    )
+
+    assert calls == [
+        ("life_log_list", "2026-12-27", "agent_b", "discussion"),
+        ("life_log_read", "wake_1"),
+        ("life_log_read", "missing"),
+    ]
+    assert '"run_id": "wake_1"' in receipt
+    assert "生活日志记录不存在" in receipt
+    missing = execute_front_actions(
+        dispatcher,
+        [{"type": "life_log_read", "parameters": {}}],
+        agent_id="agent_a",
+    )
+    assert "missing_run_id" in missing
+
+
+def test_front_discussion_and_life_log_actions_need_callbacks(tmp_path):
+    workspace = Workspace(tmp_path / "agent_a", "agent_a")
+    drafts = TaskDraftStore(
+        task_id="front", workspace_of=lambda _aid: workspace)
+    dispatcher = build_front_dispatcher(
+        workspace_of=lambda _aid: workspace, drafts=drafts)
+    assert "discussion_list" not in dispatcher.action_types
+    assert "discussion_post" not in dispatcher.action_types
+    assert "life_log_list" not in dispatcher.action_types
+    assert "life_log_read" not in dispatcher.action_types

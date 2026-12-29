@@ -127,6 +127,12 @@ LLM → 动作（private_* / draft_*）→ 真实结果回喂
   - `message_send {to, text, message_type?, payload?}`：给**空闲**
     Agent 发普通消息；正在执行任务的 Agent 返回 `agent_busy`；
     给正在执行的任务补充要求用 `follow_up`；
+  - `discussion_list {scope?, limit?}` / `discussion_read {thread_id, limit?}`：
+    只读查看生活区与工作区讨论主题；
+  - `discussion_create {title}` / `discussion_post {thread_id, content, mentions?}`：
+    在**生活区**创建主题、发帖/回帖；工作区任务讨论对 Front 只读；
+  - `life_log_list {date?, agent_id?, trigger?}` / `life_log_read {run_id}`：
+    只读查看生活日志列表与单条详情（与生活日志页面同数据源）；
   - `private_read` / `private_write` / `private_list` /
     `private_delete`；`draft_read` / `draft_write` / `draft_append` /
     `draft_list` / `draft_delete`。

@@ -15,6 +15,13 @@ Front 不是 Work Agent，但需要在自己的私有空间里准备文件/草�
 
     message_send
 
+并可以只读查看讨论区与生活日志、在生活区发帖/回帖：
+
+    discussion_list / discussion_read / discussion_create / discussion_post
+    life_log_list / life_log_read
+
+🔒 `discussion_post` 只允许生活区；工作区任务讨论对 Front 只读。
+🔒 生活日志动作只读，不修改日志或活动状态。
 🔒 `message_send` **不能**发给正在执行任务的 Agent；给正在执行的
    Task 补充要求用 Front 的 `follow_up`（投递到执行 Agent 的 Inbox）。
 🔒 `message_send` 不能发送 Task 生命周期 / 协商消息。
@@ -31,7 +38,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 from actions import (
     ActionDispatcher,
@@ -176,6 +183,9 @@ class FrontMessageSendExecutor:
 FRONT_ACTION_TYPES = frozenset({
     "artifact_read",
     "message_send",
+    "discussion_list", "discussion_read",
+    "discussion_create", "discussion_post",
+    "life_log_list", "life_log_read",
     "project_list", "project_read", "project_read_image",
     "web_search", "web_fetch",
     "private_read", "private_write", "private_list", "private_delete",
@@ -187,6 +197,209 @@ FRONT_ACTION_TYPES = frozenset({
     "long_term_memory_search", "long_term_memory_read",
     "long_term_memory_consolidate",
 })
+
+
+def _fail_result(
+    intent: ActionIntent, message: str, code: str,
+) -> ActionResult:
+    return ActionResult(
+        success=False,
+        error=message,
+        action_id=intent.intent_id,
+        action_type=intent.action_type,
+        metadata={"code": code},
+    )
+
+
+def _tool_result(
+    intent: ActionIntent, raw: Any,
+) -> ActionResult:
+    if not isinstance(raw, Mapping):
+        return _fail_result(intent, "动作返回的不是对象", "invalid_result")
+    output = dict(raw)
+    if not raw.get("ok"):
+        message = str(raw.get("message") or raw.get("error") or "动作失败")
+        code = str(raw.get("code") or raw.get("error") or "failed")
+        return ActionResult(
+            success=False,
+            output=output,
+            error=message,
+            action_id=intent.intent_id,
+            action_type=intent.action_type,
+            metadata={"code": code},
+        )
+    return ActionResult(
+        success=True,
+        output=output,
+        error=None,
+        action_id=intent.intent_id,
+        action_type=intent.action_type,
+        metadata={"code": None},
+    )
+
+
+def _option_int(
+    params: Dict[str, Any], name: str, default: int, *,
+    minimum: int = 1, maximum: int = 100,
+) -> tuple[Optional[int], str]:
+    raw = params.get(name)
+    if raw is None or raw == "":
+        return default, ""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None, f"{name} 必须是整数"
+    if value < minimum or value > maximum:
+        return None, f"{name} 必须在 {minimum}..{maximum}"
+    return value, ""
+
+
+class FrontDiscussionListExecutor:
+    """`discussion_list` —— 只读查看生活区 / 工作区主题列表。"""
+
+    action_types = frozenset({"discussion_list"})
+
+    def __init__(self, list_fn: Callable[..., Any]) -> None:
+        self.list_fn = list_fn
+
+    def execute(self, intent: ActionIntent) -> ActionResult:
+        params = dict(getattr(intent, "parameters", None) or {})
+        scope = str(params.get("scope") or "all").strip().lower()
+        if scope not in ("all", "life", "work", "task", "public"):
+            return _fail_result(intent, "scope 必须是 all / life / work", "bad_scope")
+        limit, error = _option_int(params, "limit", 20, minimum=1, maximum=50)
+        if error:
+            return _fail_result(intent, error, "bad_request")
+        try:
+            raw = self.list_fn(
+                intent.agent_id, limit=limit, scope=scope)
+        except Exception as exc:                              # noqa: BLE001
+            return _fail_result(
+                intent, f"{type(exc).__name__}: {exc}", "discussion_list_failed")
+        return _tool_result(intent, raw)
+
+
+class FrontDiscussionReadExecutor:
+    """`discussion_read` —— 只读查看某个主题的帖子。"""
+
+    action_types = frozenset({"discussion_read"})
+
+    def __init__(self, read_fn: Callable[..., Any]) -> None:
+        self.read_fn = read_fn
+
+    def execute(self, intent: ActionIntent) -> ActionResult:
+        params = dict(getattr(intent, "parameters", None) or {})
+        thread_id = str(params.get("thread_id") or "").strip()
+        if not thread_id:
+            return _fail_result(intent, "discussion_read 需要 thread_id", "missing_thread_id")
+        limit, error = _option_int(params, "limit", 30, minimum=1, maximum=100)
+        if error:
+            return _fail_result(intent, error, "bad_request")
+        try:
+            raw = self.read_fn(intent.agent_id, thread_id, limit=limit)
+        except Exception as exc:                              # noqa: BLE001
+            return _fail_result(
+                intent, f"{type(exc).__name__}: {exc}", "discussion_read_failed")
+        return _tool_result(intent, raw)
+
+
+class FrontDiscussionCreateExecutor:
+    """`discussion_create` —— 在生活区创建新主题（仅生活区）。"""
+
+    action_types = frozenset({"discussion_create"})
+
+    def __init__(self, create_fn: Callable[..., Any]) -> None:
+        self.create_fn = create_fn
+
+    def execute(self, intent: ActionIntent) -> ActionResult:
+        params = dict(getattr(intent, "parameters", None) or {})
+        title = str(params.get("title") or "").strip()
+        if not title:
+            return _fail_result(intent, "discussion_create 需要 title", "missing_title")
+        try:
+            raw = self.create_fn(intent.agent_id, title)
+        except Exception as exc:                              # noqa: BLE001
+            return _fail_result(
+                intent, f"{type(exc).__name__}: {exc}", "discussion_create_failed")
+        return _tool_result(intent, raw)
+
+
+class FrontDiscussionPostExecutor:
+    """`discussion_post` —— 在生活区主题发帖 / 回帖（工作区只读）。"""
+
+    action_types = frozenset({"discussion_post"})
+
+    def __init__(self, post_fn: Callable[..., Any]) -> None:
+        self.post_fn = post_fn
+
+    def execute(self, intent: ActionIntent) -> ActionResult:
+        params = dict(getattr(intent, "parameters", None) or {})
+        thread_id = str(params.get("thread_id") or "").strip()
+        content = str(params.get("content") or "").strip()
+        if not thread_id:
+            return _fail_result(intent, "discussion_post 需要 thread_id", "missing_thread_id")
+        if not content:
+            return _fail_result(intent, "discussion_post 需要 content", "empty_content")
+        raw_mentions = params.get("mentions")
+        mentions: List[str] = []
+        if raw_mentions is not None:
+            if not isinstance(raw_mentions, (list, tuple)):
+                return _fail_result(
+                    intent, "mentions 必须是 agent_id 数组", "bad_mentions")
+            for item in raw_mentions:
+                value = str(item or "").strip()
+                if value and value not in mentions:
+                    mentions.append(value)
+        try:
+            raw = self.post_fn(
+                intent.agent_id, thread_id, content, mentions)
+        except Exception as exc:                              # noqa: BLE001
+            return _fail_result(
+                intent, f"{type(exc).__name__}: {exc}", "discussion_post_failed")
+        return _tool_result(intent, raw)
+
+
+class FrontLifeLogListExecutor:
+    """`life_log_list` —— 只读查看某日生活层唤醒日志列表。"""
+
+    action_types = frozenset({"life_log_list"})
+
+    def __init__(self, list_fn: Callable[..., Any]) -> None:
+        self.list_fn = list_fn
+
+    def execute(self, intent: ActionIntent) -> ActionResult:
+        params = dict(getattr(intent, "parameters", None) or {})
+        try:
+            raw = self.list_fn(
+                date=str(params.get("date") or "").strip(),
+                agent_id=str(params.get("agent_id") or "all").strip() or "all",
+                trigger=str(params.get("trigger") or "all").strip() or "all",
+            )
+        except Exception as exc:                              # noqa: BLE001
+            return _fail_result(
+                intent, f"{type(exc).__name__}: {exc}", "life_log_failed")
+        return _tool_result(intent, raw)
+
+
+class FrontLifeLogReadExecutor:
+    """`life_log_read` —— 只读查看单条生活日志详情。"""
+
+    action_types = frozenset({"life_log_read"})
+
+    def __init__(self, read_fn: Callable[..., Any]) -> None:
+        self.read_fn = read_fn
+
+    def execute(self, intent: ActionIntent) -> ActionResult:
+        params = dict(getattr(intent, "parameters", None) or {})
+        run_id = str(params.get("run_id") or "").strip()
+        if not run_id:
+            return _fail_result(intent, "life_log_read 需要 run_id", "missing_run_id")
+        try:
+            raw = self.read_fn(run_id=run_id)
+        except Exception as exc:                              # noqa: BLE001
+            return _fail_result(
+                intent, f"{type(exc).__name__}: {exc}", "life_log_read_failed")
+        return _tool_result(intent, raw)
 
 
 class FrontWebSearchExecutor:
@@ -925,6 +1138,12 @@ def build_front_dispatcher(
     delegated_alarm_allowed_fn: Optional[Callable[[str], Any]] = None,
     short_term_memory: Any = None,
     long_term_memory: Any = None,
+    discussion_list_fn: Optional[Callable[..., Any]] = None,
+    discussion_read_fn: Optional[Callable[..., Any]] = None,
+    discussion_create_fn: Optional[Callable[..., Any]] = None,
+    discussion_post_fn: Optional[Callable[..., Any]] = None,
+    life_log_list_fn: Optional[Callable[..., Any]] = None,
+    life_log_read_fn: Optional[Callable[..., Any]] = None,
 ) -> ActionDispatcher:
     """把 Front 的私有空间 / 草稿 / 只读产物动作接成一个 dispatcher。"""
 
@@ -986,6 +1205,18 @@ def build_front_dispatcher(
             FrontLongTermMemoryReadExecutor(long_term_memory),
             FrontLongTermMemoryConsolidateExecutor(long_term_memory),
         ])
+    if discussion_list_fn is not None:
+        executors.append(FrontDiscussionListExecutor(discussion_list_fn))
+    if discussion_read_fn is not None:
+        executors.append(FrontDiscussionReadExecutor(discussion_read_fn))
+    if discussion_create_fn is not None:
+        executors.append(FrontDiscussionCreateExecutor(discussion_create_fn))
+    if discussion_post_fn is not None:
+        executors.append(FrontDiscussionPostExecutor(discussion_post_fn))
+    if life_log_list_fn is not None:
+        executors.append(FrontLifeLogListExecutor(life_log_list_fn))
+    if life_log_read_fn is not None:
+        executors.append(FrontLifeLogReadExecutor(life_log_read_fn))
     return ActionDispatcher(executors)
 
 
@@ -1029,7 +1260,9 @@ def _render_result(
     }
     # 写操作不回显完整正文：模型刚写过，再喂一遍只会重复占上下文。
     safe_params = dict(intent.parameters)
-    if intent.action_type in ("private_write", "draft_write", "draft_append"):
+    if intent.action_type in (
+        "private_write", "draft_write", "draft_append", "discussion_post",
+    ):
         content = safe_params.pop("content", None)
         if content is not None:
             safe_params["content_chars"] = len(str(content))

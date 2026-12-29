@@ -31,6 +31,9 @@ from front.contracts import FrontBrief, FrontDecision, FrontIntent
 FRONT_ACTION_NAMES = frozenset({
     "artifact_read",
     "message_send",
+    "discussion_list", "discussion_read",
+    "discussion_create", "discussion_post",
+    "life_log_list", "life_log_read",
     "project_list", "project_read", "project_read_image",
     "web_search", "web_fetch",
     "private_read", "private_write", "private_list", "private_delete",

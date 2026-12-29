@@ -2201,6 +2201,20 @@ class AIEOSController:
         if agent is None or not getattr(agent, "has_brain", False):
             return None
 
+        discussion_callbacks: Dict[str, Any] = {}
+        if self.discussion_service is not None:
+            discussion_callbacks = {
+                "discussion_list_fn": self._discussion_tool_list,
+                "discussion_read_fn": self._discussion_tool_read,
+                "discussion_create_fn": self._discussion_tool_create,
+                "discussion_post_fn": self._front_discussion_post,
+            }
+        life_log_callbacks: Dict[str, Any] = {}
+        if self.alarm_service is not None:
+            life_log_callbacks = {
+                "life_log_list_fn": self._front_life_log_list,
+                "life_log_read_fn": self._front_life_log_read,
+            }
         dispatcher = build_front_dispatcher(
             workspace_of=self._workspace_of_agent,
             drafts=self._front_drafts(),
@@ -2219,6 +2233,8 @@ class AIEOSController:
                 self.rt, "private_short_term_memory", None),
             long_term_memory=getattr(
                 self.rt, "private_long_term_memory", None),
+            **discussion_callbacks,
+            **life_log_callbacks,
         )
         system_prompt = FRONT_SYSTEM_PROMPT
         if "short_term_memory_add" in dispatcher.action_types:
@@ -2495,6 +2511,308 @@ class AIEOSController:
             and aid not in self.disabled_agents
             and aid not in self.archived_agents
         ]
+
+    # ------------------------------------------------------------
+    # 共享讨论区工具（LifeTools 与 Front 动作共用）
+    # ------------------------------------------------------------
+    def _discussion_thread_view(
+        self, agent_id: str, thread: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        service = self.discussion_service
+        board = board_of_thread(thread)
+        member = (
+            service.get_member(thread["thread_id"], agent_id)
+            if service is not None else None)
+        task_id = str(thread.get("task_id") or "")
+        task_status = ""
+        if board == "work" and task_id:
+            try:
+                task = self.rt.tasks.get(task_id)
+            except Exception:                                 # noqa: BLE001
+                task = None
+            if task is not None:
+                task_status = str(getattr(task, "status", "") or "")
+        stats = (
+            service.post_stats(thread["thread_id"])
+            if service is not None else {
+                "post_count": 0, "max_posts": 0,
+                "posts_remaining": 0, "is_full": False,
+            }
+        )
+        return {
+            "thread_id": thread.get("thread_id"),
+            "board": board,
+            "scope": normalize_scope(thread.get("scope")) or "life",
+            "task_id": task_id,
+            "task_status": task_status,
+            "title": thread.get("title"),
+            "owner_agent": thread.get("owner_agent"),
+            "status": thread.get("status"),
+            "can_post": (
+                str(thread.get("status") or "") == "open"
+                and not stats["is_full"]),
+            "epoch": int(thread.get("epoch") or 1),
+            "updated_at": thread.get("updated_at"),
+            "participant": bool(
+                member and str(member.get("state") or "") == "active"),
+            "latest_seq": int(stats["post_count"]),
+            **stats,
+        }
+
+    def _discussion_tool_list(
+        self, agent_id: str, limit: int = 20, scope: str = "all",
+    ) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        board = str(scope or "all").strip().lower()
+        if board not in ("all", "life", "work", "task", "public"):
+            return {"ok": False, "error": "invalid_scope"}
+        query_scope = "" if board == "all" else normalize_scope(board)
+        try:
+            threads = service.list_threads(
+                scope=query_scope, status="",
+                limit=max(1, min(int(limit or 20), 50)))
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {
+            "ok": True,
+            "scope": "all" if board == "all" else (
+                "work" if query_scope == "task" else "life"),
+            "threads": [
+                self._discussion_thread_view(agent_id, item)
+                for item in threads
+            ],
+        }
+
+    def _discussion_tool_read(
+        self, agent_id: str, thread_id: str, limit: int = 30,
+    ) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        thread = service.get_thread(str(thread_id or ""))
+        if thread is None:
+            return {"ok": False, "error": "thread_not_found"}
+        try:
+            posts = service.list_posts(
+                thread["thread_id"], after_seq=0,
+                limit=max(1, min(int(limit or 30), 100)))
+            rendered = service.render_thread(
+                thread["thread_id"], viewer=agent_id,
+                limit_posts=max(1, min(int(limit or 30), 100)))
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        member = service.get_member(thread["thread_id"], agent_id)
+        stats = service.post_stats(thread["thread_id"])
+        return {
+            "ok": True,
+            "thread": {**thread, **stats},
+            **stats,
+            "participant": bool(
+                member and str(member.get("state") or "") == "active"),
+            "members": service.list_members(thread["thread_id"]),
+            "posts": posts,
+            "rendered": rendered,
+        }
+
+    def _discussion_tool_create(
+        self, agent_id: str, title: str,
+    ) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        if agent_id not in self._agent_ids:
+            return {"ok": False, "error": "unknown_agent"}
+        try:
+            thread = service.create_life_thread(agent_id, title)
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "thread": self._discussion_thread_view(agent_id, thread),
+        }
+
+    def _discussion_tool_post(
+        self, agent_id: str, thread_id: str, content: str,
+        mentions: List[str],
+    ) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        if agent_id not in self._agent_ids:
+            return {"ok": False, "error": "unknown_agent"}
+        clean_mentions = [
+            str(item) for item in (mentions or []) if str(item or "").strip()
+        ]
+        unknown = [
+            item for item in clean_mentions if item not in self._agent_ids
+        ]
+        if unknown:
+            return {"ok": False, "error": f"unknown_agents: {unknown}"}
+        eligible = set(self._discussion_eligible_agents())
+        unavailable = [
+            item for item in clean_mentions
+            if item in self._agent_ids and item not in eligible
+        ]
+        if unavailable:
+            return {
+                "ok": False,
+                "error": f"agents_unavailable: {unavailable}",
+                "message": (
+                    "这些 Agent 已停用、归档或为 Front Agent，"
+                    "不能被 @ 提及参与讨论。可 @ 的 Agent："
+                    + ", ".join(sorted(eligible))
+                ),
+            }
+        thread = service.get_thread(str(thread_id or ""))
+        if thread is None:
+            return {"ok": False, "error": "thread_not_found"}
+        stats = service.post_stats(thread["thread_id"])
+        if stats["is_full"]:
+            return {
+                "ok": False,
+                "error": "thread_posts_full",
+                "message": (
+                    f"本主题帖子已达上限（{stats['post_count']}/"
+                    f"{stats['max_posts']}），不能再回帖；"
+                    "请改用 discussion_create 开新主题，或停止讨论。"),
+                **stats,
+            }
+        try:
+            post = service.post(
+                thread["thread_id"], agent_id, content,
+                mentions=clean_mentions)
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "post": post}
+
+    def _front_discussion_post(
+        self, agent_id: str, thread_id: str, content: str,
+        mentions: List[str],
+    ) -> Dict[str, Any]:
+        """Front 只能在生活区发帖/回帖；工作区任务讨论对 Front 只读。"""
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        thread = service.get_thread(str(thread_id or ""))
+        if thread is None:
+            return {"ok": False, "error": "thread_not_found"}
+        if board_of_thread(thread) != "life":
+            return {
+                "ok": False,
+                "error": "front_post_life_only",
+                "message": (
+                    "Front 只能查看工作区任务讨论，不能在生活区以外发帖或回帖。"),
+            }
+        return self._discussion_tool_post(
+            agent_id, thread_id, content, mentions)
+
+    # ------------------------------------------------------------
+    # Front 只读生活日志工具
+    # ------------------------------------------------------------
+    def _front_life_log_list(
+        self, *, date: str = "", agent_id: str = "all",
+        trigger: str = "all",
+    ) -> Dict[str, Any]:
+        try:
+            data = self.life_log(
+                date=date, agent_id=agent_id, trigger=trigger)
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        agents_out: List[Dict[str, Any]] = []
+        max_runs = 20
+        for item in data.get("agents") or []:
+            runs = sorted(
+                list(item.get("runs") or []),
+                key=lambda run: str(run.get("started_at") or ""),
+                reverse=True,
+            )
+            compact_runs = [
+                {
+                    "run_id": str(run.get("run_id") or ""),
+                    "started_at": str(run.get("started_at") or ""),
+                    "finished_at": str(run.get("finished_at") or ""),
+                    "trigger_kind": str(run.get("trigger_kind") or ""),
+                    "outcome": str(run.get("outcome") or ""),
+                    "action_summary": str(run.get("action_summary") or ""),
+                    "summary": str(run.get("summary") or ""),
+                    "errors": list(run.get("errors") or [])[:5],
+                    "warnings": list(run.get("warnings") or [])[:5],
+                    "tokens": int(run.get("tokens") or 0),
+                    "cost_ai": float(run.get("cost_ai") or 0.0),
+                }
+                for run in runs[:max_runs]
+            ]
+            agents_out.append({
+                "agent_id": str(item.get("agent_id") or ""),
+                "name": str(item.get("name") or ""),
+                "summary": dict(item.get("summary") or {}),
+                "runs": compact_runs,
+                "runs_total": len(runs),
+                "truncated": len(runs) > len(compact_runs),
+            })
+        return {
+            "ok": True,
+            "date": data.get("date"),
+            "timezone": data.get("timezone"),
+            "agent_id": data.get("agent_id"),
+            "trigger": data.get("trigger"),
+            "agents": agents_out,
+            "totals": dict(data.get("totals") or {}),
+        }
+
+    def _front_life_log_read(self, run_id: str) -> Dict[str, Any]:
+        key = str(run_id or "").strip()
+        if not key:
+            return {"ok": False, "error": "missing_run_id"}
+        try:
+            payload = self.life_log_detail(key)
+        except Exception as exc:                              # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+        activity = payload.get("activity") or {}
+        agent_names = {
+            aid: self._agent_name(aid) for aid in self._agent_ids
+        }
+        run = self._life_run_summary(
+            activity, agent_names=agent_names)
+        trace_out: List[Dict[str, Any]] = []
+        for item in (payload.get("trace") or [])[:40]:
+            if not isinstance(item, Mapping):
+                continue
+            kind = str(item.get("kind") or "")
+            entry: Dict[str, Any] = {
+                "seq": int(item.get("seq") or 0),
+                "kind": kind,
+            }
+            if kind == "llm":
+                entry.update({
+                    "content": clip_text(item.get("content"), 3000),
+                    "reasoning": clip_text(item.get("reasoning"), 1500),
+                    "tokens": int(item.get("tokens") or 0),
+                    "model": str(item.get("model") or ""),
+                    "provider": str(item.get("provider") or ""),
+                    "parsed": bool(item.get("parsed")),
+                    "error": str(item.get("error") or ""),
+                })
+            else:
+                entry.update({
+                    "type": str(item.get("type") or ""),
+                    "ok": bool(item.get("ok")),
+                    "error": str(item.get("error") or ""),
+                })
+                params = item.get("params")
+                if isinstance(params, Mapping) and params:
+                    entry["params"] = clip_text(
+                        json.dumps(params, ensure_ascii=False, default=str),
+                        1000)
+            trace_out.append(entry)
+        return {
+            "ok": True,
+            "run": run,
+            "trace": trace_out,
+            "trace_total": len(payload.get("trace") or []),
+        }
 
     def _ensure_task_discussion(self, task: Any) -> Optional[Dict[str, Any]]:
         service = self.discussion_service
@@ -6081,6 +6399,30 @@ class AIEOSController:
             return discussion_post(
                 agent_id, thread_id, content, mentions)
 
+        def discussion_list(
+            agent_id: str, limit: int = 20, scope: str = "all",
+        ) -> Dict[str, Any]:
+            return self._discussion_tool_list(
+                agent_id, limit=limit, scope=scope)
+
+        def discussion_read(
+            agent_id: str, thread_id: str, limit: int = 30,
+        ) -> Dict[str, Any]:
+            return self._discussion_tool_read(
+                agent_id, thread_id, limit=limit)
+
+        def discussion_post(
+            agent_id: str, thread_id: str, content: str,
+            mentions: List[str],
+        ) -> Dict[str, Any]:
+            return self._discussion_tool_post(
+                agent_id, thread_id, content, mentions)
+
+        def discussion_create(
+            agent_id: str, title: str,
+        ) -> Dict[str, Any]:
+            return self._discussion_tool_create(agent_id, title)
+
         # ---- 统一讨论区 / 参与者只读项目工具（供统一唤醒运行时使用） ----
         def discussion_context(agent_id: str) -> Dict[str, Any]:
             return self._discussion_context_for_agent(agent_id)
@@ -6089,176 +6431,6 @@ class AIEOSController:
             agent_id: str, updates: List[Dict[str, Any]],
         ) -> None:
             self._discussion_ack_for_agent(agent_id, updates)
-
-        def _discussion_thread_view(
-            agent_id: str, thread: Mapping[str, Any],
-        ) -> Dict[str, Any]:
-            service = self.discussion_service
-            board = board_of_thread(thread)
-            member = (
-                service.get_member(thread["thread_id"], agent_id)
-                if service is not None else None)
-            task_id = str(thread.get("task_id") or "")
-            task_status = ""
-            if board == "work" and task_id:
-                try:
-                    task = self.rt.tasks.get(task_id)
-                except Exception:                             # noqa: BLE001
-                    task = None
-                if task is not None:
-                    task_status = str(getattr(task, "status", "") or "")
-            stats = (
-                service.post_stats(thread["thread_id"])
-                if service is not None else {
-                    "post_count": 0, "max_posts": 0,
-                    "posts_remaining": 0, "is_full": False,
-                }
-            )
-            return {
-                "thread_id": thread.get("thread_id"),
-                "board": board,
-                "scope": normalize_scope(thread.get("scope")) or "life",
-                "task_id": task_id,
-                "task_status": task_status,
-                "title": thread.get("title"),
-                "owner_agent": thread.get("owner_agent"),
-                "status": thread.get("status"),
-                "can_post": (
-                    str(thread.get("status") or "") == "open"
-                    and not stats["is_full"]),
-                "epoch": int(thread.get("epoch") or 1),
-                "updated_at": thread.get("updated_at"),
-                "participant": bool(
-                    member and str(member.get("state") or "") == "active"),
-                "latest_seq": int(stats["post_count"]),
-                **stats,
-            }
-
-        def discussion_list(
-            agent_id: str, limit: int = 20, scope: str = "all",
-        ) -> Dict[str, Any]:
-            service = self.discussion_service
-            if service is None:
-                return {"ok": False, "error": "discussion_unavailable"}
-            board = str(scope or "all").strip().lower()
-            if board not in ("all", "life", "work", "task", "public"):
-                return {"ok": False, "error": "invalid_scope"}
-            query_scope = "" if board == "all" else normalize_scope(board)
-            try:
-                threads = service.list_threads(
-                    scope=query_scope, status="",
-                    limit=max(1, min(int(limit or 20), 50)))
-            except Exception as exc:                          # noqa: BLE001
-                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            return {
-                "ok": True,
-                "scope": "all" if board == "all" else (
-                    "work" if query_scope == "task" else "life"),
-                "threads": [
-                    _discussion_thread_view(agent_id, item)
-                    for item in threads
-                ],
-            }
-
-        def discussion_read(
-            agent_id: str, thread_id: str, limit: int = 30,
-        ) -> Dict[str, Any]:
-            service = self.discussion_service
-            if service is None:
-                return {"ok": False, "error": "discussion_unavailable"}
-            thread = service.get_thread(str(thread_id or ""))
-            if thread is None:
-                return {"ok": False, "error": "thread_not_found"}
-            try:
-                posts = service.list_posts(
-                    thread["thread_id"], after_seq=0,
-                    limit=max(1, min(int(limit or 30), 100)))
-                rendered = service.render_thread(
-                    thread["thread_id"], viewer=agent_id,
-                    limit_posts=max(1, min(int(limit or 30), 100)))
-            except Exception as exc:                          # noqa: BLE001
-                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            member = service.get_member(thread["thread_id"], agent_id)
-            stats = service.post_stats(thread["thread_id"])
-            return {
-                "ok": True,
-                "thread": {**thread, **stats},
-                **stats,
-                "participant": bool(
-                    member and str(member.get("state") or "") == "active"),
-                "members": service.list_members(thread["thread_id"]),
-                "posts": posts,
-                "rendered": rendered,
-            }
-
-        def discussion_post(
-            agent_id: str, thread_id: str, content: str,
-            mentions: List[str],
-        ) -> Dict[str, Any]:
-            service = self.discussion_service
-            if service is None:
-                return {"ok": False, "error": "discussion_unavailable"}
-            if agent_id not in self._agent_ids:
-                return {"ok": False, "error": "unknown_agent"}
-            clean_mentions = [
-                str(item) for item in (mentions or []) if str(item or "").strip()
-            ]
-            unknown = [
-                item for item in clean_mentions if item not in self._agent_ids
-            ]
-            if unknown:
-                return {"ok": False, "error": f"unknown_agents: {unknown}"}
-            eligible = set(self._discussion_eligible_agents())
-            unavailable = [
-                item for item in clean_mentions
-                if item in self._agent_ids and item not in eligible
-            ]
-            if unavailable:
-                return {
-                    "ok": False,
-                    "error": f"agents_unavailable: {unavailable}",
-                    "message": (
-                        "这些 Agent 已停用、归档或为 Front Agent，"
-                        "不能被 @ 提及参与讨论。可 @ 的 Agent："
-                        + ", ".join(sorted(eligible))
-                    ),
-                }
-            thread = service.get_thread(str(thread_id or ""))
-            if thread is None:
-                return {"ok": False, "error": "thread_not_found"}
-            stats = service.post_stats(thread["thread_id"])
-            if stats["is_full"]:
-                return {
-                    "ok": False,
-                    "error": "thread_posts_full",
-                    "message": (
-                        f"本主题帖子已达上限（{stats['post_count']}/"
-                        f"{stats['max_posts']}），不能再回帖；"
-                        "请改用 discussion_create 开新主题，或停止讨论。"),
-                    **stats,
-                }
-            try:
-                post = service.post(
-                    thread["thread_id"], agent_id, content,
-                    mentions=clean_mentions)
-            except Exception as exc:                          # noqa: BLE001
-                return {"ok": False, "error": str(exc)}
-            return {"ok": True, "post": post}
-
-        def discussion_create(
-            agent_id: str, title: str,
-        ) -> Dict[str, Any]:
-            service = self.discussion_service
-            if service is None:
-                return {"ok": False, "error": "discussion_unavailable"}
-            if agent_id not in self._agent_ids:
-                return {"ok": False, "error": "unknown_agent"}
-            try:
-                thread = service.create_life_thread(agent_id, title)
-            except Exception as exc:                          # noqa: BLE001
-                return {"ok": False, "error": str(exc)}
-            return {"ok": True, "thread": _discussion_thread_view(
-                agent_id, thread)}
 
         def discussion_wake_set(
             agent_id: str, thread_id: str, delay_seconds: Any = None,

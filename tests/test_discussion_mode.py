@@ -1553,3 +1553,104 @@ def test_malformed_outbox_json_is_skipped_and_wait_still_applies(tmp_path):
     assert [post["content"] for post in posts] == ["合法帖子"]
     assert posts[0]["mentions"] == ["agent_c"]
     db.close()
+
+
+def test_controller_front_posts_life_discussion_and_cannot_write_work(tmp_path):
+    """Front：生活区可建主题/回帖；工作区任务讨论只读。"""
+    db = create_memory_database()
+    task, workdir = _task(db, tmp_path, task_id="task_front_ro")
+    service = _service(db)
+    work_thread = service.ensure_task_thread(
+        task.task_id, "agent_b", "工作区只读")
+    agent_a = _ThinkAgent("小艾", [])
+    agent_a.has_brain = True
+    agents = {
+        "agent_a": agent_a,
+        "agent_b": SimpleNamespace(name="小博", has_brain=True),
+    }
+    runtime = SimpleNamespace(
+        directory=_Directory(["agent_a", "agent_b"]),
+        economy=SimpleNamespace(agent=lambda aid: agents.get(aid), db=db),
+        tasks=TaskStore(db),
+        communication=None,
+    )
+    controller = AIEOSController(
+        runtime, front_agent="agent_a",
+        discussion_service=service,
+        task_root=tmp_path / "tasks",
+    )
+    try:
+        calls = []
+
+        def think(prompt, **kwargs):
+            calls.append(prompt)
+            if len(calls) == 1:
+                return json.dumps({"actions": [{
+                    "type": "discussion_create",
+                    "parameters": {"title": "Front 的生活区主题"}}]})
+            if len(calls) == 2:
+                thread_id = service.list_threads(
+                    scope="life", limit=10)[0]["thread_id"]
+                return json.dumps({"actions": [{
+                    "type": "discussion_post",
+                    "parameters": {
+                        "thread_id": thread_id,
+                        "content": "来自 Front 的帖子",
+                        "mentions": [],
+                    }}]})
+            return json.dumps({
+                "intent": "direct_reply", "reply": "已发布到生活区"})
+
+        agent_a.think = think
+        front = controller._front_runtime()
+        assert front is not None
+        assert {
+            "discussion_list", "discussion_read",
+            "discussion_create", "discussion_post",
+        } <= set(front.action_types)
+        turn = front.decide_turn("帮我在生活区发个帖子")
+        assert turn.decisions[0].intent == "direct_reply"
+
+        threads = service.list_threads(scope="life", limit=10)
+        assert len(threads) == 1
+        assert threads[0]["owner_agent"] == "agent_a"
+        posts = service.list_posts(threads[0]["thread_id"])
+        assert len(posts) == 1
+        assert posts[0]["author_agent"] == "agent_a"
+        assert posts[0]["content"] == "来自 Front 的帖子"
+        assert [t.task_id for t in controller.rt.tasks.list_tasks(limit=50)] == [
+            task.task_id]
+
+        # 工作区任务讨论：Front 可以读，但不能回帖。
+        read = controller._discussion_tool_read(
+            "agent_a", work_thread["thread_id"])
+        assert read["ok"] is True
+        assert read["thread"]["board"] == "work"
+
+        denied_calls = []
+
+        def think_work(prompt, **kwargs):
+            denied_calls.append(prompt)
+            if len(denied_calls) == 1:
+                return json.dumps({"actions": [{
+                    "type": "discussion_post",
+                    "parameters": {
+                        "thread_id": work_thread["thread_id"],
+                        "content": "Front 不能在工作区回帖",
+                    }}]})
+            return json.dumps({
+                "intent": "direct_reply",
+                "reply": "工作区任务讨论只读，不能回帖"})
+
+        agent_a.think = think_work
+        front = controller._front_runtime()
+        assert front is not None
+        turn = front.decide_turn("帮我在任务讨论里回一句")
+        assert turn.decisions[0].intent == "direct_reply"
+        assert "front_post_life_only" in denied_calls[1]
+        assert service.list_posts(work_thread["thread_id"]) == []
+        assert service.get_member(
+            work_thread["thread_id"], "agent_a") is None
+    finally:
+        controller.close()
+        db.close()
