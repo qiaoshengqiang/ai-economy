@@ -616,3 +616,78 @@ def test_discussion_alarm_skipped_busy_is_retried_not_completed(db):
     dispatcher.register("agent_b", handler)
     service._dispatch(ordinary)
     assert store.get(ordinary.alarm_id).status == "COMPLETED"
+
+
+def test_recurring_alarm_keeps_firing_after_first_round(tmp_path):
+    """周期闹钟在异步执行完成后必须继续触发，而不是只触发第一次。"""
+    import time
+
+    from storage.database import Database
+    from services.wake_pool import WakePool
+
+    db = Database(tmp_path / "alarm_recurring.db")
+    db.connect()
+    db.initialize()
+    store = AlarmStore(db)
+    dispatcher = WakeupDispatcher()
+    pool = WakePool(max_concurrency=2)
+
+    class _SlowHandler:
+        def __init__(self) -> None:
+            self.count = 0
+
+        def can_wake(self, _agent_id: str) -> bool:
+            return True
+
+        def wake(self, _event) -> WakeupResult:
+            self.count += 1
+            time.sleep(0.15)
+            return WakeupResult(outcome="no_notify", summary="ok")
+
+    handlers = {}
+    for agent_id in ("agent_a", "agent_b"):
+        handler = _SlowHandler()
+        handlers[agent_id] = handler
+        dispatcher.register(agent_id, handler)
+    service = AlarmService(
+        store,
+        dispatcher,
+        min_interval_seconds=1,
+        coordinator=pool,
+    )
+    for agent_id in ("agent_a", "agent_b"):
+        store.create(
+            agent_id=agent_id,
+            reason="cycle",
+            instruction="cycle",
+            task_ids=[],
+            schedule_kind="every",
+            interval_seconds=1,
+            next_fire_at=utc_now_iso(),
+            kind="life_cycle",
+        )
+
+    service.start()
+    try:
+        def _finished() -> bool:
+            if not all(item.count >= 2 for item in handlers.values()):
+                return False
+            return all(
+                store.list_for_agent(agent_id)[0].fire_count >= 2
+                for agent_id in ("agent_a", "agent_b"))
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if _finished():
+                break
+            time.sleep(0.05)
+        assert _finished(), {
+            aid: item.count for aid, item in handlers.items()}
+        for agent_id in ("agent_a", "agent_b"):
+            alarm = store.list_for_agent(agent_id)[0]
+            assert alarm.status == "ACTIVE"
+            assert alarm.fire_count >= 2
+    finally:
+        service.stop()
+        pool.shutdown(wait=False)
+        db.close()

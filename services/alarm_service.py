@@ -608,6 +608,10 @@ class AlarmService:
             fire_count=fired,
             last_error="" if final_status != "COMPLETED" else "completed",
         )
+        # 唤醒调度循环：执行期间该闹钟是 RUNNING，调度线程可能在
+        # `_wake.wait(None)` 上等待（没有其他 ACTIVE 闹钟）。重排后必须
+        # 主动 signal，否则下一次到期永远不会被 claim。
+        self._signal()
 
 
 __all__ = [
