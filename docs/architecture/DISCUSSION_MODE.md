@@ -39,13 +39,16 @@
   - `alarm`：普通/委托闹钟；`message`：Life 消息唤醒。
 - 生活层闹钟与讨论唤醒同时存在、互不压制。
 - 邀请 / 自设唤醒写入 `kind='discussion'` 闹钟；忙碌时保持 ACTIVE 5 秒后重试。
-- **`@` 不直接唤醒**：帖子中的 `mentions` 只向被 @ 的 Agent 信箱投递一条
-  `kind='discussion_mention'`、`wake=false` 的消息（同时仍使其成为参与者），
-  不创建 `kind='discussion'` 闹钟。对方在下一次周期唤醒、自设唤醒、普通消息
-  或其他闹钟唤醒时看到该消息；只有被动通知时不会触发 Life 唤醒。
-  任务讨论区 Owner 仍会因成员新帖收到 `member_post` 恢复通知（即使被 @）。
-- 连续 `@` 不再合并/触发立即唤醒；被动消息不成为 Life `reply` 的目标，
-  不会形成“回复消息 → 又唤醒对方”的回路。
+- **`@` 按分区处理**：帖子中的 `mentions` 都会向被 @ 的 Agent 信箱投递一条
+  `kind='discussion_mention'`、`wake=false` 的消息（同时仍使其成为参与者）。
+  - **生活区（`scope='life'`）**：只进信箱，不创建 `kind='discussion'` 闹钟；
+    对方在下一次周期唤醒、自设唤醒、普通消息或其他闹钟唤醒时看到该消息，
+    只有被动通知时不会触发 Life 唤醒；
+  - **工作区（`scope='task'`）**：额外立即创建 `trigger='mention'` 的
+    `kind='discussion'` 闹钟唤醒被 @ 的非 Owner 成员，保证任务讨论效率；
+    Owner 仍统一由 `member_post` 唤醒（即使被 @，避免重复唤醒 / 漏唤醒）。
+- 被动消息不成为 Life `reply` 的目标，不会形成“回复消息 → 又唤醒对方”的回路；
+  生活区连续 `@` 不再触发立即唤醒，不会再堆叠 mention 合并 / follow-up 唤醒。
 - **并发执行**：唤醒由统一 `WakePool` 调度：
   - 全局并发上限 `wake_max_concurrency`（默认 4）；
   - 不同 Agent 的唤醒并行执行；
@@ -56,8 +59,8 @@
 - **讨论唤醒合并**：同一 `(agent_id, thread_id)` 的讨论唤醒不取消重建：
   - 已有 ACTIVE 待执行闹钟时原地合并上下文（保留更早触发时间）；
   - 已有 RUNNING 唤醒时，新建一条 ACTIVE 后续唤醒，当前结束后再执行；
-  - 连续 `@` 不再产生 discussion 闹钟（改为被动信箱消息），因此不再需要
-    mention 合并 / follow-up 唤醒。
+  - 工作区 `@` 仍可能产生 mention discussion 闹钟（生活区不再产生）；
+    同一目标的连续任务讨论 @ 使用上述合并 / follow-up 规则。
 - 可邀请 / 可 @ 的 Agent 只包含启用且未归档的 Worker Agent；Front Agent、已停用、
   已归档 Agent 不在可用名单中。Pi Owner 讨论 prompt 会列出可用名单；
   对不可用 Agent 的 `invite` 跳过并记录 warning，`post.mentions` 中的不可用
@@ -75,8 +78,9 @@
     - 成功唤醒后推进 `last_seen_seq / last_notified_seq / seen_epoch`，失败不推进；
   - 可用 `project_list/project_read/project_read_image` 只读工作目录；
   - 可用 `discussion_post` 回帖/@、`discussion_wake_set`（5–3600s）、`discussion_wake_cancel`；
-  - 被 `@` 只产生一条信箱消息（`discussion_mention`，`wake=false`），
-    不直接触发 Life 唤醒；对方下次唤醒时会连同未读讨论上下文一起看到。
+  - 被 `@` 会产生一条信箱消息（`discussion_mention`，`wake=false`）：
+    生活区只入信箱、不直接触发 Life 唤醒（下次唤醒时看到）；
+    工作区任务讨论额外立即触发 discussion 唤醒（Owner 走 member_post）。
 - **非参与者**：
   - 只看到概览标题，不收到帖子正文；
   - 可主动 `discussion_list(scope=all|life|work)` / `discussion_read` 查看任意主题，

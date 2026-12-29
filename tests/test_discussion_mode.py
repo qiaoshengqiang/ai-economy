@@ -410,9 +410,7 @@ def test_controller_discussion_wake_invite_self_wake_and_interrupt(tmp_path, mon
         assert alarms[0].context["thread_id"] == thread["thread_id"]
         assert alarms[0].context["trigger"] == "invite"
 
-        # @ 非成员 → 自动成为参与者，但不再创建 mention 立即唤醒；
-        # 提及改为进入对方信箱（测试 runtime 没有 communication，投递失败但
-        # 不产生 discussion alarm）。
+        # 任务讨论区 @ 非成员 → 自动成为参与者 + 信箱消息 + 立即讨论唤醒
         service.post(thread["thread_id"], "agent_b", "@小迪 来看看",
                      mentions=["agent_d"])
         member = service.get_member(thread["thread_id"], "agent_d")
@@ -420,7 +418,7 @@ def test_controller_discussion_wake_invite_self_wake_and_interrupt(tmp_path, mon
         assert int(member["recap_pending"]) == 1
         alarms_d = [a for a in controller.alarm_service.store.list_for_agent("agent_d")
                     if a.kind == "discussion"]
-        assert alarms_d == []
+        assert len(alarms_d) == 1 and alarms_d[0].context["trigger"] == "mention"
 
         # 参与者自设下次讨论唤醒：复用 agent_alarms
         result = service.schedule_self_wake(
@@ -1367,11 +1365,38 @@ def test_controller_eligible_agents_and_pi_prompt_exclude_disabled_and_front(tmp
         db.close()
 
 
-def test_discussion_mention_emits_inbox_event_not_wake(tmp_path):
+def test_life_discussion_mention_emits_inbox_event_not_wake(tmp_path):
+    db = create_memory_database()
+    service = _service(db)
+    thread = service.create_life_thread("agent_b", "生活区提及只进信箱")
+    wakes = []
+    mentions = []
+    service.bind_wake_hooks(
+        scheduler=lambda event: wakes.append(dict(event)) or {"ok": True},
+        mention_inbox=lambda event: mentions.append(dict(event)) or {"ok": True},
+    )
+
+    post = service.post(
+        thread["thread_id"], "agent_b", "@小迪 来聊天", mentions=["agent_d"])
+
+    assert wakes == []
+    assert len(mentions) == 1
+    event = mentions[0]
+    assert event["agent_id"] == "agent_d"
+    assert event["thread_id"] == thread["thread_id"]
+    assert event["post_id"] == post["post_id"]
+    assert event["seq"] == post["seq"]
+    assert event["scope"] == "life"
+    assert event["author_agent"] == "agent_b"
+    assert "来聊天" in event["content"]
+    db.close()
+
+
+def test_task_discussion_mention_emits_inbox_and_immediate_wake(tmp_path):
     db = create_memory_database()
     task, _workdir = _task(db, tmp_path, task_id="task_mention_inbox")
     service = _service(db)
-    thread = service.ensure_task_thread(task.task_id, "agent_b", "提及进信箱")
+    thread = service.ensure_task_thread(task.task_id, "agent_b", "工作区提及")
     wakes = []
     mentions = []
     service.bind_wake_hooks(
@@ -1382,22 +1407,21 @@ def test_discussion_mention_emits_inbox_event_not_wake(tmp_path):
     post = service.post(
         thread["thread_id"], "agent_b", "@小迪 第一轮", mentions=["agent_d"])
 
-    assert not [item for item in wakes if item.get("trigger") == "mention"]
-    assert len(mentions) == 1
-    event = mentions[0]
-    assert event["agent_id"] == "agent_d"
-    assert event["thread_id"] == thread["thread_id"]
-    assert event["post_id"] == post["post_id"]
-    assert event["seq"] == post["seq"]
-    assert event["scope"] == "task"
-    assert event["author_agent"] == "agent_b"
-    assert "第一轮" in event["content"]
+    mention_wakes = [item for item in wakes if item.get("trigger") == "mention"]
+    assert len(mention_wakes) == 1
+    assert mention_wakes[0]["agent_id"] == "agent_d"
+    assert mention_wakes[0]["seq"] == post["seq"]
+    assert len(mentions) == 1 and mentions[0]["agent_id"] == "agent_d"
+    assert mentions[0]["scope"] == "task"
 
-    # 任务讨论区 Owner 即使被 @ 也仍要收到成员新帖通知，避免等待 Task 停住。
+    # 任务讨论区 Owner 被 @ 时只走 member_post 唤醒（不重复发 mention 唤醒），
+    # 但信箱事件仍然生成；避免等待讨论的 Task 停住或重复唤醒。
+    before = len(wakes)
     service.post(thread["thread_id"], "agent_d", "@小博 回你",
                  mentions=["agent_b"])
-    owner_wakes = [item for item in wakes if item.get("trigger") == "member_post"]
-    assert owner_wakes and owner_wakes[-1]["agent_id"] == "agent_b"
+    new_wakes = wakes[before:]
+    assert [item["trigger"] for item in new_wakes] == ["member_post"]
+    assert new_wakes[0]["agent_id"] == "agent_b"
     assert any(item["agent_id"] == "agent_b" for item in mentions)
     db.close()
 
@@ -1458,13 +1482,32 @@ def test_controller_mention_sends_passive_inbox_message(tmp_path):
         assert payload["seq"] == result["post"]["seq"]
         assert payload["scope"] == "life"
 
-        # @ 不创建 discussion 立即唤醒。
+        # 生活区 @ 不创建 discussion 立即唤醒。
         alarms = [
             alarm for alarm in controller.alarm_service.store.list_for_agent(
                 "agent_c", include_inactive=True)
             if alarm.kind == "discussion"
         ]
         assert alarms == []
+
+        # 工作区任务讨论 @：仍然投递信箱消息，并额外立即创建 discussion 唤醒。
+        task, _ = _task(db, tmp_path, task_id="task_mention_ctrl")
+        task_thread = service.ensure_task_thread(
+            task.task_id, "agent_b", "任务讨论提及")
+        task_post = controller._life_tools().discussion_post(
+            "agent_b", task_thread["thread_id"], "任务里 @ 你", ["agent_c"])
+        assert task_post["ok"] is True
+        assert len(comm.sent) == 2
+        assert comm.sent[1]["payload"]["wake"] is False
+        assert comm.sent[1]["payload"]["scope"] == "task"
+        task_alarms = [
+            alarm for alarm in controller.alarm_service.store.list_for_agent(
+                "agent_c", include_inactive=True)
+            if alarm.kind == "discussion"
+            and alarm.context.get("thread_id") == task_thread["thread_id"]
+        ]
+        assert len(task_alarms) == 1
+        assert task_alarms[0].context["trigger"] == "mention"
     finally:
         controller.close()
         db.close()

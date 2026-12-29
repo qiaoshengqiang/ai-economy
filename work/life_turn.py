@@ -965,7 +965,8 @@ class LifeTurnRuntime:
             "你可以用 discussion_list(scope=all|life|work) / discussion_read 主动查看任何讨论区"
             "（未参与的不自动推送正文，但主动查看是允许的），"
             "用 discussion_post 回帖（回帖或 @ 即成为参与者），"
-            "被 @ 只会作为消息进入对方信箱、不会直接唤醒对方；"
+            "被 @ 会作为消息进入对方信箱：生活区只入信箱、不直接唤醒；"
+            "工作区任务讨论还会立即触发 discussion 唤醒以保证协作效率；"
             "用 discussion_create 在生活区创建新主题，"
             "用 discussion_wake_set 设置下次讨论唤醒、discussion_wake_cancel 取消；"
             "参与者可用 project_list/project_read/project_read_image 只读查看该任务工作目录。"
@@ -1124,7 +1125,8 @@ class LifeTurnRuntime:
                 "",
                 "写动作边界：",
                 "- discussion_post：任何开放讨论区都可回帖；回帖或被 @ 后自动成为参与者。"
-                "@ 会向对方信箱投递一条消息（不直接唤醒；对方下次唤醒时处理）。",
+                "@ 会向对方信箱投递一条消息：生活区不直接唤醒（对方下次唤醒时处理）；"
+                "工作区任务讨论额外立即创建 discussion 唤醒。",
                 "- discussion_create：只能在生活区创建新主题。",
                 "- discussion_wake_set：仅活跃参与者，且任务讨论区 open 时可用；"
                 "任务 paused/closed 后会被拒绝。",

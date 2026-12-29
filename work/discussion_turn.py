@@ -174,7 +174,7 @@ class DiscussionTurnRuntime:
             "如果不需要参与：",
             '{"no_reply":true,"reason":"..."}',
             f"- 最多 {MAX_READ_ACTIONS} 次只读查看；不要重复读取同一文件。",
-            "- 你在 mentions 里显式写出的 Agent 会收到一条信箱消息（不直接唤醒，对方下次唤醒时处理）。",
+            "- 你在 mentions 里显式写出的 Agent 会收到一条信箱消息；工作区任务讨论还会立即触发 discussion 唤醒。",
         ])
         return "\n".join(lines)
 

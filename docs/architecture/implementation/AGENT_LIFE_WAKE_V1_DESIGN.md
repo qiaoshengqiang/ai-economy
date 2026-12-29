@@ -69,8 +69,9 @@ Balance    ≠ Mint          余额可转出 ≠ 可以给自己充值 / 铸币
 规则：
 
 - 只处理普通对话消息（`TEXT/INFO/NOTE/QUESTION/REQUEST`）；
-- `payload.wake=false` 的被动消息（如讨论区 @ 通知）不触发消息唤醒，
-  只在其他唤醒（周期 / 闹钟 / 普通消息）时一并呈现并消费；
+- `payload.wake=false` 的被动消息（如生活区讨论 @ 通知）不触发消息唤醒，
+  只在其他唤醒（周期 / 闹钟 / 普通消息）时一并呈现并消费；工作区任务讨论
+  的 @ 由 DiscussionService 额外创建 discussion 闹钟立即唤醒；
 - 跳过 `system` / `human_gateway` 等系统发送者；
 - Agent 忙（WORKING）时**不打断**，消息留在 Inbox，空闲后再唤醒；
 - 同一 Agent 短时间多条消息合并成一次 Life Turn；

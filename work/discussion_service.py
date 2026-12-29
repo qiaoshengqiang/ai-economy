@@ -6,7 +6,8 @@
     · 帖子只是 Agent 发言（Agent 观点），不是系统事实；
     · 只有 Owner 能邀请 / 关闭任务讨论区；开放讨论区任何 Agent 可查看/回帖；
     · 任何 Agent 回帖即自动成为参与者；@ 会使其成为参与者，并把提及
-      作为消息投递到对方信箱（不直接唤醒）；
+      作为消息投递到对方信箱；生活区只进信箱不唤醒，工作区任务讨论
+      额外立即创建 discussion 唤醒；
     · 唤醒不轮询：通过绑定的 scheduler 写入统一 agent_alarms(kind='discussion')；
     · 任务中断时讨论区 paused（历史可读，禁止发帖/@/设置唤醒），完成时 closed。
 
@@ -725,13 +726,24 @@ class DiscussionService:
         )
         post = _post_dict(row)
 
-        # 显式 @：只作为消息进入对方信箱，不直接唤醒。
+        # 显式 @：先作为消息进入对方信箱（不通过 message 路线重复唤醒）。
+        # · 生活区：只进信箱，被动等待下次周期/其他唤醒时处理；
+        # · 工作区（任务讨论）：额外立即创建 discussion 唤醒，保证协作效率；
+        #   Owner 的立即通知统一走下面的 member_post 分支，避免重复唤醒。
         for item in clean_mentions:
             if item == author:
                 continue
             self._emit_mention_inbox(item, thread, post, actor=author)
+            if scope == "task" and item != owner:
+                self._emit_wake(
+                    item, thread, trigger="mention", actor=author, seq=seq,
+                    reason=f"{author} 在任务讨论区 @ 了你",
+                    instruction=(
+                        "有人在工作区任务讨论区 @ 了你：查看未读讨论内容，"
+                        "按需要回帖/@ 其他 Agent，或决定下次唤醒时间。"),
+                )
         # 任务讨论区里，成员新帖仍通知 Owner（即使 Owner 被 @，也
-        # 不能只靠已取消的 mention 唤醒，否则等待讨论的 Task 会停住）。
+        # 统一走这里，避免等待讨论的 Task 停住）。
         if scope == "task" and owner and owner != author:
             self._emit_wake(
                 owner, thread, trigger="member_post", actor=author, seq=seq,

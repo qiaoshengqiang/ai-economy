@@ -9,6 +9,11 @@
 > **Agent Runtime 在 Life 唤醒 / Work 检查点 / Pi phase 开始真正取走消息**。
 > 引擎切换不再改变消息存放位置。
 >
+> **被动消息（`payload.wake=false`）**：讨论区 `@` 通知写为被动消息。
+> 生活区只进信箱、不触发唤醒；工作区任务讨论由 `DiscussionService`
+> 额外创建 `trigger='mention'` 的 `discussion` 闹钟立即唤醒非 Owner 成员，
+> 醒来时通过 `_alarm_plan(include_passive=True)` 一并消费该信箱消息。
+>
 > Phase 0（边界 / flag / legacy cutover）、Phase 1（持久化 Inbox Core /
 > 统计 / API）、Phase 2（Pi 持久 Inbox）、Phase 3（Front Inbox-first）
 > 与 Phase 4（内置引擎入队 / checkpoint）已实现；

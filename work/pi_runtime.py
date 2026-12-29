@@ -710,7 +710,7 @@ thread_id: {self.discussion_thread_id}
 - 邀请成员：{{"action":"invite","agent_id":"agent_c","role_id":"frontend_engineer"}}
 - 发帖：{{"action":"post","content":"...","mentions":["agent_c"]}}
   只有 mentions 里显式写出的成员会收到信箱消息（Owner 自己除外，Owner 总能收到回复）；
-  @ 不直接唤醒对方，对方下次唤醒时处理。
+  任务讨论区里的 @ 还会立即触发 discussion 唤醒以推进工作讨论。
   每个主题帖子数有上限；若讨论区上下文显示「已满 / 不能再回帖」，不要再写 post，
   改为继续工作或写 wait / close。
 - 等待回复：{{"action":"wait"}}
