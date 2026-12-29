@@ -40,6 +40,16 @@
     return node;
   }
 
+  function sortRunsNewestFirst(runs) {
+    return (runs || []).slice().sort((a, b) => {
+      const aTime = new Date(a && a.started_at || 0).getTime();
+      const bTime = new Date(b && b.started_at || 0).getTime();
+      if (aTime !== bTime) return bTime - aTime;
+      return String(b && b.run_id || "").localeCompare(
+        String(a && a.run_id || ""));
+    });
+  }
+
   function timeText(value) {
     const text = String(value || "");
     if (!text) return "—";
@@ -499,7 +509,7 @@
       const section = block("section", "life-log-agent");
       section.appendChild(block("div", "section-title",
         `${agent.name || agent.agent_id}（${agent.agent_id}） · ${summaryLine(agent.summary)}`));
-      (agent.runs || []).forEach((run) => {
+      sortRunsNewestFirst(agent.runs).forEach((run) => {
         const row = block("div", "life-log-run" + (selectedRun === run.run_id ? " active" : ""));
         row.tabIndex = 0;
         row.setAttribute("role", "button");

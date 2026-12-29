@@ -336,3 +336,17 @@ def test_life_log_ui_and_forum_entries_are_linked():
     assert "flex: 1 1 auto" in messages_block
     assert "min-height: 0" in messages_block
     assert "overflow-y: auto" in messages_block
+
+    # 回归：讨论区主题行是 <button>，必须显式暗色背景与正文色，
+    # 否则会落回浏览器默认浅色背景 + 浅色字。
+    row_block = css.split(".forum-thread-row {", 1)[1].split("}", 1)[0]
+    assert "background: var(--panel-2)" in row_block
+    assert "color: var(--text)" in row_block
+    post_block = css.split(".forum-post {", 1)[1].split("}", 1)[0]
+    assert "color: var(--text)" in post_block
+    assert ".forum-post-body { white-space: pre-wrap; color: var(--text); }" in css
+
+    # 回归：生活日志按 started_at 倒序显示，最新在最上面。
+    assert "function sortRunsNewestFirst(runs)" in log_js
+    assert "sortRunsNewestFirst(agent.runs)" in log_js
+    assert "bTime - aTime" in log_js
