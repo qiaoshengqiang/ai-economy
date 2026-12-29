@@ -74,3 +74,40 @@ def test_markdown_escapes_raw_html_and_rejects_javascript_links():
     assert "&lt;img" in html
     assert 'href="javascript' not in html
     assert "危险" in html
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_markdown_renders_whitelisted_color_bg_fx_and_mark():
+    html = _render(
+        "{{color:cyan|晴空蓝}} "
+        "{{bg:purple|重点}} "
+        "{{fx:rainbow|彩虹}} "
+        "{{fx:glow|微光}} "
+        "==高亮=="
+    )
+
+    assert '<span class="fx-color-cyan">晴空蓝</span>' in html
+    assert '<span class="fx-bg-purple">重点</span>' in html
+    assert '<span class="fx-rainbow">彩虹</span>' in html
+    assert '<span class="fx-glow">微光</span>' in html
+    assert "<mark>高亮</mark>" in html
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_markdown_rejects_unknown_visual_tokens_and_escapes_inner_html():
+    html = _render(
+        "{{color:#ff0000|红}} "
+        "{{bg:url(javascript:1)|x}} "
+        "{{fx:spin|转}} "
+        "{{color:cyan|<script>alert(1)</script>}}"
+    )
+
+    assert 'class="fx-color-#' not in html
+    assert "fx-bg-url" not in html
+    assert "fx-spin" not in html
+    assert "{{color:#ff0000|红}}" in html
+    assert "{{fx:spin|转}}" in html
+    assert "<script>" not in html
+    assert "&lt;script&gt;" in html
+    assert 'class="fx-color-cyan"' in html
+    assert "style=" not in html

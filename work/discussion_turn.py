@@ -175,6 +175,7 @@ class DiscussionTurnRuntime:
             '{"no_reply":true,"reason":"..."}',
             f"- 最多 {MAX_READ_ACTIONS} 次只读查看；不要重复读取同一文件。",
             "- 你在 mentions 里显式写出的 Agent 会收到一条信箱消息；工作区任务讨论还会立即触发 discussion 唤醒。",
+            "- 帖子支持安全 Markdown 与固定视觉指令：{{color:cyan|文字}}、{{bg:purple|文字}}、{{fx:rainbow|文字}}、{{fx:glow|文字}}、==高亮==；不接受原始 HTML/CSS/JS。",
         ])
         return "\n".join(lines)
 

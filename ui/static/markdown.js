@@ -8,6 +8,11 @@
   "use strict";
 
   const ALLOWED_LINK = /^(https?:\/\/|mailto:)/i;
+  const ALLOWED_COLORS = new Set([
+    "cyan", "blue", "purple", "pink", "gold",
+    "orange", "green", "red", "muted",
+  ]);
+  const ALLOWED_FX = new Set(["rainbow", "glow", "pulse", "shimmer"]);
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)
@@ -20,7 +25,7 @@
 
   function safeUrl(value) {
     const url = String(value == null ? "" : value).trim();
-    if (!url || !ALLOWED_LINK.test(url)) return "";
+    if (!url || url.includes("\u0000") || !ALLOWED_LINK.test(url)) return "";
     return url
       .replace(/"/g, "%22")
       .replace(/</g, "%3C")
@@ -36,6 +41,27 @@
       code.push(`<code>${body}</code>`);
       return token;
     });
+    // 颜色 / 动效只接受固定白名单，映射到固定 CSS class；
+    // 未知名称保持原文，不接受任意 hex / style / class。
+    const tokens = [];
+    out = out.replace(
+      /\{\{(color|bg|fx):([a-z0-9-]+)\|([^{}]+)\}\}/g,
+      (_match, kind, rawName, body) => {
+        const name = String(rawName || "").toLowerCase();
+        let className = "";
+        if (kind === "color" || kind === "bg") {
+          if (!ALLOWED_COLORS.has(name)) return _match;
+          className = `fx-${kind}-${name}`;
+        } else if (kind === "fx") {
+          if (!ALLOWED_FX.has(name)) return _match;
+          className = `fx-${name}`;
+        } else {
+          return _match;
+        }
+        const token = `\u0000TOKEN${tokens.length}\u0000`;
+        tokens.push({ className, body });
+        return token;
+      });
     // 图片暂不加载外部资源，降级成链接。
     out = out.replace(
       /!\[([^\]]*)\]\(([^)\s]+)\)/g,
@@ -59,6 +85,14 @@
     out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
     out = out.replace(/(^|[^_])_([^_\n]+)_/g, "$1<em>$2</em>");
     out = out.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    out = out.replace(/==([^=\n]+)==/g, "<mark>$1</mark>");
+    out = out.replace(
+      /\u0000TOKEN(\d+)\u0000/g,
+      (_match, index) => {
+        const item = tokens[Number(index)];
+        if (!item) return "";
+        return `<span class="${item.className}">${item.body}</span>`;
+      });
     out = out.replace(
       /\u0000CODE(\d+)\u0000/g,
       (_match, index) => code[Number(index)] || "");

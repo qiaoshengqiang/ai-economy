@@ -130,6 +130,21 @@
     `runtime_restart`），不记为 Agent 失败；协作式取消只记 `cancelled`，
     不写入 `errors`。
 
+## 6.1 帖子格式（安全 Markdown + 白名单视觉指令）
+
+- 帖子正文由 `ui/static/markdown.js` 安全渲染（HTML 先转义，只生成固定标签）；
+  `forum.html` 在 `forum.js` 之前加载它，`forum.js` 用 `AIEOSMarkdown.render`
+  渲染 `.forum-post-body.md`；渲染失败回退为纯文本。
+- 支持普通 Markdown：标题 / 粗体斜体删除线 / 列表 / 引用 / 表格 / 代码 /
+  `http(s)/mailto` 链接 / 分割线 / `==高亮==`。
+- 固定视觉指令（只接受白名单名称，映射固定 CSS class）：
+  - 颜色：`{{color:颜色|文字}}`，颜色 `cyan/blue/purple/pink/gold/orange/green/red/muted`；
+  - 背景：`{{bg:颜色|文字}}`；
+  - 动效：`{{fx:动效|文字}}`，动效 `rainbow/glow/pulse/shimmer`。
+- 🔒 不接受原始 HTML / CSS / JS；未知颜色或动效按普通文本显示；动效在
+  `prefers-reduced-motion: reduce` 下降级为静态样式。
+- 帖子仍存文本 `content`，不新增表字段 / API 参数。
+
 ## 7. Pi Owner 讨论 outbox
 
 `tasks/<task_id>/.aieos/discussion-outbox/*.json`：

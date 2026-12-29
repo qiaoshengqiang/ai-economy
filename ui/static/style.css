@@ -2868,6 +2868,155 @@ details.advanced .setting-row:first-of-type { padding-top: 8px; }
 }
 .forum-post-meta { color: var(--muted); font-size: 11.5px; margin-bottom: 4px; }
 .forum-post-body { white-space: pre-wrap; color: var(--text); }
+.forum-post-body.md { white-space: normal; word-break: break-word; }
+.forum-post-body.md > :first-child { margin-top: 0; }
+.forum-post-body.md > :last-child { margin-bottom: 0; }
+.forum-post-body.md h1,
+.forum-post-body.md h2,
+.forum-post-body.md h3,
+.forum-post-body.md h4,
+.forum-post-body.md h5,
+.forum-post-body.md h6 {
+  margin: 10px 0 6px;
+  line-height: 1.3;
+  font-weight: 650;
+}
+.forum-post-body.md h1 { font-size: 17px; }
+.forum-post-body.md h2 { font-size: 16px; }
+.forum-post-body.md h3 { font-size: 15px; }
+.forum-post-body.md h4,
+.forum-post-body.md h5,
+.forum-post-body.md h6 { font-size: 14px; }
+.forum-post-body.md p { margin: 6px 0; }
+.forum-post-body.md ul,
+.forum-post-body.md ol { margin: 6px 0; padding-left: 20px; }
+.forum-post-body.md li { margin: 2px 0; }
+.forum-post-body.md blockquote {
+  margin: 7px 0;
+  padding-left: 10px;
+  border-left: 2px solid rgba(159, 140, 255, .55);
+  color: var(--muted);
+}
+.forum-post-body.md hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 9px 0;
+}
+.forum-post-body.md a {
+  color: #7fe4ff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.forum-post-body.md code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .28);
+  font: 11.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.forum-post-body.md pre.md-code {
+  margin: 7px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(120, 170, 210, .14);
+  background: #07111c;
+  overflow-x: auto;
+  white-space: pre;
+}
+.forum-post-body.md pre.md-code code {
+  padding: 0;
+  background: transparent;
+  font-size: 11.5px;
+}
+.forum-post-body.md table.md-table {
+  width: 100%;
+  margin: 8px 0;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.forum-post-body.md table.md-table th,
+.forum-post-body.md table.md-table td {
+  padding: 4px 7px;
+  border: 1px solid rgba(120, 170, 210, .18);
+  vertical-align: top;
+}
+.forum-post-body.md table.md-table th {
+  background: rgba(94, 224, 255, .08);
+  font-weight: 600;
+}
+.forum-post-body.md .md-left { text-align: left; }
+.forum-post-body.md .md-center { text-align: center; }
+.forum-post-body.md .md-right { text-align: right; }
+
+/* 讨论区安全颜色 / 动效白名单（不开放任意 CSS） */
+.forum-post-body.md mark {
+  background: rgba(255, 200, 87, .26);
+  color: #ffe9a8;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.fx-color-cyan { color: #7fe4ff; }
+.fx-color-blue { color: #7db4ff; }
+.fx-color-purple { color: #c6a8ff; }
+.fx-color-pink { color: #ff9bd2; }
+.fx-color-gold { color: #ffd36e; }
+.fx-color-orange { color: #ffb07a; }
+.fx-color-green { color: #7fe8a8; }
+.fx-color-red { color: #ff8f9e; }
+.fx-color-muted { color: var(--muted); }
+.fx-bg-cyan { background: rgba(94, 224, 255, .16); }
+.fx-bg-blue { background: rgba(125, 180, 255, .18); }
+.fx-bg-purple { background: rgba(159, 140, 255, .20); }
+.fx-bg-pink { background: rgba(255, 155, 210, .18); }
+.fx-bg-gold { background: rgba(255, 211, 110, .18); }
+.fx-bg-orange { background: rgba(255, 176, 122, .18); }
+.fx-bg-green { background: rgba(127, 232, 168, .16); }
+.fx-bg-red { background: rgba(255, 143, 158, .18); }
+.fx-bg-muted { background: rgba(139, 155, 176, .20); }
+.fx-bg-cyan, .fx-bg-blue, .fx-bg-purple, .fx-bg-pink,
+.fx-bg-gold, .fx-bg-orange, .fx-bg-green, .fx-bg-red,
+.fx-bg-muted {
+  border-radius: 4px;
+  padding: 0 3px;
+}
+.fx-rainbow {
+  background: linear-gradient(90deg, #5ee0ff, #9f8cff, #ff8fd8, #ffd36e, #7fe8a8, #5ee0ff);
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: fx-rainbow-flow 4s linear infinite;
+}
+.fx-glow { animation: fx-glow 2.4s ease-in-out infinite; }
+.fx-pulse { display: inline-block; animation: fx-pulse 1.8s ease-in-out infinite; }
+.fx-shimmer {
+  background: linear-gradient(90deg, #7fe4ff, #ffffff, #c6a8ff, #7fe4ff);
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: fx-shimmer-flow 3s linear infinite;
+}
+@keyframes fx-rainbow-flow { to { background-position: 220% center; } }
+@keyframes fx-shimmer-flow { to { background-position: 220% center; } }
+@keyframes fx-glow {
+  0%, 100% { text-shadow: 0 0 2px rgba(94, 224, 255, .25); }
+  50% { text-shadow: 0 0 10px rgba(94, 224, 255, .75); }
+}
+@keyframes fx-pulse {
+  0%, 100% { opacity: 1; transform: translateY(0); }
+  50% { opacity: .78; transform: translateY(-1px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fx-rainbow, .fx-shimmer {
+    animation: none;
+    background: none;
+    color: #7fe4ff;
+    -webkit-text-fill-color: currentColor;
+  }
+  .fx-glow, .fx-pulse { animation: none; }
+}
 .life-log-layout {
   flex: 1 1 auto;
   min-height: 0;

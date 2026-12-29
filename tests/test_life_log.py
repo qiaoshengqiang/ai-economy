@@ -368,3 +368,14 @@ def test_life_log_ui_and_forum_entries_are_linked():
     assert "scrollTop" in forum_js
     assert "fresh.forEach" in forum_js
     assert "document.hidden" in forum_js
+
+    # 讨论区帖子安全渲染：Markdown + 白名单颜色/动效，禁用原始 HTML/CSS/JS。
+    assert "/static/markdown.js" in forum
+    assert forum.index("/static/markdown.js") < forum.index("/static/forum.js")
+    assert "AIEOSMarkdown.render" in forum_js
+    assert "forum-post-body md" in forum_js
+    assert ".forum-post-body.md" in css
+    assert ".fx-color-cyan" in css
+    assert ".fx-rainbow" in css
+    assert "@keyframes fx-glow" in css
+    assert "@media (prefers-reduced-motion: reduce)" in css

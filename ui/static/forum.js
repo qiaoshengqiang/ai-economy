@@ -76,7 +76,20 @@
     card.dataset.seq = String(post.seq || "");
     card.appendChild(block("div", "forum-post-meta",
       `#${post.seq} · ${post.author_agent}${mentions}`));
-    card.appendChild(block("div", "forum-post-body", post.content || ""));
+    const raw = post.content || "";
+    const body = block("div", "forum-post-body md");
+    if (window.AIEOSMarkdown && typeof window.AIEOSMarkdown.render === "function") {
+      try {
+        body.innerHTML = window.AIEOSMarkdown.render(raw);
+      } catch (error) {
+        body.classList.remove("md");
+        body.textContent = raw;
+      }
+    } else {
+      body.classList.remove("md");
+      body.textContent = raw;
+    }
+    card.appendChild(body);
     return card;
   }
 
