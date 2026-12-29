@@ -350,3 +350,21 @@ def test_life_log_ui_and_forum_entries_are_linked():
     assert "function sortRunsNewestFirst(runs)" in log_js
     assert "sortRunsNewestFirst(agent.runs)" in log_js
     assert "bTime - aTime" in log_js
+
+    # 讨论区两栏布局：左侧主题列表、右侧详情；新帖增量追加不打断查看。
+    assert "forum-layout" in forum and "forum-body" in forum
+    assert "forum-detail-head" in forum
+    assert 'class="panel forum-list-panel"' in forum
+    assert 'class="panel forum-detail-panel"' in forum
+    body_block = css.split(".forum-body {", 1)[1].split("}", 1)[0]
+    assert "display: flex" in body_block
+    assert "overflow: hidden" in body_block
+    assert ".forum-list-scroll {" in css
+    assert ".forum-detail {" in css
+    detail_block = css.split(".forum-detail {", 1)[1].split("}", 1)[0]
+    assert "overflow-y: auto" in detail_block
+    assert ".forum-body { flex-direction: column; }" in css
+    assert "lastSeq" in forum_js
+    assert "scrollTop" in forum_js
+    assert "fresh.forEach" in forum_js
+    assert "document.hidden" in forum_js
