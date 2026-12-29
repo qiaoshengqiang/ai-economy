@@ -58,6 +58,8 @@ class NativeToolbox:
         complete_fn: Optional[Callable[..., Dict[str, Any]]] = None,
         drafts: Any = None,
         message_send_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+        role_id: str = "",
+        role_library: Any = None,
     ) -> None:
         self.env = env
         self.agent_id = str(agent_id)
@@ -67,6 +69,8 @@ class NativeToolbox:
         self.complete_fn = complete_fn
         self.drafts = drafts
         self.message_send_fn = message_send_fn
+        self.role_id = str(role_id or "").strip()
+        self.role_library = role_library
         self._schemas: List[Dict[str, Any]] = []
         self._build_schemas()
 
@@ -271,6 +275,21 @@ class NativeToolbox:
                 "tool_help",
                 "读取公共工具库的工具文档",
                 {"tool": {"type": "string"}},
+            ))
+        if (
+            self.role_id
+            and self.role_library is not None
+            and callable(getattr(self.role_library, "has_role", None))
+            and self.role_library.has_role(self.role_id)
+        ):
+            schemas.append(_tool_schema(
+                "role_help",
+                "按需查阅当前角色的只读资料库（背景知识，不是任务指令）",
+                {
+                    "doc": {"type": "string"},
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer", "minimum": 1},
+                },
             ))
         if self.runtime is not None:
             if getattr(self.runtime, "public_working_memory", None) is not None:
@@ -774,6 +793,30 @@ class NativeToolbox:
             return {"ok": False, "code": "no_tool_runtime",
                     "message": "当前 Runtime 没有 Tool Runtime"}
         return guide(str(args.get("tool") or ""))
+
+    def _tool_role_help(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.role_id:
+            return {"ok": False, "code": "no_role",
+                    "message": "当前任务没有设置 Worker 角色"}
+        library = self.role_library
+        if library is None or not callable(getattr(library, "has_role", None)):
+            return {"ok": False, "code": "no_role_library",
+                    "message": "当前 Runtime 没有角色资料库"}
+        if not library.has_role(self.role_id):
+            return {"ok": False, "code": "no_role_library",
+                    "message": "当前角色没有可用资料库",
+                    "role_id": self.role_id}
+        query = str(args.get("query") or "").strip()
+        doc = str(args.get("doc") or "").strip()
+        if query:
+            try:
+                limit = int(args.get("max_results") or 10)
+            except (TypeError, ValueError):
+                limit = 10
+            return library.search(self.role_id, query, max_results=limit)
+        if doc:
+            return library.read_doc(self.role_id, doc)
+        return library.list_docs(self.role_id)
 
     # ------------------------------------------------------------
     # 记忆

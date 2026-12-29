@@ -126,6 +126,7 @@ Pi 工作模式：autonomous（推荐）或 discussion
 | Front：`autonomous` / `relay` / `set_mode` / `interrupt` / `follow_up` / `message_send` / 讨论区 / 只读生活日志 | `CURRENT` |
 | Web Search / Fetch | `CURRENT` |
 | 私有 / 公开记忆、Front 跨对话记忆、记忆面板 | `CURRENT` |
+| 专家角色资料库（`resources/public/roles` · Builtin `role_help` / Pi 只读快照） | `CURRENT` |
 | Front ↔ Worker 通信 / Inbox / 收件箱 | `CURRENT`（统一 Agent Inbox） |
 | Work 期 Agent 间消息（内置 `message_send` / Pi outbox） | `CURRENT` |
 | UI：紧凑 Agent 列表 / 模式 / 计时 / 动画 / 设置页 / Markdown 回复 / 讨论区两栏 / 生活日志 | `CURRENT` |

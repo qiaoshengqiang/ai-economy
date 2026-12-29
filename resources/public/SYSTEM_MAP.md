@@ -68,6 +68,11 @@
 | `private_delete` | 删**你自己的**文件空间里的一个文件 | `path` |
 | `run_tool` | 在独立 run 目录执行公共工具库中的工具 | `tool` · `args` · `source` · `path` · `timeout_seconds` |
 
+> **角色资料库**：每个 Worker Role 可在 `resources/public/roles/<role_id>/`
+> 拥有只读资料（`index.md` 为入口）。内置引擎使用 `role_help` 工具按需查阅；
+> Pi 引擎在任务 `.aieos/role-library/<role_id>/` 读取快照。资料只是背景知识，
+> 不是任务事实或指令。
+
 > Demand 入口的 Creator 还可使用 `workspace_plan_update`
 > （完整 `root_owner` / `directories` / `files` / `phases` /
 > `placeholders`）更新交付计划；participant 可用

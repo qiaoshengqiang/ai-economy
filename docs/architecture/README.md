@@ -47,6 +47,7 @@
 | [OUTPUT_COMMIT.md](OUTPUT_COMMIT.md) | 短 | **已移除（`REMOVED`）**：历史 Output Commit 设计 | 仅查历史时 |
 | [PROJECT_WORKDIR.md](PROJECT_WORKDIR.md) | 短 | **工作目录模型（简化版 `CURRENT`）**：默认 workspace/ 或用户选择目录 | 做工作目录 / 目录锁时 |
 | [DISCUSSION_MODE.md](DISCUSSION_MODE.md) | 中 | **讨论模式：生活区 / 工作区 + 安全 Markdown + @ 唤醒 + Front 权限**（`CURRENT`） | 做讨论模式 / 唤醒 / 帖子渲染时 |
+| [ROLE_LIBRARY.md](ROLE_LIBRARY.md) | 短 | **专家角色资料库：只读资料、按需查阅、来源与维护约定**（`CURRENT`） | 给角色补充资料 / 调整查询方式时 |
 | [PLATFORM_COMPATIBILITY.md](PLATFORM_COMPATIBILITY.md) | 中 | **平台支持矩阵 · PlatformAdapter 适配指南 · Windows 待办**（POSIX `CURRENT` / Windows `DESIGNED`） | 做 Windows / WSL 移植时 |
 | [PROMPT_WRITING_GUIDELINES.md](PROMPT_WRITING_GUIDELINES.md) | 短 | **Prompt 编写约定 · 事实边界优先 · 硬边界 / 软启发 · 变更流程**（`CURRENT`） | 写 / 改任何注入 LLM 的 prompt 时 |
 | [PROMPT_SPECIFICATION.md](PROMPT_SPECIFICATION.md) | 中 | **Prompt 编写注意点 · 分层 / 动作参数 / 正向约束 · 避免返工**（`DRAFT`，待确认） | 写 / 改 prompt，或设计新动作说明时 |
@@ -98,7 +99,7 @@ ADR            ← 单个决策的历史与理由（中）
 |---|---|
 | **版本** | **`v0.3.0`**（当前状态见 [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md)） |
 | **阶段** | Agent Core V1 · Tool Runtime V1 · 统一工作目录 · Pi Work（autonomous / discussion）· Builtin Native Tool Calling · 讨论区（生活区 / 工作区）· 统一 Agent Inbox 已实现 |
-| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6012 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
+| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6044 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
 | **协议** | v1 |
 | **Memory 四层** | **Layer 1 `CURRENT`** · **Layer 2 `CURRENT`** · Layer 3/4 `FUTURE`（见 AGENTS.md §4） |
 | **Task Workspace** | `TaskWorkspaceRef` 仍是纯引用；**Workspace Core v1 已实现**（资源树 / 锁 / 版本，ADR-0029） |

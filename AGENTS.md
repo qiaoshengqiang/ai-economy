@@ -29,7 +29,7 @@
 | | |
 |---|---|
 | **阶段** | **`v0.3.0`** · Workspace Core V1 已冻结 · Agent Core V1 · Tool Runtime V1 · Vision V1 · Demand Entry V1 · 统一工作目录 · 讨论区（生活区 / 工作区）· Builtin Native Tool Calling · 统一 Agent Inbox · 观察实验 |
-| **测试基线** | 以 `./dev.sh test` 当前输出为准（最近：**6012 passed, 2 skipped, 30 deselected**；7 项既有配置 / 模型 profile 基线失败） |
+| **测试基线** | 以 `./dev.sh test` 当前输出为准（最近：**6044 passed, 2 skipped, 30 deselected**；7 项既有配置 / 模型 profile 基线失败） |
 | **协议版本** | `protocol_version = "1"` |
 | **命令数** | 25（`./dev.sh` 查看全部） |
 | **数据库表** | **36** |

@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "roles": {
+    "generalist": {
+      "name": "通用执行者",
+      "description": "没有明确专业归类时使用；先理解任务，再选择合适工具完成。",
+      "docs": [
+        {
+          "path": "workflow.md",
+          "title": "工作流程与验证清单"
+        },
+        {
+          "path": "references.md",
+          "title": "系统资料与工具索引"
+        }
+      ]
+    },
+    "frontend_engineer": {
+      "name": "前端工程师",
+      "description": "网页、交互界面、响应式布局、浏览器兼容与可访问性。",
+      "docs": [
+        {
+          "path": "checklist.md",
+          "title": "前端交付与可访问性检查清单"
+        },
+        {
+          "path": "patterns.md",
+          "title": "界面实现与调试模式"
+        },
+        {
+          "path": "references.md",
+          "title": "前端权威来源"
+        }
+      ]
+    },
+    "game_developer": {
+      "name": "游戏开发者",
+      "description": "小游戏、Canvas/WebGL、输入控制、碰撞、计分和可玩性。",
+      "docs": [
+        {
+          "path": "core-loop.md",
+          "title": "核心循环与可玩性检查清单"
+        },
+        {
+          "path": "simulation-and-ai.md",
+          "title": "模拟、状态机与生态平衡方法"
+        },
+        {
+          "path": "references.md",
+          "title": "游戏与模拟权威来源"
+        }
+      ]
+    },
+    "backend_engineer": {
+      "name": "后端工程师",
+      "description": "服务、API、数据处理、错误处理和自动化测试。",
+      "docs": [
+        {
+          "path": "api-and-data.md",
+          "title": "API、数据与并发检查清单"
+        },
+        {
+          "path": "testing-and-ops.md",
+          "title": "测试、可观测性与运维模式"
+        },
+        {
+          "path": "references.md",
+          "title": "后端权威来源"
+        }
+      ]
+    },
+    "researcher": {
+      "name": "研究员",
+      "description": "资料检索、对比、证据整理和结构化结论。",
+      "docs": [
+        {
+          "path": "method.md",
+          "title": "研究问题与来源评估方法"
+        },
+        {
+          "path": "evidence-and-writing.md",
+          "title": "证据记录、引用与结论表达"
+        },
+        {
+          "path": "references.md",
+          "title": "研究与证据权威来源"
+        }
+      ]
+    },
+    "writer": {
+      "name": "写作者",
+      "description": "长文、说明、文案、结构化和面向读者的表达。",
+      "docs": [
+        {
+          "path": "structure.md",
+          "title": "受众、目的与文档结构"
+        },
+        {
+          "path": "style-zh.md",
+          "title": "中文表达与格式规范要点"
+        },
+        {
+          "path": "editing-checklist.md",
+          "title": "成稿编辑检查清单"
+        },
+        {
+          "path": "references.md",
+          "title": "写作权威来源"
+        }
+      ]
+    },
+    "qa_verifier": {
+      "name": "质量验证者",
+      "description": "复现、测试矩阵、缺陷定位和证据记录。",
+      "docs": [
+        {
+          "path": "test-strategy.md",
+          "title": "风险驱动测试与验收策略"
+        },
+        {
+          "path": "bug-report.md",
+          "title": "缺陷复现与报告模板"
+        },
+        {
+          "path": "references.md",
+          "title": "测试与质量权威来源"
+        }
+      ]
+    },
+    "teacher": {
+      "name": "老师",
+      "description": "处理中小学学科类问题。",
+      "docs": [
+        {
+          "path": "pedagogy.md",
+          "title": "讲解、提问与反馈方法"
+        },
+        {
+          "path": "lesson-design.md",
+          "title": "课程设计与学习检查"
+        },
+        {
+          "path": "references.md",
+          "title": "教学与课程标准来源"
+        }
+      ]
+    }
+  }
+}
