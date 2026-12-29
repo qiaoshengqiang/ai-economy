@@ -158,6 +158,26 @@ def _failure_detail(
     }
 
 
+def round_summary_text(round_data: Any) -> str:
+    """从 round 的 segments 派生摘要：最后一个有文本内容的 segment。
+
+    round 本身不再保存重复的 ``summary`` 字段；checkpoint、inspect 等
+    需要摘要的调用方统一通过这里读取。
+    """
+    if not isinstance(round_data, dict):
+        return ""
+    segments = round_data.get("segments") or []
+    if not isinstance(segments, list):
+        return ""
+    for segment in reversed(segments):
+        if not isinstance(segment, dict):
+            continue
+        content = str(segment.get("content") or "").strip()
+        if content:
+            return content
+    return ""
+
+
 def checkpoint_from_rounds(
     task_id: str,
     rounds: List[Dict[str, Any]],
@@ -188,7 +208,7 @@ def checkpoint_from_rounds(
 
     summary = ""
     for item in reversed(rounds):
-        summary = str(item.get("summary") or "").strip()
+        summary = round_summary_text(item)
         if summary:
             break
     failures: List[Dict[str, Any]] = []

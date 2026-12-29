@@ -6,7 +6,8 @@ Work run checkpoint：跨 run 的事实快照
 
     · 失败扫描跨轮，不只看最后一轮；
     · `run_tool` 的 ActionResult.success=True 但工具非零退出也算失败；
-    · 总结取最近一条非空轮次总结；
+    · 总结取最后一条有文本的 segment 内容；
+    · round 本身不再保存重复的 summary 字段；
     · render 把失败轮次和原因写给下一次 resume。
 """
 
@@ -15,15 +16,17 @@ from __future__ import annotations
 from work.checkpoint import checkpoint_from_rounds
 
 
-def _round(number, *, summary="", actions=(), results=()):
+def _round(number, *, content="", actions=(), results=()):
+    segment = {
+        "actions": list(actions),
+        "results": list(results),
+    }
+    if content:
+        segment["content"] = content
     return {
         "round": number,
         "run_id": "run_before",
-        "summary": summary,
-        "segments": [{
-            "actions": list(actions),
-            "results": list(results),
-        }],
+        "segments": [segment],
     }
 
 
@@ -54,7 +57,7 @@ def test_failures_are_collected_across_rounds():
         ),
         _round(
             2,
-            summary="继续读文件，没有执行工具。",
+            content="继续读文件，没有执行工具。",
             actions=[{
                 "action_type": "workspace_read",
                 "parameters": {"path": "src/app.js"},
@@ -81,13 +84,30 @@ def test_failures_are_collected_across_rounds():
 
 def test_summary_skips_empty_last_round():
     rounds = [
-        _round(1, summary="真正的总结"),
-        _round(2, summary=""),
+        _round(1, content="真正的总结"),
+        _round(2),
     ]
 
     checkpoint = checkpoint_from_rounds("task_x", rounds)
 
     assert checkpoint.summary == "真正的总结"
+    assert "summary" not in rounds[0]
+
+
+def test_summary_uses_last_text_segment_in_round():
+    rounds = [{
+        "round": 1,
+        "run_id": "run_before",
+        "segments": [
+            {"content": "先读代码", "actions": [], "results": []},
+            {"content": "最后给出结论", "actions": [], "results": []},
+            {"content": "", "actions": [], "results": []},
+        ],
+    }]
+
+    checkpoint = checkpoint_from_rounds("task_x", rounds)
+
+    assert checkpoint.summary == "最后给出结论"
 
 
 def test_direct_action_failure_is_kept():
@@ -125,7 +145,7 @@ def test_only_latest_run_failures_are_kept():
         }],
     )
     old["run_id"] = "run_old"
-    new = _round(1, summary="new run")
+    new = _round(1, content="new run")
     new["run_id"] = "run_new"
 
     checkpoint = checkpoint_from_rounds("task_x", [old, new])

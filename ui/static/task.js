@@ -530,6 +530,11 @@
     const latency = formatDuration(seg.latency_ms);
     if (latency) head.appendChild(badge(latency));
     if (seg.finish_reason) head.appendChild(badge(seg.finish_reason));
+    if (seg.status === "streaming") {
+      head.appendChild(badge("streaming", "warn"));
+    } else if (seg.status === "error" && !seg.error) {
+      head.appendChild(badge("error", "bad"));
+    }
     if (seg.error) head.appendChild(badge("error", "bad"));
     if (seg.truncated) head.appendChild(badge("truncated", "warn"));
     phase.appendChild(head);
@@ -646,30 +651,17 @@
 
     const blocks = [];
     (round.segments || []).forEach((seg, index) => {
-      const key = `seg:${index}`;
+      const rawId = seg && (seg.segment_id != null
+        ? seg.segment_id : seg.id);
+      const idPart = rawId !== undefined && rawId !== null &&
+        String(rawId) !== "" ? String(rawId) : String(index);
+      const key = `seg:${idPart}`;
       blocks.push({
         key,
         signature: JSON.stringify(seg),
         build: () => renderSegment(seg, `${roundKey}|${key}`),
       });
     });
-    const hasSummarySegment = (round.segments || []).some(
-      (seg) => seg.phase === "summary");
-    if (round.summary && !hasSummarySegment) {
-      const key = "summary";
-      blocks.push({
-        key,
-        signature: JSON.stringify({ phase: "summary", text: round.summary }),
-        build: () => {
-          const phase = el("div", "phase summary");
-          phase.dataset.viewAnchor = `phase:${roundKey}|${key}`;
-          phase.appendChild(el("div", "phase-head", "summary"));
-          phase.appendChild(pre(
-            round.summary, "", `${roundKey}|${key}|summary`));
-          return phase;
-        },
-      });
-    }
 
     const desiredKeys = new Set(blocks.map((item) => item.key));
     for (const [key, node] of Array.from(state.segmentNodes.entries())) {

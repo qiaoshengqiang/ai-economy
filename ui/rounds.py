@@ -4,12 +4,15 @@
 
     runs/ui/rounds/<task_id>.json
     [
-      {"round": 1, "segments": [...], "summary": "...", ...},
+      {"round": 1, "segments": [...], ...},
       ...
     ]
 
-🔒 只保存 Work run 已经产生的事实：模型原文、动作、结果、总结。
+🔒 只保存 Work run 已经产生的事实：模型原文、动作、结果。
    不重新生成、不推断、不改写。
+   segments 是唯一正文来源；round 不保存重复的 summary 字段，
+   checkpoint 摘要由 `work.checkpoint.round_summary_text()` 从
+   最后一个有文本的 segment 派生。
 """
 
 from __future__ import annotations

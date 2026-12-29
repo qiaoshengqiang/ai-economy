@@ -1446,8 +1446,8 @@ def test_controller_checkpoint_roundtrip(tmp_path):
     log.append("task_cp", {
         "round": 1,
         "run_id": "run_before",
-        "summary": "已写完 index.html；Playwright 仍失败。",
         "segments": [{
+            "content": "已写完 index.html；Playwright 仍失败。",
             "actions": [{
                 "action_type": "run_tool",
                 "parameters": {"path": "tests/app.spec.js"},
@@ -2731,6 +2731,22 @@ def test_task_detail_js_patches_incrementally_and_folds_new_rounds():
     assert ": false;" in js
 
 
+def test_task_detail_js_uses_segments_only_with_stable_keys():
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parent.parent
+          / "ui" / "static" / "task.js").read_text(encoding="utf-8")
+    # 不再从 round.summary 合成重复的 summary phase；segments 是唯一正文来源。
+    assert "hasSummarySegment" not in js
+    assert "round.summary" not in js
+    assert "phase summary" not in js
+    # 为流式更新预留稳定 segment key 与状态展示。
+    assert "seg.segment_id" in js
+    assert "seg.id" in js
+    assert "String(index)" in js
+    assert 'seg.status === "streaming"' in js
+
+
 def test_front_inspect_includes_task_workspace_path(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -2760,6 +2776,39 @@ def test_front_inspect_includes_task_workspace_path(monkeypatch, tmp_path):
         controller.close()
 
     assert facts["task"]["workspace_path"] == str(fake_dir.workdir)
+
+
+def test_front_inspect_derives_round_summary_from_segments(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    runtime = SimpleNamespace(
+        directory=_Directory(["agent_a", "agent_b"]),
+        economy=SimpleNamespace(
+            agent=lambda aid: SimpleNamespace(has_brain=True)),
+        tasks=SimpleNamespace(list_tasks=lambda limit=50: []),
+    )
+    controller = AIEOSController(runtime, front_agent="agent_a")
+    monkeypatch.setattr(
+        controller, "task_detail",
+        lambda task_id: {
+            "task": {"task_id": task_id, "status": "COMPLETED"},
+            "job": {},
+            "rounds": [{
+                "round": 1,
+                "tokens": 5,
+                "segments": [
+                    {"content": "先查看文件", "actions": [], "results": []},
+                    {"content": "最终输出", "actions": [], "results": []},
+                ],
+            }],
+            "workspace_files": [], "llm": {},
+        })
+    try:
+        facts = controller._front_inspect_facts("task_x")
+    finally:
+        controller.close()
+
+    assert facts["rounds"][0]["summary"] == "最终输出"
 
 
 def test_workdir_api_and_selector_html(server):

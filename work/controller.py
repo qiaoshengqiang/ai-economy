@@ -68,6 +68,7 @@ from communication.inbox_runtime import InboxConsumer
 from work.availability import AgentAvailability
 from work.checkpoint import (
     RunCheckpoint, checkpoint_from_rounds, dumps as checkpoint_dumps,
+    round_summary_text,
 )
 from work.comm_bridge import run_coro
 from work.drafts import TaskDraftStore
@@ -3797,7 +3798,7 @@ class AIEOSController:
                 "status_before": item.get("status_before"),
                 "status_after": item.get("status_after"),
                 "tokens": item.get("tokens"),
-                "summary": str(item.get("summary") or "")[:800],
+                "summary": round_summary_text(item)[:800],
             })
         files = []
         for item in (detail.get("workspace_files") or [])[:30]:
@@ -6063,7 +6064,8 @@ class AIEOSController:
                     "phase": item.get("phase"),
                     "tokens": item.get("tokens"),
                     "latency_ms": item.get("latency_ms"),
-                    "summary": clip_text(item.get("summary"), 600),
+                    "summary": clip_text(
+                        round_summary_text(item), 600),
                     "errors": errors[:3],
                 })
             checkpoint_data: Any = None

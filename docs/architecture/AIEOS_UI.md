@@ -228,7 +228,11 @@ Finalizer（WorkLifecycle 完成 / round log / 续跑信息）
   关闭后都不设总时限），并统一处理取消 / 超时 / 工具错误；
 - Agent 收件箱在每次模型调用前作为 checkpoint 注入；
 - round log 记录每轮模型输出、reasoning、tool_calls 与工具结果，任务详情页
-  仍按 round / segment 展示。
+  仍按 round / segment 展示；
+- **round 不再保存重复的 `summary` 字段**：`segments[]` 是唯一正文来源，
+  checkpoint / inspect 摘要由 `work.checkpoint.round_summary_text()` 从最后
+  一个有文本的 segment 派生；segment 预留稳定 `segment_id` 与 `status`
+  （`streaming` / `done` / `error`）以兼容后续 LLM 流式输出。
 
 ---
 
@@ -323,7 +327,8 @@ GET  /api/health
   否则 1.2s / 2s 的整页重绘会清掉手动选择；
 - 复制按钮容器不拦截文字选择，只有按钮本身可点击；
 - 每轮 round / phase 明细（模型输出、reasoning、工具调用与结果）已落盘；
-  完整 system prompt / 原始 HTTP response 仍未保存；
+  round 不保存重复 summary，任务详情页只渲染 segments；完整 system prompt /
+  原始 HTTP response 仍未保存；
 - Front 收到 `artifacts` 时优先返回任务 `workdir` 的绝对路径；
   仅旧任务没有 `workdir` 时回退导出到 `runs/exports/<task_id>/`；
 - 工具用法通过 `tool_help` 自查，文档源在

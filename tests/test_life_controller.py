@@ -236,8 +236,9 @@ def test_life_tools_read_own_task_and_memory(db, tmp_path):
         _task_directory=lambda _task: directory,
         _rounds=lambda _tid: [{
             "round": 1, "phase": "autonomous", "tokens": 10,
-            "latency_ms": 100, "summary": "recon done",
-            "segments": [{"error": "Body Timeout"}],
+            "latency_ms": 100,
+            "segments": [{
+                "content": "recon done", "error": "Body Timeout"}],
         }],
         _read_checkpoint=lambda _tid: None,
         _is_live=lambda _tid: False,
@@ -255,6 +256,7 @@ def test_life_tools_read_own_task_and_memory(db, tmp_path):
     assert inspected["workspace"]["work_state"]["last_error"] == (
         "Body Timeout")
     assert inspected["rounds"][0]["errors"] == ["Body Timeout"]
+    assert inspected["rounds"][0]["summary"] == "recon done"
     assert tools.task_inspect("agent_x", task.task_id)["ok"] is False
 
     files = tools.task_files("agent_c", task.task_id)

@@ -1744,7 +1744,6 @@ thread_id: {self.discussion_thread_id}
                     "phase": phase,
                     "status_before": self.task.status,
                     "status_after": self.task.status,
-                    "summary": "",
                     "tokens": 0,
                     "latency_ms": 0.0,
                     "segments": [],
@@ -1790,6 +1789,9 @@ thread_id: {self.discussion_thread_id}
                 elif isinstance(content, str):
                     text = content
                 segment = {
+                    "segment_id": (
+                        f"seg-{len(current['segments']) + 1}"),
+                    "status": "done",
                     "phase": "work",
                     "content": text,
                     "model_reasoning": thinking,
@@ -1807,7 +1809,6 @@ thread_id: {self.discussion_thread_id}
                 }
                 current["segments"].append(segment)
                 current["tokens"] += int(usage.get("totalTokens") or 0)
-                current["summary"] = text.strip() or current["summary"]
             elif kind == "tool_execution_end":
                 if current is None:
                     continue
@@ -1835,6 +1836,9 @@ thread_id: {self.discussion_thread_id}
                            if current["segments"] else None)
                 if segment is None:
                     segment = {
+                        "segment_id": (
+                            f"seg-{len(current['segments']) + 1}"),
+                        "status": "done",
                         "phase": "work", "content": "",
                         "model_reasoning": "", "tool_calls": [],
                         "tool_calls_source": "pi", "decision": None,
@@ -1852,8 +1856,6 @@ thread_id: {self.discussion_thread_id}
                 started = current.pop("_started", 0.0) or 0.0
                 current["latency_ms"] = round(
                     max(0.0, (received - started) * 1000.0), 1)
-                current["summary"] = current["summary"] or (
-                    f"Pi turn {current['round']}")
                 current = None
         return rounds
 

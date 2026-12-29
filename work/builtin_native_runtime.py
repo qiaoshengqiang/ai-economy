@@ -231,18 +231,23 @@ class BuiltinNativeRuntime:
                     if current_round is not None:
                         _emit_round(current_round)
                     content = str(event.get("content") or "")
+                    turn_no = int(event.get("turn") or 1)
                     current_round = {
                         "task_id": self.task.task_id,
                         "run_id": self.run_id,
                         "iteration": int(
                             getattr(self.task, "iteration", 1) or 1),
-                        "round": int(event.get("turn") or 1),
+                        "round": turn_no,
                         "status_before": self.task.status,
                         "status_after": self.task.status,
-                        "summary": content[:1000],
                         "tokens": int(event.get("tokens") or 0),
                         "latency_ms": 0.0,
                         "segments": [{
+                            "segment_id": str(
+                                event.get("segment_id")
+                                or f"turn-{turn_no}"),
+                            "status": str(
+                                event.get("status") or "done"),
                             "phase": "work",
                             "content": content,
                             "model_reasoning": str(
@@ -311,9 +316,6 @@ class BuiltinNativeRuntime:
                 before_call=_before_call,
             )
             if current_round is not None:
-                final_text = str(loop.final_text or "").strip()
-                if final_text:
-                    current_round["summary"] = final_text[:1000]
                 self.task = self._reload_task() or self.task
                 current_round["status_after"] = self.task.status
                 _emit_round(current_round)

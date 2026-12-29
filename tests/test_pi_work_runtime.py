@@ -221,6 +221,9 @@ def test_pi_work_runtime_completes_and_ingests_memory(db, monkeypatch, tmp_path)
     assert short.added is not None
     assert recorder.calls and recorder.calls[0]["task_id"] == "T-PI-WORK"
     assert rounds and rounds[0]["round"] == 1
+    assert "summary" not in rounds[0]
+    assert rounds[0]["segments"][0]["segment_id"] == "seg-1"
+    assert rounds[0]["segments"][0]["status"] == "done"
     assert [item["phase"] for item in rounds] == ["autonomous"]
     assert (directory.aieos / "work_state.json").exists()
     assert not (directory.aieos / "manifest.json").exists()

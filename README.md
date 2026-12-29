@@ -6,7 +6,7 @@
 
 **当前版本：`v0.3.0`（开发中）**
 **当前最佳工作方式：Human → Front Agent → Worker Agent（Pi / 内置）→ 在真实工作目录中工作**
-**测试基线：`6009 passed, 2 skipped, 30 deselected`**
+**测试基线：`6012 passed, 2 skipped, 30 deselected`**
 
 > - 当前真实能力、推荐模式与已知限制：[`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)
 > - 架构长期 Source of Truth：[`ARCHITECTURE_CONSTITUTION.md`](docs/architecture/ARCHITECTURE_CONSTITUTION.md)
@@ -329,7 +329,7 @@ LLM 调用是真实经营成本，会记 `LLM_COST` 并进入 Ledger。
 ./dev.sh test tests/test_ledger.py -k x    # 单个测试
 ```
 
-当前基线：**6009 passed, 2 skipped, 30 deselected**（本机另有 7 项既有配置 / 模型 profile 测试失败）。
+当前基线：**6012 passed, 2 skipped, 30 deselected**（本机另有 7 项既有配置 / 模型 profile 测试失败）。
 
 另有 30 个真实 API 测试，需要 Key 且会产生费用，单独运行：
 

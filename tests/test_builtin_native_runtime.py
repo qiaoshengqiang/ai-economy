@@ -132,8 +132,13 @@ def test_native_runtime_writes_real_file_and_completes_via_tool(tmp_path):
     assert second_messages[-1]["tool_call_id"] == "call_1"
     assert "hello.txt" in second_messages[-1]["content"]
     assert len(rounds) == 2
-    assert rounds[0]["segments"][0]["actions"][0]["action_type"] == "workspace_write"
-    assert rounds[0]["segments"][0]["results"][0]["success"] is True
+    assert "summary" not in rounds[0]
+    assert "summary" not in rounds[1]
+    segment = rounds[0]["segments"][0]
+    assert segment["segment_id"] == "turn-1"
+    assert segment["status"] == "done"
+    assert segment["actions"][0]["action_type"] == "workspace_write"
+    assert segment["results"][0]["success"] is True
 
 
 def test_native_runtime_auto_completes_on_final_reply(tmp_path):
