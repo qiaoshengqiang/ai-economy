@@ -21,7 +21,7 @@
 
 | 文档 | 长度 | 作用 | 什么时候读 |
 |---|---|---|---|
-| [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md) | 中 | **当前版本 `v0.3.0` 的真实状态、推荐模式、已知限制** | 想知道「现在到底能做什么 / 不能用什么」时 |
+| [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md) | 中 | **当前版本 `v0.3.1` 的真实状态、推荐模式、已知限制** | 想知道「现在到底能做什么 / 不能用什么」时 |
 | [AGENT_CORE_MODEL_V1.md](AGENT_CORE_MODEL_V1.md) | **高** | **Agent 是什么 · World · Gateway · Capability · Cognitive Substrate**（上层架构地图，全部标 `CONFIRMED` / `PROVISIONAL` / `OPEN`） | **讨论任何新概念之前先读** —— Autonomous Agent / Tool / Browser / Game / Multi-World / 生产资料 |
 | [`../../AGENTS.md`](../../AGENTS.md) | 短 | **Developer Context** —— 导航与入口 | **每次开始工作前** |
 | [AIEOS_CLI.md](AIEOS_CLI.md) | 中 | **AIEOS Launcher CLI** —— 启动 / 停止 / 重启 / 参数 / 日志 / doctor（Phase 1 `CURRENT`） | 启动服务或修改启动参数时 |
@@ -97,9 +97,9 @@ ADR            ← 单个决策的历史与理由（中）
 
 | | |
 |---|---|
-| **版本** | **`v0.3.0`**（当前状态见 [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md)） |
+| **版本** | **`v0.3.1`**（当前状态见 [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md)） |
 | **阶段** | Agent Core V1 · Tool Runtime V1 · 统一工作目录 · Pi Work（autonomous / discussion）· Builtin Native Tool Calling · 讨论区（生活区 / 工作区）· 统一 Agent Inbox 已实现 |
-| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6058 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
+| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6134 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
 | **协议** | v1 |
 | **Memory 四层** | **Layer 1 `CURRENT`** · **Layer 2 `CURRENT`** · Layer 3/4 `FUTURE`（见 AGENTS.md §4） |
 | **Task Workspace** | `TaskWorkspaceRef` 仍是纯引用；**Workspace Core v1 已实现**（资源树 / 锁 / 版本，ADR-0029） |

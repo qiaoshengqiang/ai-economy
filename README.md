@@ -4,9 +4,9 @@
 >
 > **Agent 是独立的经济主体，不是被调用的函数。**
 
-**当前版本：`v0.3.0`（开发中）**
+**当前版本：`v0.3.1`（开发中）**
 **当前最佳工作方式：Human → Front Agent → Worker Agent（Pi / 内置）→ 在真实工作目录中工作**
-**测试基线：`6058 passed, 2 skipped, 30 deselected`**
+**测试基线：`6134 passed, 2 skipped, 30 deselected`**
 
 > - 当前真实能力、推荐模式与已知限制：[`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)
 > - 架构长期 Source of Truth：[`ARCHITECTURE_CONSTITUTION.md`](docs/architecture/ARCHITECTURE_CONSTITUTION.md)
@@ -53,7 +53,7 @@
 
 ---
 
-## 当前能力（v0.3.0）
+## 当前能力（v0.3.1）
 
 | 领域 | 当前能力 | 状态 |
 |---|---|---|

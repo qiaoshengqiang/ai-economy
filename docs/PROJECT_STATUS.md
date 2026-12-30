@@ -1,7 +1,7 @@
 # AIEOS 当前版本与现状
 
-> **版本：`v0.3.0`**
-> **日期：2026-12-29**
+> **版本：`v0.3.1`**
+> **日期：2026-12-30**
 > **阶段：开发中 / 观察实验**
 > **协议版本：`1`**
 
@@ -74,6 +74,15 @@
 | Life | 生活日志页 / API、周期唤醒 + 委托闹钟、Agent 之间 `transfer`、人类充值 `TOP_UP`、只读 Task/记忆工具 |
 | Team | 旧 Team 模式与运行时彻底移除；协作改由多个 SOLO 任务 + `message_send` / 讨论区完成 |
 | 桌面端 | macOS Electron 桌面壳 Phase 0：托管引擎、SSE 状态事件、原生通知、Dock badge、菜单与托盘、独立讨论区/生活日志窗口（未打包） |
+
+### 2.3 v0.3.1 阶段变化（相对 v0.3.0）
+
+| 领域 | 变化 |
+|---|---|
+| 流式展示 | Front 与所有内置 Agent 统一流式输出（思考 / 输出 / 工具调用）；首页顶部「Agent 思考」抽屉集中查看后台 Agent 过程，对话框只显示 Front |
+| 截断续写 | Front / Tool Loop 在 `finish_reason=length` 时自动回喂半截内容续写；预算按 `max_output_tokens × 2`，并设成本上限与停止原因审计 |
+| 检查点 | 流式生成过程持久化为 `task_root/stream_checkpoints` 检查点（按 `call_id` 查找）；支持网络中断续写、进程重启恢复与 `/api/stream-checkpoint/<call_id>` 查询 |
+| 可观测性 | `Brain.generate` 预分配 `call_id` 并贯穿流增量、检查点与 `llm_calls`；续写次数 / token / 成本 / 预算 / `overrun_reason` 落盘 |
 
 ---
 
