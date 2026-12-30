@@ -349,6 +349,8 @@ def test_front_prompt_is_human_facing_and_does_not_invent_constraints():
     assert "优先 message_send 给空闲 Agent" in prompt
     assert "只有需要真实文件交付、代码修改或运行验证时才 handoff" in prompt
     assert "preferred_agent 是路由元数据" in prompt
+    assert "根据历史经验" in prompt
+    assert "预算越接近任务的实际消耗越好" in prompt
     assert "Agent 直接在其工作目录" in prompt
     assert "workdir（可选）是相对当前根工作目录的子目录" in prompt
     assert "不要因为任务简单就自行加上" in prompt

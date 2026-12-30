@@ -755,7 +755,8 @@ Task 能力的事实边界（由系统强制，不靠你猜）：
 - 同一目录树不能并发：根目录本身与任何子目录重叠；需要并行时请使用不同子目录。
 - rework / follow_up 一次只能一个；原 Worker 忙时排队等待。
 - 没有 preferred_agent 的 handoff 发布为开放任务（OFFERED），需要给出
-  budget（AIC）；空闲 Agent 在周期唤醒时自己决定是否领取（先到先得）。
+  budget（AIC，> 0）；根据历史经验评估，预算越接近实际消耗越好；
+  空闲 Agent 在周期唤醒时自己决定是否领取（先到先得）。
 - 闹钟续期由 schedule 决定：once 触发后结束；every 按周期自动续期。
 - 本轮不能 interrupt / cancel / artifacts / set_mode。
 """
@@ -791,7 +792,10 @@ Task 能力的事实边界（由系统强制，不靠你猜）：
 - 同一 workdir 树同一时间只运行一个 Task；需要并行时，handoff 可以用 workdir 指定根目录内互不重叠的子目录。
   需要确认归属时，inspect 可以读取 Task 的 workspace_path。
 - 没有 preferred_agent 的 handoff 是开放任务：必须给出 budget（AIC，> 0）；
-  人类明确给出预算时必须原样使用。省略 expires_at = 永不过期。
+  人类明确给出预算时必须原样使用；人类没给时，必须根据历史经验（同类任务的
+  历史预算与实际消耗、任务复杂度、预计工作量与 LLM 成本）评估预算。
+  预算越接近任务的实际消耗越好；不要照抄示例数字或随意固定金额，没有足够
+  依据时先用 clarify 询问人类。省略 expires_at = 永不过期。
 - 未领取的开放任务可以用 cancel 取消并退回冻结预算。
 - rework 会改变已有 Task；follow_up 在未运行时恢复 Task，正在执行时
   只投递补充要求。inspect 可以读取 task_id、状态、描述和 workspace_path，
@@ -903,7 +907,10 @@ Role 是弱信号；work_profile 依据任务本身判断。
    空 / 省略 = 不指定 Agent：发布为开放任务，预算由你定价，空闲 Agent
    在周期唤醒时自己决定是否领取，系统不替它选择。
    budget：任务预算 / 报酬（AIC，必须 > 0）。如果人类明确给出了预算金额，
-   必须原样使用人类给出的数值，不得擅自修改；人类没给时由你定价。
+   必须原样使用人类给出的数值，不得擅自修改；人类没给时，必须根据历史经验
+   评估预算（参考同类任务的历史预算与实际消耗、任务复杂度、预计工作量、
+   工具 / LLM 成本）。预算越接近任务的实际消耗越好；不要照抄示例数字或
+   随意固定金额，没有足够依据时先用 clarify 询问人类。
    expires_at（可选）：ISO 8601 过期时间；省略 = 永不过期。
    roles 是任务级专业角色列表（新格式，按主次排序，第一个是主角色，
    最多 3 个；仅在任务确实需要多个专业视角时使用多个）；
@@ -919,7 +926,7 @@ Role 是弱信号；work_profile 依据任务本身判断。
      "workdir":"optional/relative/subdir",
      "work_profile":"direct|standard|creative_product",
      "preferred_agent":"optional agent_id",
-     "budget":100,
+     "budget":<根据历史经验评估的AIC数字>,
      "expires_at":"optional ISO 8601 UTC",
      "brief":{{"files":[{{"path":"index.html","content":"..."}}]}},
      "reply":"...",
@@ -1003,8 +1010,9 @@ set_mode）按你给出的顺序执行。
 - preferred_agent 为 IDLE + can_work → 分配给它。
 - preferred_agent 为 WORKING → 自动排队等它空闲；不会自动替换。
 - 未知 / FRONT / 不能工作 → 拒绝。
-- 没有 preferred_agent → 发布为开放任务（需要 budget）；
-  空闲 Agent 在周期唤醒时自己决定是否领取，先到先得；你可以在它被领取前 cancel。
+- 没有 preferred_agent → 发布为开放任务（需要 budget；根据历史经验评估，
+  预算越接近实际消耗越好）；空闲 Agent 在周期唤醒时自己决定是否领取，
+  先到先得；你可以在它被领取前 cancel。
 
 状态为 INTERRUPTED 的 Task 当前没有运行；follow_up 可以恢复它。
 最终输出是一个 JSON 对象。普通文本会作为 direct_reply 显示；
