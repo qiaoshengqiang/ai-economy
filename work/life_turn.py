@@ -1085,7 +1085,7 @@ class LifeTurnRuntime:
             except Exception:                                 # noqa: BLE001
                 offers = []
             if offers:
-                lines.append("========== 开放任务（可自己决定是否领取） ==========")
+                lines.append("========== 开放任务（OFFERED） ==========")
                 for item in offers[:8]:
                     if not isinstance(item, Mapping):
                         continue
@@ -1099,8 +1099,8 @@ class LifeTurnRuntime:
                             workdir=str(item.get("workdir") or ""),
                             desc=clip_text(item.get("description"), 160)))
                 lines.append(
-                    "这些任务不紧急：你可以用 task_claim 领取，或忽略；"
-                    "同一任务先到先得。")
+                    "请评估这些开放任务是否适合你；适合时用 task_claim 领取，"
+                    "领取后立即进入 Work；同一任务先到先得，领取失败不扣钱。")
                 lines.append("")
 
         if discussion_text.strip():
@@ -1137,8 +1137,9 @@ class LifeTurnRuntime:
             "- 只发普通文本消息，不能发 Task 生命周期 / 协商消息。",
             "- transfer 只能用自己的 AIC 余额转给其他可用 Agent；金额必须大于 0 "
             "且不超过当前余额，不能给自己转，也没有充值/铸币动作。",
-            "- 开放任务不紧急：task_offer_list 可查看，task_claim 领取后立即进入 Work；"
-            "同一任务先到先得，领取失败不扣钱。",
+            "- 开放任务：请主动用 task_offer_list 查看；有适合你的任务时用 "
+            "task_claim 领取，领取后立即进入 Work；同一任务先到先得，"
+            "领取失败不扣钱。",
             "- 不要创建 Task，不要写 Task Workspace，不要修改项目文件。",
             "- 每个主题帖子数有上限（以 discussion_list/discussion_read 返回的 "
             "max_posts 为准）；is_full=true 时不要再 discussion_post，"

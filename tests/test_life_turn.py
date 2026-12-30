@@ -1082,5 +1082,8 @@ def test_open_task_offer_list_and_claim_actions():
     assert "50" in text
     assert "task_offer_list" in text
     assert "task_claim" in text
+    assert "不紧急" not in text
+    assert "或忽略" not in text
+    assert "请评估这些开放任务是否适合你" in text
     assert claims == [("agent_e", "task_open")]
     assert result.actions[0]["ok"] is True
