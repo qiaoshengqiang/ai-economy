@@ -434,7 +434,16 @@ def test_ui_wires_generic_agent_streams():
     ).read_text(encoding="utf-8")
 
     assert 'id="agent-streams"' in index
+    assert 'id="agent-stream-btn"' in index
+    assert 'id="agent-stream-drawer"' in index
+    assert "Agent 思考" in index
+    # 后台 Agent 的实时流不再放进对话区域；只通过首页入口的抽屉查看。
+    chat_start = index.index('<section class="panel chat-panel">')
+    chat_end = index.index("</section>", chat_start)
+    chat_panel = index[chat_start:chat_end]
+    assert 'id="agent-streams"' not in chat_panel
     assert "updateAgentStreams" in app
+    assert "setAgentStreamsOpen" in app
     assert "agent_streams" in app
     assert 'id="task-live"' in task_html
     assert "renderLiveStream" in task_js

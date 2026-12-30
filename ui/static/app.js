@@ -17,6 +17,12 @@
     activityMark: $("activity-mark"),
     activityList: $("activity-list"),
     activityFilters: document.querySelector(".activity-filters"),
+    agentStreamBtn: $("agent-stream-btn"),
+    agentStreamBadge: $("agent-stream-badge"),
+    agentStreamBackdrop: $("agent-stream-backdrop"),
+    agentStreamDrawer: $("agent-stream-drawer"),
+    agentStreamClose: $("agent-stream-close"),
+    agentStreamsEmpty: $("agent-streams-empty"),
     detailModal: $("detail-modal"),
     detailBackdrop: $("detail-backdrop"),
     detailRun: $("detail-run"),
@@ -111,6 +117,7 @@
   let audioContext = null;
   let pendingFront = null;
   let activityOpen = false;
+  let agentStreamsOpen = false;
   let activityFilter = "all";
   let activityItems = null;
   let activityLoading = false;
@@ -555,10 +562,32 @@
     node.toolsWrap.hidden = !tools.length;
   }
 
+  function setAgentStreamsOpen(open) {
+    agentStreamsOpen = Boolean(open);
+    if (!els.agentStreamDrawer) return;
+    els.agentStreamDrawer.classList.toggle("open", agentStreamsOpen);
+    els.agentStreamBackdrop.classList.toggle("open", agentStreamsOpen);
+    els.agentStreamBtn.setAttribute(
+      "aria-expanded", String(agentStreamsOpen));
+    if (agentStreamsOpen && activityOpen) setActivityOpen(false);
+  }
+
   function updateAgentStreams(streams) {
     if (!els.agentStreams) return;
     const list = Array.isArray(streams) ? streams : [];
     hadAgentStreams = list.length > 0;
+    if (els.agentStreamBadge) {
+      els.agentStreamBadge.textContent = String(list.length);
+      els.agentStreamBadge.classList.toggle("zero", list.length === 0);
+    }
+    if (els.agentStreamBtn) {
+      els.agentStreamBtn.title = list.length
+        ? `查看正在运行的 Agent 思考过程 · ${list.length} 个运行中`
+        : "查看正在运行的 Agent 思考过程";
+    }
+    if (els.agentStreamsEmpty) {
+      els.agentStreamsEmpty.hidden = list.length > 0;
+    }
     const seen = new Set();
     list.forEach((stream) => {
       const id = String(stream.stream_id || "");
@@ -1525,6 +1554,7 @@
     els.activityDrawer.classList.toggle("open", activityOpen);
     els.activityBackdrop.classList.toggle("open", activityOpen);
     els.activityBell.setAttribute("aria-expanded", String(activityOpen));
+    if (activityOpen && agentStreamsOpen) setAgentStreamsOpen(false);
     if (activityOpen) {
       renderActivities();
       loadActivities();
@@ -2328,6 +2358,21 @@
   els.confirmModal.addEventListener("click", (event) => {
     if (event.target === els.confirmModal) finishConfirm(false);
   });
+  if (els.agentStreamBtn) {
+    els.agentStreamBtn.addEventListener("click", () => {
+      setAgentStreamsOpen(!agentStreamsOpen);
+    });
+    els.agentStreamClose.addEventListener(
+      "click", () => setAgentStreamsOpen(false));
+    els.agentStreamBackdrop.addEventListener(
+      "click", () => setAgentStreamsOpen(false));
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (!agentStreamsOpen) return;
+      event.preventDefault();
+      setAgentStreamsOpen(false);
+    });
+  }
   if (els.activityBell) {
     els.activityBell.addEventListener("click", () => {
       setActivityOpen(!activityOpen);

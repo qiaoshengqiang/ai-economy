@@ -29,6 +29,13 @@
             stroke-linecap="round" />
         </svg>
       </button>
+      <button class="icon-btn agent-stream-btn" id="agent-stream-btn" type="button"
+        title="查看正在运行的 Agent 思考过程"
+        aria-label="查看正在运行的 Agent 思考过程"
+        aria-expanded="false" aria-controls="agent-stream-drawer">
+        Agent 思考
+        <span class="activity-badge zero" id="agent-stream-badge">0</span>
+      </button>
       <button class="activity-bell" id="activity-bell" type="button"
         title="Agent 活动记录" aria-label="Agent 活动记录"
         aria-expanded="false" aria-controls="activity-drawer">
@@ -74,7 +81,6 @@
           <pre class="front-live-pre" id="front-live-content"></pre>
         </div>
       </div>
-      <div class="agent-streams" id="agent-streams" hidden></div>
       <div class="composer">
         <textarea id="prompt" rows="3"
           placeholder="告诉 Front Agent 你想做什么，例如：做一个简单的打飞机游戏……"></textarea>
@@ -161,6 +167,29 @@
     <div class="activity-list" id="activity-list"></div>
     <div class="activity-foot">
       活动记录是系统事实；`未通知` 不会生成聊天消息，但会保留在这里。
+    </div>
+  </aside>
+
+  <!-- Agent 思考过程：后台 Agent 运行中的思考 / 输出 / 工具调用，不是聊天消息 -->
+  <div class="activity-backdrop" id="agent-stream-backdrop"></div>
+  <aside class="activity-drawer agent-stream-drawer" id="agent-stream-drawer"
+    aria-label="Agent 思考过程">
+    <div class="activity-head">
+      <div>
+        <h2>Agent 思考过程</h2>
+        <p>后台 Agent 运行中的思考、输出与工具调用 · 不是聊天消息</p>
+      </div>
+      <div class="activity-head-actions">
+        <button class="activity-close" id="agent-stream-close" type="button"
+          aria-label="关闭">✕</button>
+      </div>
+    </div>
+    <div class="agent-streams" id="agent-streams"></div>
+    <div class="agent-streams-empty" id="agent-streams-empty">
+      当前没有运行中的 Agent。对话框只显示 Front 的思考与输出。
+    </div>
+    <div class="activity-foot">
+      这里只用于查看后台 Agent 的运行过程；它不是聊天消息，也不改变 Task 的领域状态。
     </div>
   </aside>
 
