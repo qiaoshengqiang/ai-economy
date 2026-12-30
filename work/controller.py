@@ -141,6 +141,9 @@ class JobStatus:
 #: 一次 Front 回合最多派发多少个独立 Task。
 MAX_BATCH_TASKS = 8
 
+#: Front 思考流式展示的缓冲上限（字符）。只用于实时展示，不落库。
+FRONT_STREAM_TEXT_LIMIT = 20000
+
 
 #: Job 仍占用 Task 的状态；其余状态下的开放 Task 视为「已中断」。
 _RUNNING_JOB_STATUSES = frozenset({
@@ -414,6 +417,8 @@ class AIEOSController:
         # Front Agent 是固定入口；多个 Job 并发时不能同时改同一个 Brain 的
         # thinking/budget 状态。
         self._front_lock = threading.Lock()
+        #: 当前正在思考的 Front 实时流（仅内存，不落库）。
+        self._front_stream: Optional[Dict[str, Any]] = None
         self._jobs: Dict[str, WorkJob] = {}
         self._job_order: List[str] = []
         self._messages: List[Dict[str, Any]] = []
@@ -2002,27 +2007,31 @@ class AIEOSController:
             active, completed = self._task_refs()
             with self._front_lock:
                 front_started = time.perf_counter()
+                self._front_stream_start(job.job_id)
                 try:
-                    turn = self._front_turn(
-                        front, job, active, completed)
-                except FrontUnavailableError as exc:
+                    try:
+                        turn = self._front_turn(
+                            front, job, active, completed)
+                    except FrontUnavailableError as exc:
+                        job.front_ms = max(0, int(
+                            (time.perf_counter() - front_started) * 1000))
+                        job.front_actions = list(
+                            getattr(front, "last_action_history", []) or [])
+                        job.front_decision = {
+                            "error": str(exc),
+                            "raw_output": str(
+                                getattr(front, "last_raw_output", "") or ""),
+                            "attempts": list(
+                                getattr(front, "last_attempts", []) or []),
+                        }
+                        self._interrupt_front(job, str(exc))
+                        return
                     job.front_ms = max(0, int(
                         (time.perf_counter() - front_started) * 1000))
-                    job.front_actions = list(
-                        getattr(front, "last_action_history", []) or [])
-                    job.front_decision = {
-                        "error": str(exc),
-                        "raw_output": str(
-                            getattr(front, "last_raw_output", "") or ""),
-                        "attempts": list(
-                            getattr(front, "last_attempts", []) or []),
-                    }
-                    self._interrupt_front(job, str(exc))
-                    return
-                job.front_ms = max(0, int(
-                    (time.perf_counter() - front_started) * 1000))
-                job.front_thinking = self._thinking_for(
-                    self.front_agent, "decision")
+                    job.front_thinking = self._thinking_for(
+                        self.front_agent, "decision")
+                finally:
+                    self._front_stream_stop(job.job_id)
 
             decisions = [item for item in (turn.decisions or [])]
             if not decisions:
@@ -2266,6 +2275,99 @@ class AIEOSController:
             payload=kwargs.get("payload"),
         )
 
+    # ------------------------------------------------------------
+    # Front 实时思考流（只用于展示，不改变决策语义）
+    # ------------------------------------------------------------
+    def _front_stream_start(self, job_id: str) -> None:
+        with self._lock:
+            self._front_stream = {
+                "job_id": str(job_id or ""),
+                "status": "thinking",
+                "seq": 0,
+                "reasoning": "",
+                "content": "",
+                "reasoning_truncated": False,
+                "content_truncated": False,
+                "continuation": 0,
+                "updated_at": _now(),
+            }
+
+    def _front_stream_stop(self, job_id: str = "") -> None:
+        with self._lock:
+            current = self._front_stream
+            if current is None:
+                return
+            if job_id and str(current.get("job_id") or "") != str(job_id):
+                return
+            self._front_stream = None
+
+    def _front_stream_delta(self, delta: Any) -> None:
+        if not isinstance(delta, Mapping):
+            return
+        kind = str(delta.get("type") or "")
+        with self._lock:
+            stream = self._front_stream
+            if not isinstance(stream, dict):
+                return
+            changed = False
+            if kind == "reset":
+                stream["reasoning"] = ""
+                stream["content"] = ""
+                stream["reasoning_truncated"] = False
+                stream["content_truncated"] = False
+                stream["continuation"] = 0
+                stream["status"] = "thinking"
+                changed = True
+            elif kind == "continuation":
+                try:
+                    count = int(delta.get("count") or 0)
+                except (TypeError, ValueError):
+                    count = 0
+                stream["continuation"] = max(
+                    int(stream.get("continuation") or 0), count)
+                stream["status"] = "continuing"
+                changed = True
+            elif kind in ("reasoning_delta", "content_delta"):
+                text = delta.get("text")
+                if not isinstance(text, str) or not text:
+                    return
+                key = (
+                    "reasoning" if kind == "reasoning_delta"
+                    else "content")
+                flag = f"{key}_truncated"
+                current = str(stream.get(key) or "")
+                remaining = FRONT_STREAM_TEXT_LIMIT - len(current)
+                if remaining > 0:
+                    stream[key] = current + text[:remaining]
+                    if len(text) > remaining:
+                        stream[flag] = True
+                else:
+                    stream[flag] = True
+                changed = True
+            if changed:
+                stream["seq"] = int(stream.get("seq") or 0) + 1
+                stream["updated_at"] = _now()
+
+    def front_stream_snapshot(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            stream = self._front_stream
+            if not isinstance(stream, dict):
+                return None
+            return {
+                "job_id": str(stream.get("job_id") or ""),
+                "status": str(stream.get("status") or "thinking"),
+                "seq": int(stream.get("seq") or 0),
+                "reasoning": str(stream.get("reasoning") or ""),
+                "content": str(stream.get("content") or ""),
+                "reasoning_truncated": bool(
+                    stream.get("reasoning_truncated")),
+                "content_truncated": bool(
+                    stream.get("content_truncated")),
+                "continuation": int(stream.get("continuation") or 0),
+                "active": True,
+                "updated_at": str(stream.get("updated_at") or ""),
+            }
+
     def _front_runtime(
         self, project_root: str = "",
     ) -> Optional[FrontAgentRuntime]:
@@ -2323,6 +2425,20 @@ class AIEOSController:
                 cognitive=False,
                 system=system_prompt,
                 call_purpose="front",
+                on_stream_delta=self._front_stream_delta,
+            )
+
+        def _front_think_messages(
+            messages: List[Dict[str, Any]],
+        ) -> str:
+            # 截断续写：把原始 user 消息、已输出的 assistant 半截内容、
+            # 续写指令作为多轮消息回喂给模型。
+            return agent.think(
+                messages,
+                cognitive=False,
+                system=system_prompt,
+                call_purpose="front",
+                on_stream_delta=self._front_stream_delta,
             )
 
         def _front_image_think(
@@ -2340,6 +2456,7 @@ class AIEOSController:
                 cognitive=False,
                 system=system_prompt,
                 call_purpose="front",
+                on_stream_delta=self._front_stream_delta,
             )
 
         def _front_read_image(path: str) -> Dict[str, Any]:
@@ -2366,6 +2483,9 @@ class AIEOSController:
             action_types=dispatcher.action_types,
             read_image_fn=_front_read_image,
             image_think=_front_image_think,
+            think_messages=_front_think_messages,
+            stream_callback=self._front_stream_delta,
+            last_response_fn=lambda: getattr(agent, "last_response", None),
             think_retries=2,
             front_mode=self.front_mode,
             timezone=self.timezone)
@@ -5671,6 +5791,7 @@ class AIEOSController:
                 "jobs": jobs,
                 "messages": messages,
                 "activity_unread": int(activity_unread),
+                "front_stream": self.front_stream_snapshot(),
                 "running_jobs": sum(
                     1 for job in self._jobs.values()
                     if job.status in (
@@ -7471,22 +7592,26 @@ class AIEOSController:
             active, completed = self._task_refs()
             with self._front_lock:
                 started = time.perf_counter()
+                self._front_stream_start(job.job_id)
                 try:
-                    turn = self._front_turn(
-                        front, job, active, completed,
-                        wakeup=job.wakeup_event)
-                except FrontUnavailableError as exc:
+                    try:
+                        turn = self._front_turn(
+                            front, job, active, completed,
+                            wakeup=job.wakeup_event)
+                    except FrontUnavailableError as exc:
+                        job.front_ms = max(0, int(
+                            (time.perf_counter() - started) * 1000))
+                        self._fail(job, str(exc))
+                        return WakeupResult(
+                            outcome="failed", summary=str(exc),
+                            job_id=job.job_id,
+                            detail={"error": str(exc), "calls": []})
                     job.front_ms = max(0, int(
                         (time.perf_counter() - started) * 1000))
-                    self._fail(job, str(exc))
-                    return WakeupResult(
-                        outcome="failed", summary=str(exc),
-                        job_id=job.job_id,
-                        detail={"error": str(exc), "calls": []})
-                job.front_ms = max(0, int(
-                    (time.perf_counter() - started) * 1000))
-                job.front_thinking = self._thinking_for(
-                    self.front_agent, "decision")
+                    job.front_thinking = self._thinking_for(
+                        self.front_agent, "decision")
+                finally:
+                    self._front_stream_stop(job.job_id)
             calls = self._wakeup_calls(turn)
             decisions = list(turn.decisions or [])
             if not decisions:

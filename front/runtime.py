@@ -103,6 +103,32 @@ _MEMORY_EXAMPLE = (
     '{"actions":[{"type":"short_term_memory_add","parameters":'
     '{"summary":"用户偏好简洁回答","notable":"多次要求不要长篇解释"}}]}\n')
 
+#: 模型输出因 token 上限（finish_reason=length）被截断后，自动续写的
+#: 单次最大续写轮数。每轮都是一次真实的 LLM 调用，会照常计费。
+FRONT_MAX_CONTINUATIONS = 3
+
+#: 续写时追加给模型的 user 消息（只在 finish_reason=length 时出现）。
+FRONT_CONTINUE_PROMPT = (
+    "你上一轮的输出因 token 上限被截断。"
+    "请紧接上面的最后一个字符继续输出剩余内容："
+    "不要重复已经输出的内容，不要解释，不要添加前言。"
+)
+
+
+def _merge_continuation(accumulated: str, addition: str) -> str:
+    """拼接续写内容；若模型重复了已输出前缀，先去掉重叠部分。"""
+    if not addition:
+        return accumulated
+    if accumulated and addition.startswith(accumulated):
+        # 模型从开头重写了一遍，但这次写得更长：以新输出为准。
+        return addition
+    limit = min(len(accumulated), len(addition), 2000)
+    # 只有较长（>=8）的重叠才视为重复前缀；避免把碰巧相同的短字符吞掉。
+    for size in range(limit, 7, -1):
+        if accumulated.endswith(addition[:size]):
+            return accumulated + addition[size:]
+    return accumulated + addition
+
 
 class FrontUnavailableError(RuntimeError):
     """Front 本次没有产出可用决定；这是可重试的失败，不是 clarify。"""
@@ -125,6 +151,12 @@ class FrontAgentRuntime:
         read_image_fn: Optional[Callable[[str], Any]] = None,
         image_think: Optional[
             Callable[[str, List[Dict[str, Any]]], str]] = None,
+        think_messages: Optional[
+            Callable[[List[Dict[str, Any]]], str]] = None,
+        stream_callback: Optional[
+            Callable[[Dict[str, Any]], None]] = None,
+        last_response_fn: Optional[Callable[[], Any]] = None,
+        max_continuations: int = FRONT_MAX_CONTINUATIONS,
         max_steps: int = 12,
         think_retries: int = 1,
         front_mode: str = "autonomous",
@@ -135,6 +167,15 @@ class FrontAgentRuntime:
         self.agent_id = str(agent_id)
         self.agent_name = str(agent_name or "")
         self._think = think
+        #: 多轮消息入口（用于截断续写把半截 assistant 输出回喂给模型）。
+        self._think_messages = think_messages
+        #: 流式展示回调：只用于实时展示，不参与决策。
+        self._stream_callback = stream_callback
+        #: 最近一次 LLMResponse 读取器（判断 finish_reason）。
+        self._last_response_fn = last_response_fn
+        self.max_continuations = max(0, int(max_continuations))
+        #: 最近一次 think 触发的自动续写次数（观测用）。
+        self.last_continuations = 0
         #: 只读 inspect 能力：task_id → 事实（dict/str）。None = 不可用。
         self._inspect_fn = inspect_fn
         #: Front 可见的 Worker 角色目录（id/name/description）。
@@ -232,6 +273,7 @@ class FrontAgentRuntime:
         self.last_action_history = []
         self.last_raw_output = ""
         self.last_attempts = []
+        self.last_continuations = 0
         for _step in range(self.max_steps):
             prompt = self._prompt(
                 human_text, active, completed, conversation=history,
@@ -276,6 +318,7 @@ class FrontAgentRuntime:
                 "actions": [
                     str(item.get("type") or "")
                     for item in (actions or [])],
+                "continuations": int(self.last_continuations or 0),
             }
             self.last_attempts.append(attempt)
             if actions:
@@ -460,11 +503,116 @@ class FrontAgentRuntime:
             attempts=list(self.last_attempts),
         )
 
+    def _emit_stream(self, payload: Dict[str, Any]) -> None:
+        if not callable(self._stream_callback):
+            return
+        try:
+            self._stream_callback(payload)
+        except Exception:                                     # noqa: BLE001
+            pass
+
+    def _last_response_truncated(self) -> bool:
+        if not callable(self._last_response_fn):
+            return False
+        try:
+            response = self._last_response_fn()
+        except Exception:                                     # noqa: BLE001
+            return False
+        if response is None:
+            return False
+        reason = str(
+            getattr(response, "finish_reason", "") or "").strip().lower()
+        return reason == "length"
+
+    @staticmethod
+    def _content_with_images(
+        prompt: str, images: Optional[List[Dict[str, Any]]],
+    ) -> Any:
+        if not images:
+            return str(prompt or "")
+        return [{"type": "text", "text": str(prompt or "")}, *list(images)]
+
+    @staticmethod
+    def _render_continuation_prompt(prompt: str, accumulated: str) -> str:
+        return (
+            f"{prompt}\n\n"
+            "---------- 你上一轮已输出的内容（因 token 上限被截断） ----------\n"
+            f"{accumulated}\n\n"
+            "---------- 继续 ----------\n"
+            f"{FRONT_CONTINUE_PROMPT}"
+        )
+
+    def _continuation_messages(
+        self, prompt: str, accumulated: str,
+        images: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        return [
+            {
+                "role": "user",
+                "content": self._content_with_images(prompt, images),
+            },
+            {"role": "assistant", "content": accumulated},
+            {"role": "user", "content": FRONT_CONTINUE_PROMPT},
+        ]
+
+    def _call_think(
+        self, prompt: str, images: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        if images:
+            if self._image_think is not None:
+                return str(self._image_think(prompt, list(images)) or "")
+            if self._think_messages is not None:
+                return str(self._think_messages([{
+                    "role": "user",
+                    "content": self._content_with_images(prompt, images),
+                }]) or "")
+            raise FrontUnavailableError(
+                "front_image_input_unavailable：当前通道不支持图片输入")
+        return str(self._think(prompt) or "")
+
+    def _continue_truncated(
+        self, prompt: str, accumulated: str,
+        images: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """finish_reason=length 时把已输出部分回喂给模型继续生成。"""
+        continuations = 0
+        while (
+            continuations < self.max_continuations
+            and self._last_response_truncated()
+        ):
+            continuations += 1
+            self._emit_stream({
+                "type": "continuation", "count": continuations})
+            if self._think_messages is not None:
+                messages = self._continuation_messages(
+                    prompt, accumulated, images)
+                addition = str(self._think_messages(messages) or "")
+            else:
+                combined = self._render_continuation_prompt(
+                    prompt, accumulated)
+                if images:
+                    if self._image_think is None:
+                        raise FrontUnavailableError(
+                            "front_image_input_unavailable：当前通道不支持图片输入")
+                    addition = str(
+                        self._image_think(combined, list(images)) or "")
+                else:
+                    addition = str(self._think(combined) or "")
+            self.last_continuations = continuations
+            if not addition.strip():
+                break
+            accumulated = _merge_continuation(accumulated, addition)
+        return accumulated
+
     def _think_with_retry(
         self, prompt: str,
         *, images: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
-        """LLM 调用失败或返回空内容时重试；异常最终交给上层中断。"""
+        """LLM 调用失败或返回空内容时重试；异常最终交给上层中断。
+
+        返回非空文本但 finish_reason=length 时，自动把半截输出回喂给
+        模型续写（最多 FRONT_MAX_CONTINUATIONS 轮），再返回拼接结果。
+        """
         attempts = self.think_retries + 1
         last: Optional[Exception] = None
         saw_empty = False
@@ -474,19 +622,19 @@ class FrontAgentRuntime:
               "直接输出下一步：继续一个动作，或给出最终 JSON 决定。")
         for _ in range(attempts):
             current = empty_prompt if saw_empty else prompt
+            self.last_continuations = 0
+            self._emit_stream({"type": "reset"})
             try:
-                if images:
-                    if self._image_think is None:
-                        raise FrontUnavailableError(
-                            "front_image_input_unavailable：当前通道不支持图片输入")
-                    raw = self._image_think(current, list(images))
-                else:
-                    raw = self._think(current)
+                raw = self._call_think(current, images)
+                if str(raw or "").strip():
+                    if self._last_response_truncated():
+                        raw = self._continue_truncated(
+                            current, str(raw), images)
+                    if str(raw or "").strip():
+                        return str(raw)
             except Exception as exc:                          # noqa: BLE001
                 last = exc
                 continue
-            if str(raw or "").strip():
-                return str(raw)
             saw_empty = True
         if saw_empty and last is None:
             # 空内容不是「输入无法解析」，而是上游没有返回最终文本。

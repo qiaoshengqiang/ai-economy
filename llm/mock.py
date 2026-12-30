@@ -86,6 +86,7 @@ class MockProvider(LLMProvider):
     #: 🔴 它也不需要 base_url（不发 HTTP）。
     #: 显式声明给 `ConfigValidator` 用，这样 `core/` 里不必硬编码 "mock"。
     requires_base_url = False
+    supports_streaming = True
 
     def __init__(
         self,
@@ -135,12 +136,20 @@ class MockProvider(LLMProvider):
         这样以后把 provider 换成 DeepSeek，调用方代码一个字都不用改。
         """
         started = time.perf_counter()
+        on_stream_delta = kwargs.pop("on_stream_delta", None)
 
         normalized = normalize_messages(messages, system=system)
 
         # --- 组装回复内容 ---
         agent_name = self._detect_agent_name(normalized)
         content = self._compose_content(normalized, agent_name)
+
+        if callable(on_stream_delta) and content:
+            try:
+                on_stream_delta({
+                    "type": "content_delta", "text": content})
+            except Exception:                                 # noqa: BLE001
+                pass
 
         # --- token 用量 ---
         input_tokens = (

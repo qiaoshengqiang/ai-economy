@@ -206,6 +206,46 @@ button { cursor: pointer; }
   user-select: text;
   -webkit-user-select: text;
 }
+.front-live {
+  flex: 0 0 auto;
+  margin: 0 18px 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(159, 140, 255, .32);
+  border-radius: 12px;
+  background: rgba(159, 140, 255, .07);
+  max-height: 32vh;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.front-live[hidden] { display: none; }
+.front-live-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.front-live-title { color: var(--accent-2); font-weight: 600; }
+.front-live-section + .front-live-section { margin-top: 8px; }
+.front-live-label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+.front-live-pre {
+  margin: 0;
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: rgba(8, 11, 18, .55);
+  color: var(--text);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 18vh;
+  overflow-y: auto;
+}
 .msg {
   position: relative;
   max-width: 86%;

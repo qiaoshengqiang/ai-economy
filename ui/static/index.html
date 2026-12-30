@@ -60,6 +60,20 @@
         <span class="hint">Ctrl/Cmd + Enter 提交</span>
       </div>
       <div class="messages" id="messages"></div>
+      <div class="front-live" id="front-live" hidden>
+        <div class="front-live-head">
+          <span class="front-live-title">Front 思考中</span>
+          <span class="front-live-status" id="front-live-status"></span>
+        </div>
+        <div class="front-live-section" id="front-live-reasoning-wrap" hidden>
+          <div class="front-live-label">思考（模型推理）</div>
+          <pre class="front-live-pre" id="front-live-reasoning"></pre>
+        </div>
+        <div class="front-live-section" id="front-live-content-wrap" hidden>
+          <div class="front-live-label">输出（生成中）</div>
+          <pre class="front-live-pre" id="front-live-content"></pre>
+        </div>
+      </div>
       <div class="composer">
         <textarea id="prompt" rows="3"
           placeholder="告诉 Front Agent 你想做什么，例如：做一个简单的打飞机游戏……"></textarea>

@@ -34,6 +34,12 @@
     memoryShortCount: $("memory-short-count"),
     memoryLongCount: $("memory-long-count"),
     messages: $("messages"),
+    frontLive: $("front-live"),
+    frontLiveStatus: $("front-live-status"),
+    frontLiveReasoningWrap: $("front-live-reasoning-wrap"),
+    frontLiveReasoning: $("front-live-reasoning"),
+    frontLiveContentWrap: $("front-live-content-wrap"),
+    frontLiveContent: $("front-live-content"),
     prompt: $("prompt"),
     submit: $("submit-btn"),
     mic: $("mic-btn"),
@@ -92,6 +98,8 @@
   let pointerSelecting = false;
   let lastMessagesKey = "";
   let forceMessagesScroll = false;
+  let liveStream = null;
+  let liveStreamSignature = "";
   let lastAgentsKey = "";
   let lastTasksKey = "";
   let taskFilter = "all";
@@ -352,6 +360,87 @@
       return `thinking ${thinking.effort || "on"}`;
     }
     return "thinking default";
+  }
+
+  function clearLiveStream() {
+    liveStream = null;
+    liveStreamSignature = "";
+    if (!els.frontLive) return;
+    els.frontLive.hidden = true;
+    els.frontLiveStatus.textContent = "";
+    els.frontLiveReasoning.textContent = "";
+    els.frontLiveContent.textContent = "";
+    els.frontLiveReasoningWrap.hidden = true;
+    els.frontLiveContentWrap.hidden = true;
+  }
+
+  function updateLiveStream(stream) {
+    if (!els.frontLive) return;
+    if (!stream || typeof stream !== "object" || stream.active === false) {
+      if (liveStream) clearLiveStream();
+      return;
+    }
+    const reasoning = String(stream.reasoning || "");
+    const content = String(stream.content || "");
+    const signature = JSON.stringify([
+      stream.seq,
+      stream.status,
+      stream.continuation,
+      stream.reasoning_truncated,
+      stream.content_truncated,
+      reasoning.length,
+      content.length,
+    ]);
+    const changed = signature !== liveStreamSignature;
+    liveStream = stream;
+    els.frontLive.hidden = false;
+    if (!changed) return;
+    liveStreamSignature = signature;
+    const statusParts = [];
+    if (stream.status === "continuing") {
+      statusParts.push("截断续写中");
+    } else {
+      statusParts.push("生成中");
+    }
+    if (Number(stream.continuation) > 0) {
+      statusParts.push(`续写 ${stream.continuation}`);
+    }
+    if (stream.reasoning_truncated) statusParts.push("思考过长已截断");
+    if (stream.content_truncated) statusParts.push("输出过长已截断");
+    const hasReasoning = !!reasoning;
+    const hasContent = !!content;
+    els.frontLiveStatus.textContent = (
+      hasReasoning || hasContent
+        ? statusParts.join(" · ")
+        : "等待模型输出…");
+    els.frontLiveReasoningWrap.hidden = !hasReasoning;
+    if (els.frontLiveReasoning.textContent !== reasoning) {
+      els.frontLiveReasoning.textContent = reasoning;
+      els.frontLiveReasoning.scrollTop =
+        els.frontLiveReasoning.scrollHeight;
+    }
+    els.frontLiveContentWrap.hidden = !hasContent;
+    if (els.frontLiveContent.textContent !== content) {
+      els.frontLiveContent.textContent = content;
+      els.frontLiveContent.scrollTop =
+        els.frontLiveContent.scrollHeight;
+    }
+    const box = els.messages;
+    if (box && box.scrollTop + box.clientHeight >= box.scrollHeight - 80) {
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+
+  function handleFrontStream(payload) {
+    const stream = (
+      payload && typeof payload === "object" && payload.stream
+        ? payload.stream : null);
+    const wasActive = !!liveStream;
+    updateLiveStream(stream);
+    if (wasActive && !stream) {
+      // 思考结束后立刻拉一次最终消息，不用等下一轮轮询。
+      refresh();
+    }
   }
 
   function lastFrontDuration() {
@@ -1889,6 +1978,7 @@
       }
     }
     checkPendingFront();
+    updateLiveStream(state.front_stream || null);
     if (!pendingFront && els.frontTiming.classList.contains("idle")) {
       setFrontTimingIdle();
     }
@@ -2191,6 +2281,7 @@
   });
   loadPendingSubmission();
   const desktopEvents = setupDesktopEvents();
+  setupFrontStreamEvents();
   refresh();
   setInterval(refresh, desktopEvents ? 5000 : 1200);
 
@@ -2203,6 +2294,10 @@
     try {
       desktop.onEngineEvent((payload) => {
         const eventName = payload && payload.event;
+        if (eventName === "front_stream") {
+          handleFrontStream(payload.data || {});
+          return;
+        }
         if (eventName !== "snapshot" && eventName !== "change") return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
@@ -2213,6 +2308,29 @@
       return true;
     } catch (_error) {
       return false;
+    }
+  }
+
+  function setupFrontStreamEvents() {
+    const desktop = window.aieosDesktop;
+    if (desktop && typeof desktop.onEngineEvent === "function") return;
+    if (typeof window.EventSource !== "function") return;
+    try {
+      const source = new EventSource("/api/events");
+      source.addEventListener("front_stream", (event) => {
+        let payload = null;
+        try {
+          payload = JSON.parse(event.data || "{}");
+        } catch (_error) {
+          payload = null;
+        }
+        handleFrontStream(payload || {});
+      });
+      window.addEventListener("beforeunload", () => {
+        try { source.close(); } catch (_error) { /* ignore */ }
+      });
+    } catch (_error) {
+      // 没有 SSE 时仍由 /api/state 轮询兜底。
     }
   }
 })();

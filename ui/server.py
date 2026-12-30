@@ -167,23 +167,41 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         previous = None
+        last_poll = 0.0
+        last_stream = object()
         last_ping = time.monotonic()
         while True:
+            now = time.monotonic()
+            if previous is None or now - last_poll >= 1.0:
+                try:
+                    current = self.controller.event_snapshot()
+                except Exception as exc:                      # noqa: BLE001
+                    if not self._write_sse("error", {"error": str(exc)}):
+                        return
+                    time.sleep(1.0)
+                    continue
+                if previous is None:
+                    if not self._write_sse("snapshot", current):
+                        return
+                elif current != previous:
+                    payload = _sse_change(previous, current)
+                    if payload is not None and not self._write_sse(
+                            "change", payload):
+                        return
+                previous = current
+                last_poll = now
+            # Front 思考流：轻量快照，约 10Hz 检查；有变化才推送。
             try:
-                current = self.controller.event_snapshot()
-            except Exception as exc:                          # noqa: BLE001
-                if not self._write_sse("error", {"error": str(exc)}):
+                getter = getattr(
+                    self.controller, "front_stream_snapshot", None)
+                stream = getter() if callable(getter) else None
+            except Exception:                                 # noqa: BLE001
+                stream = None
+            if stream != last_stream:
+                last_stream = stream
+                if not self._write_sse(
+                        "front_stream", {"stream": stream}):
                     return
-                time.sleep(1.0)
-                continue
-            if previous is None:
-                if not self._write_sse("snapshot", current):
-                    return
-            elif current != previous:
-                payload = _sse_change(previous, current)
-                if payload is not None and not self._write_sse("change", payload):
-                    return
-            previous = current
             now = time.monotonic()
             if now - last_ping >= 15.0:
                 try:
@@ -192,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     return
                 last_ping = now
-            time.sleep(1.0)
+            time.sleep(0.1)
 
     # ------------------------------------------------------------
     # 短生命周期请求：结束后释放当前线程的数据库连接

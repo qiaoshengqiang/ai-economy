@@ -925,6 +925,9 @@ class LLMProvider(ABC):
     #: 是否接受 `content` 里的 image_url / file parts。
     #: 默认 False —— 不认识的 provider 不会把图片悄悄降级成文本。
     supports_image_input: bool = False
+    #: 是否支持通过 `on_stream_delta` 推送增量事件（仅用于展示）。
+    #: 默认 False —— 不支持的 provider 会安静地忽略该回调。
+    supports_streaming: bool = False
 
     def __init__(
         self,

@@ -145,6 +145,14 @@ HTTPPost = Callable[
     HTTPResult,
 ]
 
+#: 流式 HTTP 调用的签名。
+#: on_line 接收 SSE 的每一行文本；实现方遵守与 HTTPPost 相同的异常约定。
+HTTPStreamPost = Callable[
+    [str, Mapping[str, Any], Mapping[str, str], float,
+     Callable[[str], None]],
+    HTTPResult,
+]
+
 
 def default_http_post(
     url: str,
@@ -206,6 +214,222 @@ def default_http_post(
         raise LLMRequestError(f"网络错误：{exc}") from exc
 
 
+def default_http_post_stream(
+    url: str,
+    payload: Mapping[str, Any],
+    headers: Mapping[str, str],
+    timeout: float,
+    on_line: Callable[[str], None],
+) -> HTTPResult:
+    """流式 POST：逐行把 SSE 文本交给 on_line。
+
+    约定与 default_http_post 一致：
+        · 2xx 读完流后返回 HTTPResult(status=2xx, body="")
+        · 4xx / 5xx 读出错误体，返回 HTTPResult（不调用 on_line）
+        · 没拿到响应（超时/断网）抛 LLMTimeoutError / LLMRequestError
+    """
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers=dict(headers),
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(response.status)
+            response_headers = {k: v for k, v in response.headers.items()}
+            for raw_line in response:
+                line = raw_line.decode("utf-8", errors="replace")
+                on_line(line.rstrip("\r\n"))
+            return HTTPResult(
+                status=status,
+                body="",
+                headers=response_headers,
+            )
+
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001 - 读不出来就算了，不掩盖原始错误
+            body = ""
+        return HTTPResult(
+            status=int(exc.code),
+            body=body,
+            headers={k: v for k, v in (exc.headers or {}).items()},
+        )
+
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (socket.timeout, TimeoutError)):
+            raise LLMTimeoutError(f"请求超时（{timeout} 秒）") from exc
+        raise LLMRequestError(f"网络错误：{exc.reason}") from exc
+
+    except (socket.timeout, TimeoutError) as exc:
+        raise LLMTimeoutError(f"请求超时（{timeout} 秒）") from exc
+
+    except OSError as exc:
+        raise LLMRequestError(f"网络错误：{exc}") from exc
+
+
+class _StreamAccumulator:
+    """把 OpenAI-compatible SSE chunks 聚合成一份完整响应 JSON。
+
+    流式只改变「收到内容的时间」，不改变最终契约：
+    上层仍然拿到同一个 LLMResponse（content / reasoning / tool_calls /
+    usage / finish_reason）。
+    """
+
+    def __init__(self, on_delta: Callable[[Dict[str, Any]], None]):
+        self._on_delta = on_delta
+        self._content: list[str] = []
+        self._reasoning: list[str] = []
+        self._tool_calls: Dict[int, Dict[str, Any]] = {}
+        self._usage: Optional[Mapping[str, Any]] = None
+        self._model = ""
+        self._finish_reason: Optional[str] = None
+        self._done = False
+        self.emitted_delta = False
+
+    def _emit(self, delta: Dict[str, Any]) -> None:
+        self.emitted_delta = True
+        self._on_delta(delta)
+
+    def feed_line(self, line: str) -> None:
+        if self._done:
+            return
+        text = str(line or "").strip()
+        if not text or text.startswith(":"):
+            return
+        if not text.startswith("data:"):
+            return
+        payload = text[5:].strip()
+        if not payload:
+            return
+        if payload == "[DONE]":
+            self._done = True
+            return
+        try:
+            chunk = json.loads(payload)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise LLMRequestError(
+                f"流式返回的 chunk 不是合法 JSON：{exc}；开头："
+                f"{payload[:120]!r}"
+            ) from exc
+        if not isinstance(chunk, Mapping):
+            raise LLMRequestError("流式返回的 chunk 顶层必须是对象")
+        if "error" in chunk and not chunk.get("choices"):
+            raise LLMRequestError(
+                "流式返回错误：" + json.dumps(
+                    chunk.get("error"), ensure_ascii=False))
+
+        if chunk.get("model"):
+            self._model = str(chunk["model"])
+        usage = chunk.get("usage")
+        if isinstance(usage, Mapping):
+            self._usage = usage
+
+        choices = chunk.get("choices")
+        if isinstance(choices, list):
+            for choice in choices:
+                if not isinstance(choice, Mapping):
+                    continue
+                delta = choice.get("delta")
+                if isinstance(delta, Mapping):
+                    self._consume_delta(delta)
+                finish = choice.get("finish_reason")
+                if finish is not None:
+                    self._finish_reason = str(finish)
+
+    def _consume_delta(self, delta: Mapping[str, Any]) -> None:
+        content = delta.get("content")
+        if isinstance(content, str) and content:
+            self._content.append(content)
+            self._emit({"type": "content_delta", "text": content})
+        reasoning = _read_reasoning(delta)
+        if reasoning:
+            self._reasoning.append(reasoning)
+            self._emit({"type": "reasoning_delta", "text": reasoning})
+        raw_calls = delta.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for raw_call in raw_calls:
+                if not isinstance(raw_call, Mapping):
+                    continue
+                index = raw_call.get("index")
+                try:
+                    idx = int(index) if index is not None else 0
+                except (TypeError, ValueError):
+                    idx = 0
+                entry = self._tool_calls.setdefault(idx, {
+                    "id": "",
+                    "type": "function",
+                    "name": "",
+                    "arguments": "",
+                })
+                if raw_call.get("id"):
+                    entry["id"] = str(raw_call["id"])
+                if raw_call.get("type"):
+                    entry["type"] = str(raw_call["type"])
+                function = raw_call.get("function")
+                name_piece = ""
+                arguments_piece = ""
+                if isinstance(function, Mapping):
+                    raw_name = function.get("name")
+                    if isinstance(raw_name, str) and raw_name:
+                        name_piece = raw_name
+                        if not entry["name"]:
+                            entry["name"] = raw_name
+                    raw_args = function.get("arguments")
+                    if raw_args is not None:
+                        arguments_piece = str(raw_args)
+                        entry["arguments"] += arguments_piece
+                self._emit({
+                    "type": "tool_call_delta",
+                    "index": idx,
+                    "id": str(raw_call.get("id") or ""),
+                    "name": name_piece,
+                    "arguments": arguments_piece,
+                })
+
+    def build(self, resolved_model: str) -> Dict[str, Any]:
+        calls: list[Dict[str, Any]] = []
+        for idx in sorted(self._tool_calls):
+            entry = self._tool_calls[idx]
+            if not entry["name"]:
+                continue
+            call: Dict[str, Any] = {
+                "type": entry["type"] or "function",
+                "function": {
+                    "name": entry["name"],
+                    "arguments": entry["arguments"],
+                },
+            }
+            if entry["id"]:
+                call["id"] = entry["id"]
+            calls.append(call)
+        message: Dict[str, Any] = {
+            "role": "assistant",
+            "content": "".join(self._content),
+        }
+        reasoning = "".join(self._reasoning)
+        if reasoning:
+            message["reasoning_content"] = reasoning
+        if calls:
+            message["tool_calls"] = calls
+        return {
+            "model": self._model or resolved_model,
+            "choices": [{
+                "index": 0,
+                "message": message,
+                "finish_reason": self._finish_reason,
+            }],
+            "usage": (
+                dict(self._usage)
+                if isinstance(self._usage, Mapping) else {}
+            ),
+        }
+
+
 # ============================================================
 # 基类
 # ============================================================
@@ -248,12 +472,16 @@ class OpenAICompatibleProvider(LLMProvider):
     #: OpenAI 兼容协议**必须**有端点，所以是 True；Mock 声明 False。
     requires_base_url = True
 
+    #: 是否支持 OpenAI-compatible 流式响应（SSE）。
+    supports_streaming = True
+
     def __init__(
         self,
         provider_config: Optional[Mapping[str, Any]] = None,
         default_model: str = "",
         http_post: Optional[HTTPPost] = None,
         api_key_override: Optional[str] = None,
+        http_post_stream: Optional[HTTPStreamPost] = None,
     ):
         """
         参数：
@@ -342,6 +570,12 @@ class OpenAICompatibleProvider(LLMProvider):
 
         # 可替换的 HTTP 层
         self._http_post: HTTPPost = http_post or default_http_post
+        self._http_post_stream: HTTPStreamPost = (
+            http_post_stream or default_http_post_stream)
+        #: 流式请求是否带 `stream_options.include_usage`。
+        #: 缺少 usage 时 token 用量会是 unknown（不估算、不伪造）。
+        self.stream_include_usage = bool(
+            cfg.get("stream_include_usage", True))
 
         self.call_count = 0
         self.error_count = 0
@@ -559,11 +793,14 @@ class OpenAICompatibleProvider(LLMProvider):
 
         return payload
 
-    def build_headers(self, *, session_id: str = "") -> Dict[str, str]:
+    def build_headers(
+        self, *, session_id: str = "", stream: bool = False,
+    ) -> Dict[str, str]:
         """构造请求头。Key 只在这里出现，不会进日志。"""
         headers = {
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": (
+                "text/event-stream" if stream else "application/json"),
             # urllib 默认的 `Python-urllib/3.x` 会被部分网关的
             # Cloudflare 规则拦成 403 / error code 1010（OpenCode Zen
             # 实测如此）。显式 UA 既能让网关正常路由，也方便对方识别。
@@ -1086,6 +1323,12 @@ class OpenAICompatibleProvider(LLMProvider):
             kwargs.pop("supports_image_input", False))
         # 当前 model profile 的工具调用格式；只参与响应后处理，不进入 payload。
         tool_call_format = kwargs.pop("tool_call_format", None)
+        # 流式增量回调：只用于实时展示，不改变最终 LLMResponse 契约。
+        on_stream_delta = kwargs.pop("on_stream_delta", None)
+        streaming = (
+            callable(on_stream_delta)
+            and bool(getattr(self, "supports_streaming", False))
+        )
         effective_tokens, clipped = self.clip_cognitive_budget(
             requested_budget, max_tokens)
         self._last_requested_budget = self._as_budget_int(requested_budget)
@@ -1116,21 +1359,59 @@ class OpenAICompatibleProvider(LLMProvider):
             supports_image_input=model_supports_images,
             **kwargs,
         )
-        headers = self.build_headers(session_id=llm_session_id)
+        if streaming:
+            payload["stream"] = True
+            if self.stream_include_usage:
+                options = payload.get("stream_options")
+                options = (
+                    dict(options) if isinstance(options, Mapping) else {})
+                options["include_usage"] = True
+                payload["stream_options"] = options
+        headers = self.build_headers(
+            session_id=llm_session_id, stream=streaming)
+
+        emitted_delta = False
+
+        def _emit_delta(delta: Dict[str, Any]) -> None:
+            nonlocal emitted_delta
+            emitted_delta = True
+            try:
+                on_stream_delta(delta)
+            except Exception as exc:                          # noqa: BLE001
+                # 展示回调失败不能让模型调用失败。
+                logger.warning(
+                    "on_stream_delta 回调失败：%s: %s",
+                    type(exc).__name__, exc)
+
+        def _attempt_http() -> HTTPResult:
+            if not streaming:
+                return self._http_post(
+                    self.endpoint, payload, headers, self.timeout)
+            accumulator = _StreamAccumulator(_emit_delta)
+            stream_result = self._http_post_stream(
+                self.endpoint, payload, headers, self.timeout,
+                accumulator.feed_line)
+            if not stream_result.ok:
+                return stream_result
+            data = accumulator.build(resolved_model)
+            return HTTPResult(
+                status=stream_result.status,
+                body=json.dumps(data, ensure_ascii=False),
+                headers=stream_result.headers,
+            )
 
         started = time.perf_counter()
         try:
             try:
-                result = self._http_post(
-                    self.endpoint, payload, headers, self.timeout)
+                result = _attempt_http()
             except LLMTimeoutError:
-                if self.timeout_retries < 1:
+                if self.timeout_retries < 1 or (
+                        streaming and emitted_delta):
                     raise
                 logger.warning(
                     "LLM 请求超时，重试一次：provider=%s timeout=%ss",
                     self.name, self.timeout)
-                result = self._http_post(
-                    self.endpoint, payload, headers, self.timeout)
+                result = _attempt_http()
         except LLMRequestError as exc:
             # ⚠️ **实测抓到的泄露点**：
             #    以前这里直接 `raise` —— 如果 HTTP 层把 key 拼进了消息
