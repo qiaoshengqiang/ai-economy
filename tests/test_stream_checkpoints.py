@@ -458,3 +458,120 @@ def test_controller_agent_stream_persists_checkpoint_by_call_id(tmp_path):
         assert persisted.content == "输出"
     finally:
         controller.close()
+
+
+def test_live_stream_rolling_window_keeps_updating_after_cap(tmp_path):
+    from work.controller import AIEOSController, FRONT_STREAM_TEXT_LIMIT
+
+    controller = _controller(tmp_path)
+    try:
+        controller._front_stream_start("job_roll")
+        first = "a" * FRONT_STREAM_TEXT_LIMIT
+        controller._front_stream_delta({
+            "type": "content_delta", "text": first})
+        controller._front_stream_delta({
+            "type": "content_delta", "text": "TAIL"})
+        snapshot = controller.front_stream_snapshot()
+        assert snapshot["content"].endswith("TAIL")
+        assert len(snapshot["content"]) == FRONT_STREAM_TEXT_LIMIT
+        assert snapshot["content_chars"] == FRONT_STREAM_TEXT_LIMIT + 4
+        assert snapshot["content_truncated"] is True
+
+        controller._front_stream_delta({
+            "type": "content_delta", "text": "MORE"})
+        snapshot = controller.front_stream_snapshot()
+        assert snapshot["content"].endswith("MORE")
+        assert snapshot["content_chars"] == FRONT_STREAM_TEXT_LIMIT + 8
+        checkpoint = controller.stream_checkpoints.load("front:job_roll")
+        assert checkpoint.content == first + "TAIL" + "MORE"
+
+        callback = controller._task_stream_callback("task_roll", "agent_b")
+        callback({"type": "reset"})
+        callback({
+            "type": "content_delta",
+            "text": "b" * FRONT_STREAM_TEXT_LIMIT,
+            "call_id": "call_roll",
+        })
+        callback({
+            "type": "content_delta", "text": "NEW",
+            "call_id": "call_roll",
+        })
+        item = controller.agent_streams_snapshot()[0]
+        assert item["content"].endswith("NEW")
+        assert len(item["content"]) == FRONT_STREAM_TEXT_LIMIT
+        assert item["content_chars"] == FRONT_STREAM_TEXT_LIMIT + 3
+        assert item["content_truncated"] is True
+    finally:
+        controller.close()
+
+
+def test_controller_record_round_bumps_event_snapshot_revision(tmp_path):
+    from ui.rounds import TaskRoundLog
+    from ui.server import _sse_change
+
+    controller = _controller(tmp_path)
+    controller.round_log = TaskRoundLog(tmp_path / "rounds")
+    try:
+        before = controller.event_snapshot()
+        controller._record_round("task_round_live", {"round": 1})
+        after = controller.event_snapshot()
+        assert after["round_revisions"]["task_round_live"] == 1
+        assert _sse_change(before, after) is not None
+        controller._record_round("task_round_live", {"round": 2})
+        again = controller.event_snapshot()
+        assert again["round_revisions"]["task_round_live"] == 2
+        assert _sse_change(after, again) is not None
+    finally:
+        controller.close()
+
+
+def test_tool_loop_emits_round_complete_after_each_turn():
+    from work.tool_loop import run_tool_loop
+
+    class _Agent:
+        name = "小博"
+        has_brain = True
+        last_usage = {"cost_ai": 0.01}
+
+        def __init__(self):
+            self.calls = 0
+
+        def generate(self, messages=None, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    content="先写文件",
+                    tool_calls=[{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "workspace_write",
+                            "arguments": '{"path":"a.txt","content":"hi"}',
+                        },
+                    }],
+                    tool_calls_source="api",
+                    total_tokens=10,
+                    output_tokens=4,
+                    finish_reason="tool_calls",
+                    reasoning="",
+                )
+            return SimpleNamespace(
+                content="完成", tool_calls=[],
+                tool_calls_source="none", total_tokens=8,
+                output_tokens=2, finish_reason="stop", reasoning="",
+            )
+
+    result = run_tool_loop(
+        agent=_Agent(),
+        messages=[{"role": "user", "content": "写文件"}],
+        tools=[{"type": "function", "function": {
+            "name": "workspace_write"}}],
+        execute_tool=lambda name, args: {"ok": True},
+        max_turns=4,
+        max_tool_calls=4,
+    )
+    kinds = [item.get("type") for item in result.events]
+    assert kinds == [
+        "model", "tool", "round_complete",
+        "model", "round_complete",
+    ]

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import socket
 from types import SimpleNamespace
+
+import pytest
 
 from front import FrontIntent
 from front.runtime import (
@@ -452,5 +455,79 @@ def test_front_live_panel_wired_in_ui():
     assert "updateLiveStream" in app
     assert "front_stream" in app
     assert "EventSource" in app
+    assert "仅显示最近内容" in app
+    assert "等待上一条 Front 请求结束" in app
+    assert "content_chars" in app
     assert ".front-live" in style
     assert '"front_stream"' in server or "front_stream" in server
+    task_js = (static / "task.js").read_text(encoding="utf-8")
+    assert "仅显示最近内容" in task_js
+    assert "content_chars" in task_js
+
+
+def test_streaming_uses_shorter_idle_timeout(monkeypatch):
+    from llm.deepseek import DeepSeekProvider, HTTPResult
+
+    seen = {}
+
+    def stream_post(url, payload, headers, timeout, on_line):
+        seen["timeout"] = timeout
+        for line in [
+            'data: {"choices":[{"index":0,"delta":{"content":"ok"},'
+            '"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ]:
+            on_line(line)
+        return HTTPResult(200, "")
+
+    provider = DeepSeekProvider(
+        {"timeout_seconds": 300},
+        "deepseek-chat",
+        api_key_override="sk-test",
+        http_post_stream=stream_post,
+    )
+    response = provider.generate(
+        messages="hi", on_stream_delta=lambda _delta: None)
+
+    assert response.content == "ok"
+    assert seen["timeout"] == 300.0
+    assert provider.stream_idle_timeout == provider.DEFAULT_STREAM_IDLE_TIMEOUT == 90.0
+
+
+def test_default_stream_reports_idle_timeout_after_partial_output(monkeypatch):
+    from llm.base import LLMTimeoutError
+    from llm.openai_compatible import default_http_post_stream
+
+    class _StallResponse:
+        status = 200
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def __iter__(self):
+            yield (
+                'data: {"choices":[{"index":0,"delta":'
+                '{"reasoning_content":"partial"}}]}\n'
+            ).encode("utf-8")
+            raise socket.timeout("stalled")
+
+    monkeypatch.setattr(
+        "llm.openai_compatible.urllib.request.urlopen",
+        lambda *_args, **_kwargs: _StallResponse(),
+    )
+    lines = []
+    with pytest.raises(LLMTimeoutError) as excinfo:
+        default_http_post_stream(
+            "https://example.invalid/chat",
+            {"model": "x"},
+            {},
+            300.0,
+            lines.append,
+            idle_timeout=90.0,
+        )
+    assert "流式输出空闲超时" in str(excinfo.value)
+    assert lines

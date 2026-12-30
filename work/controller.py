@@ -428,6 +428,8 @@ class AIEOSController:
             self.task_directories.root / "stream_checkpoints")
         self._checkpoint_last_save: Dict[str, float] = {}
         self._checkpoint_saved_chars: Dict[str, int] = {}
+        #: task_id -> 轮次写入版本；用于 SSE 实时通知详情页刷新。
+        self._round_revisions: Dict[str, int] = {}
         #: 进程重启后，上次进程遗留的 active 检查点标记为 interrupted。
         self._interrupted_stream_checkpoints = (
             self.stream_checkpoints.mark_stale_interrupted())
@@ -2410,6 +2412,8 @@ class AIEOSController:
                 "seq": 0,
                 "reasoning": "",
                 "content": "",
+                "reasoning_chars": 0,
+                "content_chars": 0,
                 "reasoning_truncated": False,
                 "content_truncated": False,
                 "continuation": 0,
@@ -2477,6 +2481,8 @@ class AIEOSController:
             if kind == "reset":
                 stream["reasoning"] = ""
                 stream["content"] = ""
+                stream["reasoning_chars"] = 0
+                stream["content_chars"] = 0
                 stream["reasoning_truncated"] = False
                 stream["content_truncated"] = False
                 stream["continuation"] = 0
@@ -2547,9 +2553,11 @@ class AIEOSController:
             elif kind == "resume_seed":
                 seed_content = str(delta.get("content") or "")
                 seed_reasoning = str(delta.get("reasoning") or "")
-                stream["content"] = seed_content[:FRONT_STREAM_TEXT_LIMIT]
+                stream["content"] = seed_content[-FRONT_STREAM_TEXT_LIMIT:]
                 stream["reasoning"] = (
-                    seed_reasoning[:FRONT_STREAM_TEXT_LIMIT])
+                    seed_reasoning[-FRONT_STREAM_TEXT_LIMIT:])
+                stream["content_chars"] = len(seed_content)
+                stream["reasoning_chars"] = len(seed_reasoning)
                 stream["content_truncated"] = (
                     len(seed_content) > FRONT_STREAM_TEXT_LIMIT)
                 stream["reasoning_truncated"] = (
@@ -2664,15 +2672,8 @@ class AIEOSController:
                 key = (
                     "reasoning" if kind == "reasoning_delta"
                     else "content")
-                flag = f"{key}_truncated"
-                current = str(stream.get(key) or "")
-                remaining = FRONT_STREAM_TEXT_LIMIT - len(current)
-                if remaining > 0:
-                    stream[key] = current + text[:remaining]
-                    if len(text) > remaining:
-                        stream[flag] = True
-                else:
-                    stream[flag] = True
+                self._stream_store_text(
+                    stream, key, text, FRONT_STREAM_TEXT_LIMIT)
                 if checkpoint is not None:
                     # 检查点保存完整增量，不受 UI 展示上限限制。
                     setattr(
@@ -2725,6 +2726,9 @@ class AIEOSController:
                 "seq": int(stream.get("seq") or 0),
                 "reasoning": str(stream.get("reasoning") or ""),
                 "content": str(stream.get("content") or ""),
+                "reasoning_chars": int(
+                    stream.get("reasoning_chars") or 0),
+                "content_chars": int(stream.get("content_chars") or 0),
                 "reasoning_truncated": bool(
                     stream.get("reasoning_truncated")),
                 "content_truncated": bool(
@@ -2753,15 +2757,19 @@ class AIEOSController:
     def _stream_store_text(
         stream: Dict[str, Any], key: str, text: str, limit: int,
     ) -> None:
+        """追加实时显示文本；超过上限时保留最新尾部窗口并持续更新。"""
+        if limit <= 0 or not text:
+            return
+        chars_key = f"{key}_chars"
+        stream[chars_key] = int(stream.get(chars_key) or 0) + len(text)
         current = str(stream.get(key) or "")
+        combined = current + text
         flag = f"{key}_truncated"
-        remaining = limit - len(current)
-        if remaining > 0:
-            stream[key] = current + text[:remaining]
-            if len(text) > remaining:
-                stream[flag] = True
-        else:
+        if len(combined) > limit:
+            stream[key] = combined[-limit:]
             stream[flag] = True
+        else:
+            stream[key] = combined
 
     def _apply_agent_stream_delta(
         self, stream: Dict[str, Any], delta: Mapping[str, Any],
@@ -2781,6 +2789,8 @@ class AIEOSController:
             stream["content"] = ""
             stream["checkpoint_reasoning"] = ""
             stream["checkpoint_content"] = ""
+            stream["reasoning_chars"] = 0
+            stream["content_chars"] = 0
             stream["reasoning_truncated"] = False
             stream["content_truncated"] = False
             stream["continuation"] = 0
@@ -2796,8 +2806,10 @@ class AIEOSController:
         if kind == "resume_seed":
             seed_content = str(delta.get("content") or "")
             seed_reasoning = str(delta.get("reasoning") or "")
-            stream["content"] = seed_content[:FRONT_STREAM_TEXT_LIMIT]
-            stream["reasoning"] = seed_reasoning[:FRONT_STREAM_TEXT_LIMIT]
+            stream["content"] = seed_content[-FRONT_STREAM_TEXT_LIMIT:]
+            stream["reasoning"] = seed_reasoning[-FRONT_STREAM_TEXT_LIMIT:]
+            stream["content_chars"] = len(seed_content)
+            stream["reasoning_chars"] = len(seed_reasoning)
             stream["checkpoint_content"] = seed_content
             stream["checkpoint_reasoning"] = seed_reasoning
             stream["content_truncated"] = (
@@ -3012,6 +3024,8 @@ class AIEOSController:
                         "seq": 0,
                         "reasoning": "",
                         "content": "",
+                        "reasoning_chars": 0,
+                        "content_chars": 0,
                         "checkpoint_reasoning": "",
                         "checkpoint_content": "",
                         "reasoning_truncated": False,
@@ -3142,6 +3156,10 @@ class AIEOSController:
                     "seq": int(stream.get("seq") or 0),
                     "reasoning": str(stream.get("reasoning") or ""),
                     "content": str(stream.get("content") or ""),
+                    "reasoning_chars": int(
+                        stream.get("reasoning_chars") or 0),
+                    "content_chars": int(
+                        stream.get("content_chars") or 0),
                     "reasoning_truncated": bool(
                         stream.get("reasoning_truncated")),
                     "content_truncated": bool(
@@ -6774,6 +6792,8 @@ class AIEOSController:
                 last.get("at") or "",
                 str(last.get("text") or "")[:120],
             ))
+        with self._lock:
+            round_revisions = dict(self._round_revisions)
         return {
             "front_agent": str(state.get("front_agent") or ""),
             "running_jobs": int(state.get("running_jobs") or 0),
@@ -6783,6 +6803,7 @@ class AIEOSController:
             "tasks": tasks,
             "message_count": len(messages),
             "last_message": last_message,
+            "round_revisions": round_revisions,
         }
 
     def task_detail(self, task_id: str) -> Dict[str, Any]:
@@ -7006,10 +7027,14 @@ class AIEOSController:
     def _record_round(self, task_id: str, payload: Dict[str, Any]) -> None:
         if self.round_log is None:
             return
+        key = str(task_id or "")
         try:
-            self.round_log.append(task_id, payload)
+            self.round_log.append(key, payload)
         except Exception:                                     # noqa: BLE001
-            pass
+            return
+        with self._lock:
+            self._round_revisions[key] = int(
+                self._round_revisions.get(key, 0)) + 1
 
     def _rounds(self, task_id: str) -> List[Dict[str, Any]]:
         if self.round_log is None:

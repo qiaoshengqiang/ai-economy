@@ -44,6 +44,7 @@
 | [UI_COMMUNICATION_INTEGRATION.md](UI_COMMUNICATION_INTEGRATION.md) | 中 | **UI 通信接入 · Human↔Front · Front↔Worker · Task 生命周期 · Pi inbox/outbox**（Phase 1–4 `CURRENT`） | 做 UI / Front / Worker / Task 通信时 |
 | [TOOL_RUNTIME_V1_DESIGN.md](TOOL_RUNTIME_V1_DESIGN.md) | 中 | **受控代码执行 / 测试 · 公共只读工具库 · 独立 run 目录**（`CURRENT`） | 做代码执行 / 测试 / 工具时 |
 | [AGENT_SANDBOX_ISOLATION.md](AGENT_SANDBOX_ISOLATION.md) | 中 | **Agent 执行沙箱与隔离（`FUTURE` 待办）** —— 当前无 OS 级隔离的风险、主流 harness 调研、候选方向（容器 / Seatbelt / 审批层） | 做隔离 / 安全 / 容器化评估时 |
+| [TRUNCATION_CONTINUATION_IMPROVEMENTS.md](TRUNCATION_CONTINUATION_IMPROVEMENTS.md) | 中 | **截断与续写改进（`FUTURE` 待改进项）** —— 截断分类、预算升级、reasoning-only、Front JSON、DeepSeek prefix completion 与主流 harness 调研 | 做截断续写策略改进时 |
 | [OUTPUT_COMMIT.md](OUTPUT_COMMIT.md) | 短 | **已移除（`REMOVED`）**：历史 Output Commit 设计 | 仅查历史时 |
 | [PROJECT_WORKDIR.md](PROJECT_WORKDIR.md) | 短 | **工作目录模型（简化版 `CURRENT`）**：默认 workspace/ 或用户选择目录 | 做工作目录 / 目录锁时 |
 | [DISCUSSION_MODE.md](DISCUSSION_MODE.md) | 中 | **讨论模式：生活区 / 工作区 + 安全 Markdown + @ 唤醒 + Front 权限**（`CURRENT`） | 做讨论模式 / 唤醒 / 帖子渲染时 |
@@ -99,7 +100,7 @@ ADR            ← 单个决策的历史与理由（中）
 |---|---|
 | **版本** | **`v0.3.1`**（当前状态见 [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md)） |
 | **阶段** | Agent Core V1 · Tool Runtime V1 · 统一工作目录 · Pi Work（autonomous / discussion）· Builtin Native Tool Calling · 讨论区（生活区 / 工作区）· 统一 Agent Inbox 已实现 |
-| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6134 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
+| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6142 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
 | **协议** | v1 |
 | **Memory 四层** | **Layer 1 `CURRENT`** · **Layer 2 `CURRENT`** · Layer 3/4 `FUTURE`（见 AGENTS.md §4） |
 | **Task Workspace** | `TaskWorkspaceRef` 仍是纯引用；**Workspace Core v1 已实现**（资源树 / 锁 / 版本，ADR-0029） |

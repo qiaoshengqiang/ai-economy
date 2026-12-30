@@ -183,6 +183,9 @@ def test_pi_work_runtime_completes_and_ingests_memory(db, monkeypatch, tmp_path)
             if event_sink is not None:
                 for event in events:
                     event_sink(event)
+                    if event.get("type") == "turn_end":
+                        # 轮次完成即写入 round_sink，不等整个 run 返回。
+                        assert rounds and rounds[0]["round"] == 1
             return PiRunResult(events=events, exit_code=0)
 
     monkeypatch.setattr(

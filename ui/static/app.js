@@ -386,6 +386,33 @@
 
   function updateLiveStream(stream) {
     if (!els.frontLive) return;
+    const pendingJobId = (
+      pendingFront && pendingFront.jobId ? String(pendingFront.jobId) : "");
+    const isQueued = () => ({
+      job_id: pendingJobId,
+      status: "queued",
+      seq: 0,
+      reasoning: "",
+      content: "",
+      active: true,
+      updated_at: "",
+    });
+    if (
+      stream && typeof stream === "object" && stream.active !== false
+      && pendingJobId && stream.job_id
+      && String(stream.job_id) !== pendingJobId
+    ) {
+      // 新提交的 Front 请求还在等上一条请求释放锁：不能展示旧请求的卡住流。
+      stream = isQueued();
+    } else if (
+      (!stream || typeof stream !== "object") && pendingJobId && state
+    ) {
+      const job = (state.jobs || []).find(
+        (item) => String(item.job_id || "") === pendingJobId);
+      if (job && job.status === "FRONT_ANALYZING") {
+        stream = isQueued();
+      }
+    }
     if (!stream || typeof stream !== "object" || stream.active === false) {
       if (liveStream) clearLiveStream();
       return;
@@ -407,7 +434,9 @@
     if (!changed) return;
     liveStreamSignature = signature;
     const statusParts = [];
-    if (stream.status === "continuing") {
+    if (stream.status === "queued") {
+      statusParts.push("等待上一条 Front 请求结束…");
+    } else if (stream.status === "continuing") {
       statusParts.push("截断续写中");
     } else {
       statusParts.push("生成中");
@@ -415,14 +444,24 @@
     if (Number(stream.continuation) > 0) {
       statusParts.push(`续写 ${stream.continuation}`);
     }
-    if (stream.reasoning_truncated) statusParts.push("思考过长已截断");
-    if (stream.content_truncated) statusParts.push("输出过长已截断");
+    if (stream.reasoning_truncated) {
+      const total = Number(stream.reasoning_chars || 0)
+        || reasoning.length;
+      statusParts.push(`思考仅显示最近内容（共 ${total} 字符）`);
+    }
+    if (stream.content_truncated) {
+      const total = Number(stream.content_chars || 0)
+        || content.length;
+      statusParts.push(`输出仅显示最近内容（共 ${total} 字符）`);
+    }
     const hasReasoning = !!reasoning;
     const hasContent = !!content;
     els.frontLiveStatus.textContent = (
-      hasReasoning || hasContent
+      stream.status === "queued"
         ? statusParts.join(" · ")
-        : "等待模型输出…");
+        : (hasReasoning || hasContent
+          ? statusParts.join(" · ")
+          : "等待模型输出…"));
     els.frontLiveReasoningWrap.hidden = !hasReasoning;
     if (els.frontLiveReasoning.textContent !== reasoning) {
       els.frontLiveReasoning.textContent = reasoning;
@@ -465,8 +504,18 @@
     if (Number(stream.continuation) > 0) {
       parts.push(`续写 ${stream.continuation}`);
     }
-    if (stream.reasoning_truncated) parts.push("思考过长已截断");
-    if (stream.content_truncated) parts.push("输出过长已截断");
+    if (stream.reasoning_truncated) {
+      const total = Number(stream.reasoning_chars || 0);
+      parts.push(total
+        ? `思考仅显示最近内容（共 ${total} 字符）`
+        : "思考仅显示最近内容");
+    }
+    if (stream.content_truncated) {
+      const total = Number(stream.content_chars || 0);
+      parts.push(total
+        ? `输出仅显示最近内容（共 ${total} 字符）`
+        : "输出仅显示最近内容");
+    }
     return parts.join(" · ");
   }
 

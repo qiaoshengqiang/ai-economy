@@ -262,7 +262,11 @@ class BuiltinNativeRuntime:
             def _on_event(event: Dict[str, Any]) -> None:
                 nonlocal current_round
                 kind = str(event.get("type") or "")
-                if kind == "model":
+                if kind == "round_complete":
+                    if current_round is not None:
+                        _emit_round(current_round)
+                        current_round = None
+                elif kind == "model":
                     if current_round is not None:
                         _emit_round(current_round)
                     content = str(event.get("content") or "")

@@ -1481,11 +1481,31 @@ thread_id: {self.discussion_thread_id}
                             "--extension", str(self._vision_extension_path()),
                             "--thinking", thinking],
                     )
+                    phase_events: List[Dict[str, Any]] = []
+                    emitted_rounds = 0
+
+                    def _on_pi_event(event: Dict[str, Any]) -> None:
+                        nonlocal emitted_rounds
+                        phase_events.append(event)
+                        self._dispatch_event(event)
+                        if str(event.get("type") or "") != "turn_end":
+                            return
+                        rounds = self._rounds_from_events(
+                            phase_events, actor, phase=phase)
+                        for payload in rounds[emitted_rounds:]:
+                            if self.round_sink is None:
+                                break
+                            try:
+                                self.round_sink(payload)
+                            except Exception:                 # noqa: BLE001
+                                pass
+                        emitted_rounds = len(rounds)
+
                     run = client.run(
                         prompt,
                         timeout_seconds=self.timeout_seconds,
                         should_stop=self.should_stop,
-                        event_sink=self._dispatch_event,
+                        event_sink=_on_pi_event,
                     )
                     all_events.extend(run.events)
                     self._remember_tool_results(run.events)
@@ -1494,7 +1514,18 @@ thread_id: {self.discussion_thread_id}
                         all_stderr.append(run.stderr)
                     if not self.use_llm_proxy:
                         self._record_usage(actor, run.events, provider, model)
-                    self._emit_rounds(run.events, actor, phase=phase)
+                    if emitted_rounds == 0:
+                        self._emit_rounds(run.events, actor, phase=phase)
+                    else:
+                        remaining = self._rounds_from_events(
+                            run.events, actor, phase=phase)
+                        for payload in remaining[emitted_rounds:]:
+                            if self.round_sink is None:
+                                break
+                            try:
+                                self.round_sink(payload)
+                            except Exception:                 # noqa: BLE001
+                                pass
                     phase_runs.append({
                         "phase": phase,
                         "thinking": thinking,

@@ -1012,8 +1012,16 @@
     if (Number(stream.continuation) > 0) {
       parts.push(`续写 ${stream.continuation}`);
     }
-    if (stream.reasoning_truncated) parts.push("思考过长已截断");
-    if (stream.content_truncated) parts.push("输出过长已截断");
+    if (stream.reasoning_truncated) {
+      const total = Number(stream.reasoning_chars || 0)
+        || String(stream.reasoning || "").length;
+      parts.push(`思考仅显示最近内容（共 ${total} 字符）`);
+    }
+    if (stream.content_truncated) {
+      const total = Number(stream.content_chars || 0)
+        || String(stream.content || "").length;
+      parts.push(`输出仅显示最近内容（共 ${total} 字符）`);
+    }
     setText(node.status, parts.join(" · "));
     const reasoning = String(stream.reasoning || "");
     if (node.reasoningPre.textContent !== reasoning) {

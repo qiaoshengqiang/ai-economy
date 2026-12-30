@@ -214,12 +214,23 @@ def default_http_post(
         raise LLMRequestError(f"网络错误：{exc}") from exc
 
 
+def _set_response_read_timeout(response: Any, timeout: float) -> None:
+    """把已建立连接的响应读取超时调整为流空闲超时（失败则保留原超时）。"""
+    try:
+        sock = response.fp.raw._sock
+        sock.settimeout(float(timeout))
+    except Exception:                                         # noqa: BLE001
+        return
+
+
 def default_http_post_stream(
     url: str,
     payload: Mapping[str, Any],
     headers: Mapping[str, str],
     timeout: float,
     on_line: Callable[[str], None],
+    *,
+    idle_timeout: Optional[float] = None,
 ) -> HTTPResult:
     """流式 POST：逐行把 SSE 文本交给 on_line。
 
@@ -236,8 +247,12 @@ def default_http_post_stream(
         method="POST",
     )
 
+    stream_started = False
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            stream_started = True
+            if idle_timeout is not None and float(idle_timeout) > 0:
+                _set_response_read_timeout(response, float(idle_timeout))
             status = int(response.status)
             response_headers = {k: v for k, v in response.headers.items()}
             for raw_line in response:
@@ -262,10 +277,26 @@ def default_http_post_stream(
 
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, (socket.timeout, TimeoutError)):
+            if stream_started:
+                idle = (
+                    float(idle_timeout)
+                    if idle_timeout is not None and float(idle_timeout) > 0
+                    else timeout)
+                raise LLMTimeoutError(
+                    f"流式输出空闲超时（{idle:g} 秒未收到新数据）"
+                ) from exc
             raise LLMTimeoutError(f"请求超时（{timeout} 秒）") from exc
         raise LLMRequestError(f"网络错误：{exc.reason}") from exc
 
     except (socket.timeout, TimeoutError) as exc:
+        if stream_started:
+            idle = (
+                float(idle_timeout)
+                if idle_timeout is not None and float(idle_timeout) > 0
+                else timeout)
+            raise LLMTimeoutError(
+                f"流式输出空闲超时（{idle:g} 秒未收到新数据）"
+            ) from exc
         raise LLMTimeoutError(f"请求超时（{timeout} 秒）") from exc
 
     except OSError as exc:
@@ -461,6 +492,8 @@ class OpenAICompatibleProvider(LLMProvider):
     DEFAULT_MODEL_ENV = "OPENAI_MODEL"
     DEFAULT_CHAT_PATH = "/chat/completions"
     DEFAULT_TIMEOUT = 60.0
+    #: 流式响应两行之间允许的最长空闲时间（秒）。超过即判定上游卡流。
+    DEFAULT_STREAM_IDLE_TIMEOUT = 90.0
 
     # 模型名是不是必须由用户显式指定（没有合理的默认值）
     requires_explicit_model = False
@@ -532,6 +565,16 @@ class OpenAICompatibleProvider(LLMProvider):
         # 改配置就行，不用改代码。
         self.chat_path = str(cfg.get("chat_path") or self.DEFAULT_CHAT_PATH)
         self.timeout = float(cfg.get("timeout_seconds") or self.DEFAULT_TIMEOUT)
+        idle_timeout = cfg.get("stream_idle_timeout_seconds")
+        if idle_timeout is None:
+            self.stream_idle_timeout = min(
+                self.timeout, self.DEFAULT_STREAM_IDLE_TIMEOUT)
+        else:
+            try:
+                self.stream_idle_timeout = max(0.0, float(idle_timeout))
+            except (TypeError, ValueError):
+                self.stream_idle_timeout = min(
+                    self.timeout, self.DEFAULT_STREAM_IDLE_TIMEOUT)
         #: 超时重试次数（默认 1 次）。超时是少数**可重试**的错误；
         #: 第二次仍超时则交给上层标记 INTERRUPTED。
         self.timeout_retries = max(
@@ -1388,9 +1431,15 @@ class OpenAICompatibleProvider(LLMProvider):
                 return self._http_post(
                     self.endpoint, payload, headers, self.timeout)
             accumulator = _StreamAccumulator(_emit_delta)
-            stream_result = self._http_post_stream(
-                self.endpoint, payload, headers, self.timeout,
-                accumulator.feed_line)
+            if self._http_post_stream is default_http_post_stream:
+                stream_result = self._http_post_stream(
+                    self.endpoint, payload, headers, self.timeout,
+                    accumulator.feed_line,
+                    idle_timeout=self.stream_idle_timeout)
+            else:
+                stream_result = self._http_post_stream(
+                    self.endpoint, payload, headers, self.timeout,
+                    accumulator.feed_line)
             if not stream_result.ok:
                 return stream_result
             data = accumulator.build(resolved_model)

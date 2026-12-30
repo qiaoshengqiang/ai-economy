@@ -767,3 +767,44 @@ def test_native_runtime_streams_model_callback_and_emits_end(tmp_path):
     agent.brain = SimpleNamespace(
         settings=SimpleNamespace(max_output_tokens=65536, max_tokens=65536))
     assert runner._max_output_tokens("agent_b") == 65536
+
+
+def test_native_runtime_flushes_completed_round_before_next_model_call(
+    tmp_path,
+):
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path,
+        [
+            _response("", [_tool_call(
+                "call_1", "workspace_write",
+                {"path": "hello.txt", "content": "hi"})], tokens=12),
+            _response("", [_tool_call(
+                "call_done", "work_complete",
+                {"result_ref": "hello", "summary": "写好了"})], tokens=8),
+        ],
+    )
+    rounds = []
+    observed_round_counts = []
+    original_generate = agent.generate
+
+    def generate(messages=None, **kwargs):
+        observed_round_counts.append(len(rounds))
+        return original_generate(messages=messages, **kwargs)
+
+    agent.generate = generate
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        project_lock_manager=ProjectLockManager(tmp_path / "locks"),
+        max_turns=4,
+        max_tool_calls=4,
+        round_sink=rounds.append,
+    )
+
+    result = runner.run()
+
+    assert result.ok is True, result.error
+    assert observed_round_counts[0] == 0
+    # 第二轮模型调用开始时，第一轮已完成并写入 round_sink。
+    assert observed_round_counts[1] == 1
+    assert len(rounds) == 2

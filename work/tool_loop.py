@@ -686,6 +686,7 @@ def run_tool_loop(
                 "tool_calls_source": source,
                 "phase": "work",
             })
+            _emit({"type": "round_complete", "turn": turn_no})
             return result
 
         history.append({
@@ -908,6 +909,8 @@ def run_tool_loop(
                     f"max_tool_calls={tool_call_limit}")
                 result.messages = history
                 return result
+
+        _emit({"type": "round_complete", "turn": turn_no})
 
     result.messages = history
     result.stop_reason = "max_turns"

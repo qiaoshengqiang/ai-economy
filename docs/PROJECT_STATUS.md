@@ -163,6 +163,9 @@ manifest/交付清单、旧任务残留、Pi workflow 阶段模式、旧 Builtin
 - **恢复粒度**：任务中断恢复按任务状态/阶段恢复，不逐轮恢复；长任务通用 Claim Lease 续租尚未实现。
 - **任务详情页**：当前仍是偏日志/轮次视图，信息偏多，后续随客户端一起改版。
 - **无逐 token 流式输出**：浏览器仍通过轮询，桌面壳新增 `/api/events` 状态事件流；尚无独立客户端。
+- **截断续写仍可改进（`FUTURE`）**：当前统一按正文续写处理，尚未做截断分类
+  （工具调用 / reasoning-only / Front JSON）、输出预算升级、DeepSeek prefix completion 等；
+  详见 [`architecture/TRUNCATION_CONTINUATION_IMPROVEMENTS.md`](architecture/TRUNCATION_CONTINUATION_IMPROVEMENTS.md)。
 - **桌面端**：macOS Electron 桌面壳为 Phase 0，未打包 `.app` / DMG、未签名公证、无自动更新。
 - **平台**：主要验证 macOS；Windows 未支持。
 - **无 OS 级执行沙箱（待办）**：Agent 与 AIEOS 以同一 OS 用户运行；
