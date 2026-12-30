@@ -136,7 +136,11 @@ class WorkLifecycle:
                 "旧 Team 模式已移除。")
         self._require_status(task, TaskStatus.SUBMITTED, "VERIFY")
         self._require_contractor(task, actor, "VERIFY")
-        if self.client is not None:
+        # Commercial Solo（creator=Front, contractor=Worker）：验收仍是
+        # Solo 例外，由承接方自己确认；不能要求 Front 代替验收。
+        self_verify = (
+            task.creator != task.contractor and actor == task.contractor)
+        if self.client is not None and not self_verify:
             try:
                 self.client.verify(
                     task.task_id, actor,
@@ -157,7 +161,11 @@ class WorkLifecycle:
         """VERIFIED → COMPLETED。"""
         self._require_status(task, TaskStatus.VERIFIED, "COMPLETE")
         self._require_contractor(task, actor, "COMPLETE")
-        if self.client is not None:
+        self_complete = (
+            task.mode == TaskMode.SOLO
+            and task.creator != task.contractor
+            and actor == task.contractor)
+        if self.client is not None and not self_complete:
             try:
                 self.client.complete(task.task_id, actor)
             except Exception as exc:                          # noqa: BLE001

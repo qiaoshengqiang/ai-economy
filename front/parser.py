@@ -53,7 +53,8 @@ _NATURAL_DECISION_KEYS = frozenset({
     "reason", "confidence", "deliverables", "constraints",
     "acceptance_expectations", "ambiguities", "non_goals",
     "context_refs", "files", "role", "roles", "workdir", "work_profile",
-    "preferred_agent", "reply_style", "front_mode", "work_mode", "task_id",
+    "preferred_agent", "budget", "budget_aic", "expires_at",
+    "reply_style", "front_mode", "work_mode", "task_id",
     "rework_scope",
 })
 
@@ -290,12 +291,27 @@ def parse_front_decision(
                 brief.front_notes = front_notes or brief.front_notes
                 brief.reply_style = reply_style or brief.reply_style
             role, roles = _roles_from_payload(payload)
+            raw_budget = payload.get("budget")
+            if raw_budget is None:
+                raw_budget = payload.get("budget_aic")
+            budget: Optional[float] = None
+            if raw_budget is not None and str(raw_budget).strip() != "":
+                try:
+                    budget = float(raw_budget)
+                except (TypeError, ValueError):
+                    return None, "handoff_bad_budget"
+                if budget != budget or budget in (float("inf"), float("-inf")):
+                    return None, "handoff_bad_budget"
+                if budget <= 0:
+                    return None, "handoff_bad_budget"
             return FrontDecision(
                 intent=raw_intent, brief=brief,
                 reply=str(payload.get("reply") or "").strip(),
                 reply_style=reply_style,
                 preferred_agent=str(
                     payload.get("preferred_agent") or "").strip(),
+                budget=budget,
+                expires_at=str(payload.get("expires_at") or "").strip(),
                 role=role,
                 roles=roles,
                 workdir=str(payload.get("workdir") or "").strip(),

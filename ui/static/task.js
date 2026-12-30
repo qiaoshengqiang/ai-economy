@@ -393,6 +393,18 @@
     if (task.workdir) {
       addFact("workdir", "工作目录", task.workdir, task.workdir);
     }
+    if (task.budget != null && Number.isFinite(Number(task.budget))) {
+      addFact("budget", "预算",
+        `${Number(task.budget)} ${task.currency || "AIC"}`);
+    }
+    if (task.agreed_price != null
+        && Number.isFinite(Number(task.agreed_price))) {
+      addFact("agreed-price", "成交价",
+        `${Number(task.agreed_price)} ${task.currency || "AIC"}`);
+    }
+    if (task.expires_at) {
+      addFact("expires-at", "过期", task.expires_at);
+    }
     addFact("iteration", "轮次", task.iteration || 1);
     if (job) {
       const jobText = job.status || "";

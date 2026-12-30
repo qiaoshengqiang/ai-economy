@@ -596,9 +596,10 @@ Task 能力的事实边界（由系统强制）：
   handoff，每个 Worker 一个。
 - 同一回合多个 handoff 必须使用不同且互不重叠的 workdir（不能相同，
   也不能一个是另一个的父目录）；路径重叠、重复或缺少 workdir 时拒绝整批。
-- rework / follow_up 一次只能一个；原 Worker 忙时不会排队。
-- Worker 数量有限：单个 handoff 等待空闲 Worker；批量派发需要
-  足够的空闲 Worker，不够时整批失败。
+- rework / follow_up 一次只能一个；原 Worker 忙时排队等待。
+- 没有 preferred_agent 的 handoff 发布为开放任务（需要 budget）；
+  空闲 Agent 在 Life 周期唤醒中自己决定是否 task_claim；
+  指定 Worker 忙时排队等待；批量派发不再因 Worker 不足整批失败。
 
 你有 alarm_cancel 能力。
 任务结束、目标不再需要检查，或你不再需要这个闹钟时，
@@ -636,9 +637,9 @@ set_mode       不修改全局模式
 | 单个 handoff + 相对 workdir | 解析到根目录下并自动创建子目录 |
 | workdir 为绝对路径 / 含 `..` / symlink 逃逸 / 已有文件 | 拒绝整批或单个任务 |
 | rework / follow_up 多个 | 拒绝；一次只能一个 |
-| 空闲 Worker 不足（批量） | 整批失败，不部分派发 |
-| 空闲 Worker 不足（单个 handoff） | 子 Job 进入 `WAITING_FOR_AGENT` 等待 |
-| 原 Worker 忙（rework / follow_up） | 回复「正在忙」，不排队 |
+| 没有 preferred_agent 的 handoff | 发布为 `OFFERED` 开放任务，需要 budget；空闲 Agent 周期唤醒时自己领取 |
+| 指定 Worker 忙（handoff / rework / follow_up） | 排队等待（等待 Worker 空闲） |
+| Worker 数量不足（批量） | 不整批失败；子任务分别排队或发布为开放任务 |
 
 唤醒派发**只创建子 Job**，不在 AlarmService 线程里执行 Task；
 因此一次唤醒不会因为 Task 运行几小时而卡住其他闹钟。

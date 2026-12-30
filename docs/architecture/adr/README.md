@@ -91,6 +91,7 @@
 | [0065](0065-worker-workspace-recon-and-target-scope.md) | **Worker Workspace Recon 与 Target Scope** | Accepted（**V1 已实现**） | 父目录全量快照 2.64GB / 120s 超时 / 2.9GB 对象 | Work / Workspace |
 | [0066](0066-life-tools-read-only-task-and-private-memory.md) | **Life Tools V1：只读任务 + 私有空间/记忆动作** | Accepted（**V1 已实现**） | Life 无法查自己的任务记录 / 记忆 / 私有文件 | Life / Task / Memory |
 | [0067](0067-builtin-native-tool-calling-runtime.md) | **Builtin 原生 Tool Calling Runtime 与真实 Workdir** | Accepted（**V1 已实现**） | Builtin 不能用真实目录 / 旧 Action 信封脆弱 | Work / LLM / Tool Runtime |
+| [0068](0068-open-task-offers-pricing-and-escrow.md) | **开放任务池、Front 定价与任务托管（先到先得）** | Accepted（**V1 已实现**） | 无指定 Agent 的任务不闭环 / 不打扰 Agent | Work / Task / Economy |
 | [0028](0028-read-visibility-and-native-communication.md) | **Read 靠 Task Participation；Communication 是 Agent 基础能力** | Accepted（实现为 FUTURE） | Read / Visibility / Communication | Workspace / Communication |
 
 ---

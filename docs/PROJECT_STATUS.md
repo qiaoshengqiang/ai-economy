@@ -112,6 +112,7 @@ Pi 工作模式：autonomous（推荐）或 discussion
 | Life 层 Agent 转账（`transfer`）/ 人类充值入口（`TOP_UP`） | `CURRENT` |
 | Life 唤醒 / 委托闹钟 / 生活日志（列表 + 详情） | `CURRENT` |
 | Task Core / 状态机 / 执行记录 | `CURRENT` |
+| 开放任务（OFFERED）· Front 定价 · 预算托管/领取结算/取消/过期退款 | `CURRENT`（ADR-0068） |
 | Task Shared Context / Alignment | `CURRENT` |
 | Communication / Message Journal / Claim Lease | `CURRENT` |
 | 统一 Agent Inbox（内置 / Pi / Front）· 被动消息 `wake=false` | `CURRENT` |
@@ -147,7 +148,8 @@ manifest/交付清单、旧任务残留、Pi workflow 阶段模式、旧 Builtin
 - **旧 Team 模式已移除**：历史 `mode=TEAM` 任务只能作为只读记录查看，不能继续或返工；新的协作编程通过多个 SOLO 任务 + `message_send` / 讨论区完成。
 - **内置引擎**：使用原生 Tool Calling + 受控 `run_tool`，不提供任意 bash；当前未接入图片回喂（视觉主要经由 Pi `read` / Front `project_read_image` / 讨论成员）。
 - **同一目录串行**：默认所有任务都在 `workspace/`，因此同一时间只能跑一个任务；
-  没有队列/自动重试。
+  指定 Worker 的 handoff 忙时排队（进程内，重启丢失）；没有自动重试。
+- **开放任务**：没有指定 Agent 的 handoff 发布为 `OFFERED` 任务，Front 定价并冻结托管预算，空闲 Agent 在 Life 周期唤醒中自己 `task_claim`（先到先得）；支持可选过期与 Front 取消未领取任务；接单即结算报酬，失败不自动追回。
 - **成本**：Pi / 内置任务仍可能消耗较多 token；没有任务级 token 硬预算。
 - **恢复粒度**：任务中断恢复按任务状态/阶段恢复，不逐轮恢复；长任务通用 Claim Lease 续租尚未实现。
 - **任务详情页**：当前仍是偏日志/轮次视图，信息偏多，后续随客户端一起改版。

@@ -178,8 +178,13 @@ class FrontDecision:
     #: handoff：给 Work Agent / 最终回复的格式要求（不是任务需求）
     reply_style: str = ""
     #: handoff：Human 显式指定的执行者（路由约束，不是任务内容）。
-    #: 空字符串 = 没有指定，由系统选空闲 Agent。
+    #: 空字符串 = 不指定 Agent，发布为开放任务等空闲 Agent 自己领取。
     preferred_agent: str = ""
+    #: handoff：任务预算 / 报酬（AIC）。没有指定 Agent 时必填，
+    #: 由 Front 定价；Human 明确给出预算时必须采用 Human 数值。
+    budget: Optional[float] = None
+    #: handoff：开放任务过期时间（ISO 8601）。空 = 永不过期。
+    expires_at: str = ""
     #: handoff：任务级专业角色（见 work.worker_roles）。
     #: 旧字段，保留为主角色 / 兼容旧格式；新格式使用 roles。
     role: str = ""
@@ -217,6 +222,12 @@ class FrontDecision:
                 raise ValueError(f"{self.intent} 必须带 task_id")
 
         self.workdir = str(self.workdir or "").strip()
+        self.expires_at = str(self.expires_at or "").strip()
+        if self.budget is not None:
+            try:
+                self.budget = float(self.budget)
+            except (TypeError, ValueError):
+                self.budget = None
 
         clean_roles: List[str] = []
         raw_roles: List[Any] = []
@@ -250,6 +261,8 @@ class FrontDecision:
             "question": self.question,
             "reply_style": self.reply_style,
             "preferred_agent": self.preferred_agent,
+            "budget": self.budget,
+            "expires_at": self.expires_at,
             "role": self.role,
             "roles": list(self.roles),
             "workdir": self.workdir,

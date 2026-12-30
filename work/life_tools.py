@@ -230,6 +230,10 @@ class LifeTools:
     recent_tasks: Optional[Callable[[str, int], List[Dict[str, Any]]]] = None
     task_inspect: Optional[
         Callable[[str, str], Dict[str, Any]]] = None
+    #: 开放任务池（OFFERED Task）：查看 + 先到先得领取。
+    open_tasks: Optional[Callable[[str, int], List[Dict[str, Any]]]] = None
+    claim_task: Optional[
+        Callable[[str, str], Dict[str, Any]]] = None
     task_files: Optional[Callable[[str, str], Dict[str, Any]]] = None
     task_read: Optional[
         Callable[[str, str, str, int, int], Dict[str, Any]]] = None

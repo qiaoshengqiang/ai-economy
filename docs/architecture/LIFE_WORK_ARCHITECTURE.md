@@ -626,3 +626,25 @@ work/cli.py          ./dev.sh work：Human → Front → Solo Task → Work
 - [`AIEOS_UI.md`](AIEOS_UI.md)（Human ↔ Front ↔ Team 交互界面）
 - `core/task.py`（COMPLETED 已可 Reopen）
 - `services/task_execution_service.py`（producer ≠ acceptor）
+
+---
+
+## 13. 开放任务（Open Task，V1 已实现，ADR-0068）
+
+没有指定 `preferred_agent` 的 handoff 不是“系统挑一个空闲 Worker”，
+而是由 Front 创建 `OFFERED` Task（`creator = Front`）：
+
+- `budget` 是任务报酬（AIC）；人类明确给出预算时必须原样使用，否则 Front 定价；
+- 发布时从 Front 钱包冻结预算（`ESCROW_LOCK`）；领取时结算给 Worker
+  （`ESCROW_RELEASE`）；未领取被取消/过期退回 Front（`ESCROW_REFUND`）；
+- `expires_at` 可选，默认永不过期；过期与取消只作用于未被领取的 `OFFERED` Task；
+- 空闲 Agent 仅在 Life 周期唤醒上下文中看到开放任务；自己决定
+  `task_offer_list` / `task_claim`；不额外唤醒、不招投标；
+- `task_claim` 原子先到先得：检查 IDLE、workdir、Task 状态与过期时间，
+  成功后 `Task.accept(budget, contractor=Worker)`、记录 TaskAgreement、
+  释放托管并启动 Work；
+- Worker 执行期间 LLM 成本继续从 Worker 钱包扣除；净收益 = 报酬 - 实际成本；
+- 指定 `preferred_agent` 的 handoff 继续走队列：Worker 忙时等待，不自动替换。
+
+> 任务角色 / 工作目录 / Task Core 状态机仍然是权威；开放任务只改变
+> “谁来决定承接”和“预算如何结算”，不引入招投标或多轮报价。

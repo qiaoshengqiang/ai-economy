@@ -88,7 +88,7 @@ def test_batch_dispatch_uses_distinct_workdirs_and_reserves_workers(tmp_path):
         assert parent.batch_id == "job_batch"
         assert parent.batch_size == 2
         assert parent.front_intent == "batch"
-        assert parent.summary == "已派发 2 个任务"
+        assert parent.summary == "已创建 2 个任务"
         assert len(executor.jobs) == 2
         front_dir = (project / "frontend").resolve()
         backend_dir = (project / "backend" / "api").resolve()
@@ -99,16 +99,16 @@ def test_batch_dispatch_uses_distinct_workdirs_and_reserves_workers(tmp_path):
         second = controller._jobs["job_batch_b2"]
         assert first.workdir == str(front_dir)
         assert second.workdir == str(backend_dir)
-        assert first.assigned_worker == "agent_b"
-        assert second.assigned_worker == "agent_c"
+        assert first.assigned_worker == ""
+        assert second.assigned_worker == ""
         assert first.batch_id == "job_batch"
         assert first.parent_job_id == "job_batch"
         assert first.batch_index == 1
         assert second.batch_index == 2
         assert first.batch_size == 2
         assert first.precomputed_decision.brief.task_text == "写前端页面"
-        assert controller.availability.state("agent_b") == "WORKING"
-        assert controller.availability.state("agent_c") == "WORKING"
+        assert controller.availability.state("agent_b") == "IDLE"
+        assert controller.availability.state("agent_c") == "IDLE"
         front_messages = [
             item["text"] for item in controller._messages
             if item["role"] == "front"
@@ -136,8 +136,9 @@ def test_batch_reserves_preferred_workers_before_auto_assignment(tmp_path):
             _handoff("指定任务", preferred="agent_b", workdir="manual"),
         ]) == ["job_priority_b1", "job_priority_b2"]
         children = [job for _fn, job in executor.jobs]
-        assert [job.assigned_worker for job in children] == [
-            "agent_c", "agent_b"]
+        assert [job.precomputed_decision.preferred_agent
+                for job in children] == ["", "agent_b"]
+        assert [job.assigned_worker for job in children] == ["", ""]
     finally:
         controller.close()
 
@@ -224,7 +225,7 @@ def test_batch_dispatch_rejects_invalid_workdir_paths(tmp_path):
         controller.close()
 
 
-def test_batch_dispatch_rejects_duplicate_or_insufficient_workers(tmp_path):
+def test_batch_dispatch_queues_instead_of_rejecting_worker_shortage(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     controller, executor = _controller(
@@ -234,29 +235,28 @@ def test_batch_dispatch_rejects_duplicate_or_insufficient_workers(tmp_path):
             job_id="job_workers", human_text="两个任务",
             workdir=str(project),
         )
-        assert controller._dispatch_batch(parent, [
+        children = controller._dispatch_batch(parent, [
             _handoff("任务一", preferred="agent_b", workdir="one"),
             _handoff("任务二", preferred="agent_b", workdir="two"),
-        ]) == []
-        assert parent.status == JobStatus.FAILED
-        assert "同一个 Worker" in parent.error
+        ])
+        assert children == ["job_workers_b1", "job_workers_b2"]
+        assert parent.status == JobStatus.BATCH_DISPATCHED
         assert controller.availability.state("agent_b") == "IDLE"
-        assert executor.jobs == []
+        assert len(executor.jobs) == 2
+        assert (project / "one").is_dir()
+        assert (project / "two").is_dir()
 
-        parent = WorkJob(
-            job_id="job_workers", human_text="两个任务",
+        parent2 = WorkJob(
+            job_id="job_workers2", human_text="两个开放任务",
             workdir=str(project),
         )
-        assert controller._dispatch_batch(parent, [
-            _handoff("任务一", workdir="one"),
-            _handoff("任务二", workdir="two"),
-        ]) == []
-        assert parent.status == JobStatus.FAILED
-        assert "没有足够的空闲 Worker" in parent.error
+        children2 = controller._dispatch_batch(parent2, [
+            _handoff("任务一", workdir="three"),
+            _handoff("任务二", workdir="four"),
+        ])
+        assert children2 == ["job_workers2_b1", "job_workers2_b2"]
+        assert parent2.status == JobStatus.BATCH_DISPATCHED
         assert controller.availability.state("agent_b") == "IDLE"
-        assert executor.jobs == []
-        assert not (project / "one").exists()
-        assert not (project / "two").exists()
     finally:
         controller.close()
 

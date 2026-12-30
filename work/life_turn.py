@@ -72,6 +72,7 @@ MAX_LIFE_READ_RESULT_CHARS = 24_000
 READ_ACTION_TYPES = frozenset({
     "task_list",
     "task_inspect",
+    "task_offer_list",
     "task_content_list",
     "task_content_read",
     "web_search",
@@ -92,6 +93,7 @@ READ_ACTION_TYPES = frozenset({
 
 #: 受控写动作：只写私有空间 / 私有记忆，不写 Task Workspace。
 TOOL_WRITE_ACTIONS = frozenset({
+    "task_claim",
     "private_write",
     "private_delete",
     "short_term_memory_add",
@@ -954,7 +956,8 @@ class LifeTurnRuntime:
             "你不可以创建 Task、写 Task Workspace、修改项目文件、"
             "执行 shell、发送 Task 生命周期/协商消息，也不要声称完成了工作。\n"
             "你可以：回复唤醒来源、给其他 Agent 发普通文本消息、"
-            "管理自己的闹钟、只读查看自己参与过的 Task 记录/内容、"
+            "管理自己的闹钟、查看开放任务并自己决定是否 task_claim 领取、"
+            "只读查看自己参与过的 Task 记录/内容、"
             "查公开网页、读写自己的私有空间、"
             "读写自己的私有短期/长期记忆；"
             "生活层还可以用自己的 AIC 余额给其他 Agent 转账（transfer），"
@@ -1074,6 +1077,32 @@ class LifeTurnRuntime:
                     lines.append(f"  last_error: {error}")
             lines.append("")
 
+        # ---- 开放任务池（OFFERED；等待空闲 Agent 自己决定） ----
+        if (self.tools.open_tasks is not None
+                and policy.allows("task_claim")):
+            try:
+                offers = self.tools.open_tasks(stimulus.agent_id, 8) or []
+            except Exception:                                 # noqa: BLE001
+                offers = []
+            if offers:
+                lines.append("========== 开放任务（可自己决定是否领取） ==========")
+                for item in offers[:8]:
+                    if not isinstance(item, Mapping):
+                        continue
+                    lines.append(
+                        "- {task_id} | 预算 {budget} AIC | 过期 {expires} | "
+                        "roles {roles} | workdir {workdir} | {desc}".format(
+                            task_id=str(item.get("task_id") or ""),
+                            budget=item.get("budget", ""),
+                            expires=str(item.get("expires_at") or "永不过期"),
+                            roles=", ".join(item.get("roles") or []) or "无",
+                            workdir=str(item.get("workdir") or ""),
+                            desc=clip_text(item.get("description"), 160)))
+                lines.append(
+                    "这些任务不紧急：你可以用 task_claim 领取，或忽略；"
+                    "同一任务先到先得。")
+                lines.append("")
+
         if discussion_text.strip():
             lines.append("")
             lines.append(discussion_text.strip())
@@ -1108,6 +1137,8 @@ class LifeTurnRuntime:
             "- 只发普通文本消息，不能发 Task 生命周期 / 协商消息。",
             "- transfer 只能用自己的 AIC 余额转给其他可用 Agent；金额必须大于 0 "
             "且不超过当前余额，不能给自己转，也没有充值/铸币动作。",
+            "- 开放任务不紧急：task_offer_list 可查看，task_claim 领取后立即进入 Work；"
+            "同一任务先到先得，领取失败不扣钱。",
             "- 不要创建 Task，不要写 Task Workspace，不要修改项目文件。",
             "- 每个主题帖子数有上限（以 discussion_list/discussion_read 返回的 "
             "max_posts 为准）；is_full=true 时不要再 discussion_post，"
@@ -1163,6 +1194,10 @@ class LifeTurnRuntime:
         if _allowed("task_inspect") and self.tools.task_inspect is not None:
             read_docs.append(
                 '- {"type":"task_inspect","task_id":"task_..."}')
+        if (_allowed("task_offer_list")
+                and self.tools.open_tasks is not None):
+            read_docs.append(
+                '- {"type":"task_offer_list","limit":20}')
         if (_allowed("task_content_list")
                 and self.tools.task_files is not None):
             read_docs.append(
@@ -1220,6 +1255,10 @@ class LifeTurnRuntime:
             read_docs.append(
                 '- {"type":"long_term_memory_read","entry_id":"ltm-..."}')
 
+        if (_allowed("task_claim")
+                and self.tools.claim_task is not None):
+            write_docs.append(
+                '- {"type":"task_claim","task_id":"task_..."}')
         if (_allowed("private_write")
                 and self.tools.private_write is not None):
             write_docs.append(
@@ -1367,6 +1406,13 @@ class LifeTurnRuntime:
             if not task_id:
                 return _missing("task_id")
             return self.tools.task_inspect(agent_id, task_id)
+
+        if action_type == "task_offer_list":
+            if self.tools.open_tasks is None:
+                return {"ok": False, "error": "tool_unavailable"}
+            limit = int(params.get("limit") or 20)
+            tasks = self.tools.open_tasks(agent_id, max(1, min(limit, 50)))
+            return {"ok": True, "tasks": list(tasks or [])}
 
         if action_type == "task_content_list":
             if self.tools.task_files is None:
@@ -1608,7 +1654,16 @@ class LifeTurnRuntime:
                     "error": f"{action_type} 需要 {name}"}
 
         try:
-            if action_type == "private_write":
+            if action_type == "task_claim":
+                fn = _tool("claim_task")
+                if fn is None:
+                    return {"type": action_type, "ok": False,
+                            "error": "tool_unavailable"}
+                task_id = str(params.get("task_id") or "").strip()
+                if not task_id:
+                    return _missing("task_id")
+                output = fn(agent_id, task_id)
+            elif action_type == "private_write":
                 fn = _tool("private_write")
                 if fn is None:
                     return {"type": action_type, "ok": False,

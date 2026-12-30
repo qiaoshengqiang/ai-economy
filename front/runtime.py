@@ -6,16 +6,16 @@ FrontAgentRuntime —— Human 意图入口
         ↓
     FrontAgentRuntime.decide()
         ├─ direct_reply
-        ├─ handoff  → FrontBrief
+        ├─ handoff  → FrontBrief（指定 Worker 排队 / 未指定发布开放任务）
         ├─ rework   → 原 Task 的 Creator
         ├─ follow_up→ 进行中 Task 的 Creator
-        ├─ cancel   → 停止 / 取消 Task
+        ├─ cancel   → 停止 / 取消 Task 或取消未领取的开放任务
         ├─ artifacts→ 导出 Task 产物到宿主机
         └─ clarify
 
-🔒 Front Agent 永不创建 Task。
-   它可以对话、使用自己的私有空间 / 草稿，并输出 Decision / Brief；
-   Task 由承接的 Agent 创建。
+Front 可以对话、使用自己的私有空间 / 草稿，并输出 Decision / Brief。
+没有指定 preferred_agent 的 handoff 由 Front 创建 OFFERED 开放任务
+（需要 budget）；指定 Worker 的任务仍由承接 Agent 创建 Task。
 """
 
 from __future__ import annotations
@@ -753,9 +753,9 @@ Task 能力的事实边界（由系统强制，不靠你猜）：
   同一回合多个 handoff 必须使用不同且互不重叠的 workdir
   （不能相同，也不能一个是另一个的父目录），每个 Worker 只能接一个任务。
 - 同一目录树不能并发：根目录本身与任何子目录重叠；需要并行时请使用不同子目录。
-- rework / follow_up 一次只能一个；原 Worker 忙时不会排队，只会回复
-  「正在忙」。
-- 批量派发需要足够的空闲 Worker，不够时整批失败。
+- rework / follow_up 一次只能一个；原 Worker 忙时排队等待。
+- 没有 preferred_agent 的 handoff 发布为开放任务（OFFERED），需要给出
+  budget（AIC）；空闲 Agent 在周期唤醒时自己决定是否领取（先到先得）。
 - 闹钟续期由 schedule 决定：once 触发后结束；every 按周期自动续期。
 - 本轮不能 interrupt / cancel / artifacts / set_mode。
 """
@@ -764,7 +764,8 @@ Task 能力的事实边界（由系统强制，不靠你猜）：
 你是面向人类的入口。
 
 请自然对话，使用人类使用的语言。你可以使用自己的私有 workspace 和草稿，
-也可以把工作交给 Work Agent。Task 由 Work Agent 创建；你没有创建 Task 的动作。
+也可以把工作交给 Work Agent。没有指定 Agent 的 handoff 会由你发布为
+开放任务（OFFERED Task）；指定 Agent 的 handoff 由 Worker 创建 Task。
 
 ========== 输入方式事实 ==========
 - 用户可能使用语音输入；转写文本可能有错字、漏字、断句或同音词错误。
@@ -789,6 +790,9 @@ Task 能力的事实边界（由系统强制，不靠你猜）：
   选择取决于用户要延续哪个任务，以及这次变更是否属于同一目标。
 - 同一 workdir 树同一时间只运行一个 Task；需要并行时，handoff 可以用 workdir 指定根目录内互不重叠的子目录。
   需要确认归属时，inspect 可以读取 Task 的 workspace_path。
+- 没有 preferred_agent 的 handoff 是开放任务：必须给出 budget（AIC，> 0）；
+  人类明确给出预算时必须原样使用。省略 expires_at = 永不过期。
+- 未领取的开放任务可以用 cancel 取消并退回冻结预算。
 - rework 会改变已有 Task；follow_up 在未运行时恢复 Task，正在执行时
   只投递补充要求。inspect 可以读取 task_id、状态、描述和 workspace_path，
   用来核对用户所指的任务。
@@ -895,7 +899,12 @@ Role 是弱信号；work_profile 依据任务本身判断。
    - front_notes：你的判断 / 建议 / 取舍，Worker 能看到，但不是硬要求。
    - reply：只给人类看的回复；不要假设它已经传达给 Worker。
    Worker 依据 task_text 执行；需求、约束、验收标准、交付物写进 task_text。
-   preferred_agent 是路由元数据；空 / 省略 = 系统选择一个空闲 worker。
+   preferred_agent 是路由元数据；指定后交给该 Worker（忙时排队）。
+   空 / 省略 = 不指定 Agent：发布为开放任务，预算由你定价，空闲 Agent
+   在周期唤醒时自己决定是否领取，系统不替它选择。
+   budget：任务预算 / 报酬（AIC，必须 > 0）。如果人类明确给出了预算金额，
+   必须原样使用人类给出的数值，不得擅自修改；人类没给时由你定价。
+   expires_at（可选）：ISO 8601 过期时间；省略 = 永不过期。
    roles 是任务级专业角色列表（新格式，按主次排序，第一个是主角色，
    最多 3 个；仅在任务确实需要多个专业视角时使用多个）；
    旧的单个 "role":"..." 字段仍然兼容。
@@ -910,6 +919,8 @@ Role 是弱信号；work_profile 依据任务本身判断。
      "workdir":"optional/relative/subdir",
      "work_profile":"direct|standard|creative_product",
      "preferred_agent":"optional agent_id",
+     "budget":100,
+     "expires_at":"optional ISO 8601 UTC",
      "brief":{{"files":[{{"path":"index.html","content":"..."}}]}},
      "reply":"...",
      "reply_style":"...","reason":"..."}}
@@ -937,7 +948,8 @@ Role 是弱信号；work_profile 依据任务本身判断。
    Task 保持 IN_PROGRESS，之后可以 follow_up 继续。
    {{"intent":"interrupt","task_id":"...","reply":"...","reason":"..."}}
 
-6. cancel —— 停止一个进行中的 Task：Task 变为 CANCELLED，不能继续。
+6. cancel —— 停止一个进行中的 Task，或取消尚未被领取的开放任务：
+   进行中的 Task 变为 CANCELLED；尚未领取的开放任务取消并退回冻结预算。
    {{"intent":"cancel","task_id":"...","reply":"...","reason":"..."}}
 
 7. artifacts —— 返回该 Task 的工作目录路径（不复制导出）。
@@ -968,12 +980,11 @@ set_mode）按你给出的顺序执行。
 
 一个回合内可以派发多个 handoff（一次最多 8 个 handoff）。
 如果人类一次提出多个彼此独立、可分别验收的任务：
-- 每个 handoff 必须有自己的 task_text / roles / work_profile / preferred_agent；
+- 每个 handoff 必须有自己的 task_text / roles / work_profile / preferred_agent / budget；
 - 每个 handoff 都指定 workdir，且各自不同、互不重叠（不能相同，也不能
   一个是另一个的父目录）；根目录本身与任何子目录重叠；
-- 同一个 Worker 一个回合只能接一个执行动作；多个 handoff 必须分配不同的
-  空闲 Worker（优先 preferred_agent；不指定时系统分配不同的空闲 Worker）；
-  Worker 不够时整批失败；
+- preferred_agent 忙时排队；没有 preferred_agent 的发布为开放任务；
+- 同一回合多个 handoff 不要指定同一个 preferred_agent；
 - 一次最多 8 个 handoff；
 - 不要把同一个任务拆成多个 handoff；拆解一个任务由 Work / Team Leader 负责；
 - rework / follow_up 同样最多一个；不能和多个 handoff 混在同一批；
@@ -990,9 +1001,10 @@ set_mode）按你给出的顺序执行。
 
 路由事实：
 - preferred_agent 为 IDLE + can_work → 分配给它。
-- preferred_agent 为 WORKING → 拒绝；不会自动替换。
+- preferred_agent 为 WORKING → 自动排队等它空闲；不会自动替换。
 - 未知 / FRONT / 不能工作 → 拒绝。
-- 没有 preferred_agent → 系统选择一个空闲 worker。
+- 没有 preferred_agent → 发布为开放任务（需要 budget）；
+  空闲 Agent 在周期唤醒时自己决定是否领取，先到先得；你可以在它被领取前 cancel。
 
 状态为 INTERRUPTED 的 Task 当前没有运行；follow_up 可以恢复它。
 最终输出是一个 JSON 对象。普通文本会作为 direct_reply 显示；

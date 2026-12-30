@@ -36,6 +36,8 @@ LIFE_ACTIONS: Tuple[str, ...] = (
     # 任务只读
     "task_list",
     "task_inspect",
+    "task_offer_list",
+    "task_claim",
     "task_content_list",
     "task_content_read",
     # 外部信息（只读）

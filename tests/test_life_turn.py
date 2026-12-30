@@ -1046,3 +1046,41 @@ def test_transfer_action_respects_policy_allowlist():
     assert result.actions[0]["ok"] is False
     assert result.actions[0]["error"] == "not_allowed"
     assert calls == []
+
+
+def test_open_task_offer_list_and_claim_actions():
+    claims = []
+
+    def open_tasks(agent_id, limit):
+        assert agent_id == "agent_e"
+        return [{
+            "task_id": "task_open",
+            "description": "写一个页面",
+            "budget": 50,
+            "roles": ["generalist"],
+            "workdir": "/tmp/project",
+            "expires_at": "",
+        }]
+
+    def claim_task(agent_id, task_id):
+        claims.append((agent_id, task_id))
+        return {"ok": True, "task_id": task_id, "job_id": "job_claim"}
+
+    tools = LifeTools(open_tasks=open_tasks, claim_task=claim_task)
+    content = json.dumps({
+        "reply": "",
+        "actions": [{"type": "task_claim", "task_id": "task_open"}],
+    })
+    runtime, agent, _sent, _ = _runtime(content, tools=tools)
+
+    result = runtime.run(_stimulus(_message()), LifePolicy(enabled=True))
+
+    prompt = agent.calls[0]["messages"]
+    text = prompt if isinstance(prompt, str) else str(prompt)
+    assert "开放任务" in text
+    assert "task_open" in text
+    assert "50" in text
+    assert "task_offer_list" in text
+    assert "task_claim" in text
+    assert claims == [("agent_e", "task_open")]
+    assert result.actions[0]["ok"] is True

@@ -8,12 +8,11 @@ AIEOSController —— Human → Front → Worker Agent 的持续运行控制面
       ↓
     FrontAgentRuntime（固定 Front Agent）
       ├─ direct_reply / clarify → 直接回给 Human
-      ├─ follow_up / rework / cancel → 已有 Task
+      ├─ follow_up / rework / cancel → 已有 Task / 开放任务
       └─ handoff → Brief
-                    ↓
-              选择一个 IDLE Agent
-                    ↓
-              创建 SOLO Task
+                    ├─ 指定 preferred_agent → 忙时排队 → 创建 SOLO Task
+                    └─ 未指定 → 发布 OFFERED 开放任务（budget 托管）
+                                 空闲 Agent 在周期唤醒中 task_claim
                     ↓
               BuiltinWorkRuntime / PiWorkRuntime
                     ↓
@@ -50,6 +49,7 @@ from services.alarm_service import AlarmService, WakeupDispatcher
 from services.wake_pool import WakePool
 from services.artifacts import MAX_READ_LINES, read_artifact
 from services.messaging import send_message_as
+from work.task_offer_service import TaskOfferService, is_expired
 from services.private_workspace import (
     delete_private,
     list_private,
@@ -431,6 +431,21 @@ class AIEOSController:
         self._life_policy_cache: Dict[str, LifePolicy] = {}
         #: Front 自己的持久草稿（按 agent 私有空间隔离）。
         self._front_drafts_store: Optional[TaskDraftStore] = None
+        #: 开放任务（OFFERED Task）编排：发布 / 领取 / 取消 / 过期。
+        self.task_offers = TaskOfferService(
+            getattr(self.rt, "tasks", None),
+            getattr(self.rt, "economy", None),
+            getattr(self.rt, "alignment", None),
+        )
+        #: Life 周期唤醒中领取了开放任务的 Worker：该轮结束时不要释放 WORKING，
+        #: 由随后启动的 Work Job 在结束时释放。
+        self._claimed_working: set[str] = set()
+        self._expiry_stop = threading.Event()
+        self._expiry_thread: Optional[threading.Thread] = None
+        try:
+            self.task_offers.expire_due()
+        except Exception:                                     # noqa: BLE001
+            pass
         self._load_settings()
         self._sync_inbox_services()
         self._apply_prompt_log_config()
@@ -3795,22 +3810,31 @@ class AIEOSController:
 
     def _acquire_preferred_worker(
         self, job: WorkJob, agent_id: str) -> Optional[str]:
-        """Human 显式指定执行者：只能用它，忙/不存在就拒绝 handoff。"""
+        """指定执行者：只能用指定 Worker；忙时排队等它空闲。"""
         if agent_id == self.front_agent:
             self._fail(
                 job, f"preferred_agent_is_front: {agent_id}")
             return None
         if (agent_id not in self._agent_ids
                 or agent_id in self.disabled_agents
+                or agent_id in self.archived_agents
                 or not self._agent_has_brain(agent_id)):
             self._fail(
                 job, f"preferred_agent_unavailable: {agent_id}")
             return None
-        if not self.availability.try_acquire(agent_id):
-            self._fail(
-                job, f"preferred_agent_busy: {agent_id}")
-            return None
-        return agent_id
+        with self._condition:
+            while not self._closed:
+                if (agent_id in self.disabled_agents
+                        or agent_id in self.archived_agents):
+                    self._fail(
+                        job, f"preferred_agent_unavailable: {agent_id}")
+                    return None
+                if self.availability.try_acquire(agent_id):
+                    return agent_id
+                job.status = JobStatus.WAITING_FOR_AGENT
+                self._touch(job)
+                self._condition.wait(timeout=0.5)
+        return None
 
     def _agent_facts(self) -> List[Dict[str, Any]]:
         """给 Front 的只读 Agent 事实；不替它做选择。"""
@@ -3935,8 +3959,8 @@ class AIEOSController:
     ) -> List[str]:
         """批量派发 handoff：每个任务使用根目录下互不重叠的子目录。
 
-        任何路径校验、Worker 预留或子目录创建失败都整批失败，
-        不部分派发。
+        路径 / roles / work_profile 校验或子目录创建失败整批失败；
+        Worker 占用推迟到子 Job 执行（忙则排队 / 未指定则发布开放任务）。
         """
         if len(decisions) > MAX_BATCH_TASKS:
             self._fail(
@@ -3974,21 +3998,13 @@ class AIEOSController:
                         "批量 handoff 的 workdir 不能相同或互相包含："
                         f"{first} 与 {second}")
                     return []
-        for target in candidate_dirs:
-            busy = self._open_project_task(target)
-            if busy is not None:
-                self._fail(
-                    job,
-                    f"工作目录与运行中的任务 {busy.task_id} 重叠：{target}")
-                return []
-
         eligible = self._batch_eligible_workers()
         if not eligible:
             self._fail(job, "没有可用的 Worker")
             return []
 
-        # 先校验所有 decision，再占用 Worker；避免部分派发。
-        preferred: Dict[int, str] = {}
+        # 先校验所有 decision；Worker 占用推迟到子 Job 执行时（忙则排队 /
+        # 未指定则发布为开放任务）。
         for index, item in enumerate(decisions):
             roles, role_error = self._resolve_assignment_roles(
                 getattr(item, "roles", None)
@@ -4014,54 +4030,8 @@ class AIEOSController:
                 self._fail(
                     job, f"preferred_agent_unavailable: {agent}")
                 return []
-            if agent in preferred.values():
-                self._fail(
-                    job,
-                    f"preferred_agent_duplicate: {agent}；"
-                    "同一个 Worker 不能同时承接多个任务")
-                return []
-            preferred[index] = agent
 
-        assigned: List[str] = [""] * len(decisions)
-        acquired: List[str] = []
-        explicit = set(preferred.values())
-
-        def abort(message: str) -> None:
-            for agent_id in acquired:
-                self.availability.release(agent_id)
-            self._fail(job, message)
-
-        # 1) 显式指定的 Worker 先占位；忙则整批拒绝。
-        for index, agent_id in preferred.items():
-            if not self.availability.try_acquire(agent_id):
-                abort(f"preferred_agent_busy: {agent_id}")
-                return []
-            assigned[index] = agent_id
-            acquired.append(agent_id)
-
-        # 2) 没有显式指定的 handoff：分配不同的空闲 Worker。
-        auto_candidates = [
-            aid for aid in sorted(eligible) if aid not in explicit
-        ]
-        for index, _item in enumerate(decisions):
-            if assigned[index]:
-                continue
-            chosen = ""
-            for agent_id in auto_candidates:
-                if agent_id in acquired:
-                    continue
-                if self.availability.try_acquire(agent_id):
-                    chosen = agent_id
-                    break
-            if not chosen:
-                abort(
-                    "没有足够的空闲 Worker 承接全部任务；"
-                    "请减少任务数或先释放 Worker")
-                return []
-            assigned[index] = chosen
-            acquired.append(chosen)
-
-        # 3) 所有校验与 Worker 预留通过后，再创建子目录。
+        # 所有校验通过后，再创建子目录。
         resolved_dirs: List[str] = []
         try:
             for index, decision in enumerate(decisions, 1):
@@ -4074,15 +4044,13 @@ class AIEOSController:
                         f"第 {index} 个 handoff 的 workdir 创建失败：{exc}"
                     ) from exc
         except Exception as exc:                              # noqa: BLE001
-            for agent_id in acquired:
-                self.availability.release(agent_id)
             self._fail(job, str(exc))
             return []
 
         batch_size = len(decisions)
         children: List[WorkJob] = []
-        for index, (decision, worker, workdir) in enumerate(
-                zip(decisions, assigned, resolved_dirs), 1):
+        for index, (decision, workdir) in enumerate(
+                zip(decisions, resolved_dirs), 1):
             child = WorkJob(
                 job_id=f"{job.job_id}_b{index}",
                 human_text=job.human_text,
@@ -4092,7 +4060,7 @@ class AIEOSController:
                 parent_job_id=job.job_id,
                 batch_index=index,
                 batch_size=batch_size,
-                assigned_worker=worker,
+                assigned_worker="",
                 precomputed_decision=decision,
                 workdir=workdir,
                 human_message_id=job.human_message_id,
@@ -4112,20 +4080,22 @@ class AIEOSController:
         job.status = JobStatus.BATCH_DISPATCHED
         job.batch_id = job.job_id
         job.batch_size = batch_size
-        job.summary = f"已派发 {batch_size} 个任务"
+        job.summary = f"已创建 {batch_size} 个任务"
         job.front_intent = "batch"
         lines = []
-        for index, (item, agent_id) in enumerate(
-                zip(decisions, assigned), 1):
+        for index, item in enumerate(decisions, 1):
             brief = getattr(item, "brief", None)
             goal = str(
                 getattr(brief, "goal", "")
                 or getattr(brief, "task_text", "")
                 or "任务"
             ).strip()
-            lines.append(
-                f"{index}. {goal[:80]} → "
-                f"{self._agent_name(agent_id)}（Agent ID: {agent_id}）")
+            agent_id = str(
+                getattr(item, "preferred_agent", "") or "").strip()
+            target = (
+                f"{self._agent_name(agent_id)}（Agent ID: {agent_id}，忙则排队）"
+                if agent_id else "开放任务池（等待空闲 Agent 领取）")
+            lines.append(f"{index}. {goal[:80]} → {target}")
         reply = str(
             getattr(decisions[0], "reply", "") or "").strip()
         headline = reply or "好，我把这次需求拆成多个任务："
@@ -4223,6 +4193,373 @@ class AIEOSController:
             "children": [child.job_id],
         }
 
+    # ------------------------------------------------------------
+    # 开放任务（OFFERED）：Front 定价发布，空闲 Agent 自己领取
+    # ------------------------------------------------------------
+    def _ensure_expiry_worker(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            if self._expiry_thread is not None and self._expiry_thread.is_alive():
+                return
+            self._expiry_stop.clear()
+            self._expiry_thread = threading.Thread(
+                target=self._expiry_loop,
+                name="aieos-open-task-expiry",
+                daemon=True,
+            )
+            self._expiry_thread.start()
+
+    def _expiry_loop(self) -> None:
+        while not self._expiry_stop.wait(5.0):
+            if self._closed:
+                return
+            try:
+                expired = self.task_offers.expire_due()
+            except Exception:                                 # noqa: BLE001
+                logger.warning("开放任务过期扫描失败", exc_info=True)
+                continue
+            if expired:
+                for task_id in expired:
+                    self._message(
+                        "system",
+                        f"开放任务 {task_id} 已过期，冻结预算已退回 Front。",
+                        task_id=task_id,
+                    )
+                self._notify()
+
+    def _publish_open_task(
+        self,
+        job: WorkJob,
+        decision: Any,
+        *,
+        role: Any,
+        role_ids: List[str],
+        profile: str,
+    ) -> None:
+        budget = getattr(decision, "budget", None)
+        if budget is None:
+            self._fail(
+                job,
+                "missing_budget: 没有指定 Agent 时必须给任务预算（AIC）",
+            )
+            return
+        try:
+            if str(getattr(job, "workdir", "") or "").strip():
+                workdir = self._validate_workdir(str(job.workdir))
+            elif str(getattr(decision, "workdir", "") or "").strip():
+                job.workdir = self._resolve_handoff_workdir(
+                    "", decision.workdir, create=True)
+                workdir = self._validate_workdir(str(job.workdir))
+            else:
+                workdir = self._validate_workdir("")
+            job.workdir = workdir
+        except ValueError as exc:
+            self._fail(job, str(exc))
+            return
+        try:
+            self._resolve_brief_files(decision.brief)
+        except ValueError as exc:
+            self._fail(job, str(exc))
+            return
+        brief = getattr(decision, "brief", None)
+        brief_dict = brief.to_dict() if brief is not None else {}
+        task_text = _task_text_from_brief(brief)
+        expires_at = str(getattr(decision, "expires_at", "") or "").strip()
+        acceptance = {
+            "criteria": [task_text],
+            "brief": brief_dict,
+            "role": str(getattr(role, "role_id", "") or ""),
+            "roles": list(role_ids),
+            "work_profile": profile,
+            "work_mode": str(self.work_mode),
+            "front_mode": str(self.front_mode),
+            "workdir": workdir,
+            "open_task": True,
+        }
+        result = self.task_offers.publish(
+            creator=self.front_agent,
+            description=_description_from_brief(brief),
+            budget_aic=float(budget),
+            acceptance=acceptance,
+            expires_at=expires_at or None,
+            note=f"aieos_open:{job.job_id}",
+        )
+        if not result.get("ok"):
+            self._fail(
+                job,
+                str(result.get("message") or result.get("code")
+                    or "开放任务发布失败"),
+            )
+            return
+        task = result["task"]
+        task_id = str(task.task_id)
+        job.task_id = task_id
+        job.front_intent = "open_task"
+        job.summary = f"已发布开放任务，预算 {float(task.budget.amount):g} AIC"
+        if decision.reply and not job.parent_job_id:
+            self._message(
+                "front", decision.reply,
+                job_id=job.job_id, task_id=task_id,
+                duration_ms=self._job_duration_ms(job),
+                thinking=job.front_thinking)
+        expiry_text = expires_at or "不过期"
+        self._message(
+            "system",
+            f"已发布开放任务 {task_id}（预算 {float(task.budget.amount):g} AIC，"
+            f"{expiry_text}），等待空闲 Agent 在周期唤醒时自行领取。",
+            job_id=job.job_id, task_id=task_id)
+        self._set_job(job, JobStatus.DISPATCHED)
+        self._ensure_expiry_worker()
+        self._notify()
+
+    def _list_open_tasks(self, agent_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+        try:
+            self.task_offers.expire_due()
+        except Exception:                                     # noqa: BLE001
+            pass
+        tasks = self.task_offers.list_open(limit)
+        out: List[Dict[str, Any]] = []
+        for task in tasks:
+            acceptance = getattr(task, "acceptance", None) or {}
+            if not isinstance(acceptance, Mapping):
+                acceptance = {}
+            roles = normalize_role_ids(acceptance.get("roles")) or (
+                normalize_role_ids(acceptance.get("role")))
+            budget = task.budget.amount if getattr(task, "budget", None) else None
+            out.append({
+                "task_id": task.task_id,
+                "description": clip_text(task.description, 300),
+                "budget": budget,
+                "budget_aic": budget,
+                "currency": str(getattr(getattr(task, "budget", None),
+                                        "currency", "") or self._economy_currency()),
+                "creator": task.creator,
+                "roles": roles,
+                "workdir": str(acceptance.get("workdir") or ""),
+                "work_profile": str(acceptance.get("work_profile") or ""),
+                "expires_at": str(task.expires_at or ""),
+                "created_at": str(task.created_at or ""),
+            })
+        return out
+
+    def _agent_has_active_work(self, agent_id: str) -> bool:
+        key = str(agent_id or "").strip()
+        if not key:
+            return False
+        with self._lock:
+            if key in self._claimed_working:
+                return True
+            for job in self._jobs.values():
+                if job.status not in _RUNNING_JOB_STATUSES and job.status not in (
+                        JobStatus.QUEUED, JobStatus.WAITING_DISCUSSION):
+                    continue
+                if job.leader == key or key in (job.members or []):
+                    return True
+        return False
+
+    def _claim_open_task(self, agent_id: str, task_id: str) -> Dict[str, Any]:
+        agent_id = str(agent_id or "").strip()
+        task_id = str(task_id or "").strip()
+        if not task_id:
+            return {"ok": False, "code": "missing_task_id",
+                    "message": "task_claim 需要 task_id"}
+        if (agent_id == self.front_agent
+                or agent_id not in self._agent_ids
+                or agent_id in self.disabled_agents
+                or agent_id in self.archived_agents
+                or not self._agent_has_brain(agent_id)):
+            return {"ok": False, "code": "agent_unavailable",
+                    "message": "当前 Agent 不能领取任务"}
+        if self._agent_has_active_work(agent_id):
+            return {"ok": False, "code": "agent_busy",
+                    "message": "当前 Agent 正在执行任务，不能领取"}
+        try:
+            task = self.rt.tasks.get(task_id)
+        except Exception:                                     # noqa: BLE001
+            task = None
+        if task is None:
+            return {"ok": False, "code": "task_not_found",
+                    "message": "任务不存在"}
+        if task.status != TaskStatus.OFFERED:
+            code = ("already_claimed"
+                    if task.status in (
+                        TaskStatus.ACCEPTED, TaskStatus.IN_PROGRESS,
+                        TaskStatus.SUBMITTED, TaskStatus.VERIFIED,
+                        TaskStatus.COMPLETED)
+                    else "not_offered")
+            return {"ok": False, "code": code,
+                    "message": f"任务当前状态是 {task.status}，不能领取"}
+        if is_expired(task):
+            try:
+                self.task_offers.expire_due()
+            except Exception:                                 # noqa: BLE001
+                pass
+            return {"ok": False, "code": "task_expired",
+                    "message": "任务已过期"}
+        acceptance = getattr(task, "acceptance", None) or {}
+        workdir = ""
+        if isinstance(acceptance, Mapping):
+            workdir = str(acceptance.get("workdir") or "").strip()
+        if workdir:
+            try:
+                workdir = self._validate_workdir(workdir)
+            except ValueError as exc:
+                return {"ok": False, "code": "invalid_workdir",
+                        "message": str(exc)}
+            busy = self._open_project_task(workdir)
+            if busy is not None:
+                return {
+                    "ok": False, "code": "workdir_busy",
+                    "message": f"工作目录正被任务 {busy.task_id} 使用",
+                }
+        reserved_here = False
+        if self.availability.is_idle(agent_id):
+            if not self.availability.try_acquire(agent_id):
+                return {"ok": False, "code": "agent_busy",
+                        "message": "当前 Agent 正忙"}
+            reserved_here = True
+        with self._lock:
+            self._claimed_working.add(agent_id)
+        result = self.task_offers.claim(task_id, agent_id)
+        if not result.get("ok"):
+            if reserved_here:
+                self.availability.release(agent_id)
+            with self._lock:
+                self._claimed_working.discard(agent_id)
+            return {
+                "ok": False,
+                "code": str(result.get("code") or "claim_failed"),
+                "message": str(result.get("message") or "领取失败"),
+            }
+        claimed = result["task"]
+        job = WorkJob(
+            job_id=f"job_claim_{uuid.uuid4().hex[:10]}",
+            human_text="",
+            status=JobStatus.QUEUED,
+            front_intent="claim",
+            task_id=task_id,
+            leader=agent_id,
+            members=[agent_id],
+            workdir=workdir,
+            source="open_task",
+            created_at=_now(),
+            updated_at=_now(),
+        )
+        with self._lock:
+            self._jobs[job.job_id] = job
+            self._job_order.append(job.job_id)
+            self._bind_agent(agent_id, job, "WORKER")
+            self._bind_task_to_agents([agent_id], task_id)
+            self._touch(job)
+        self._message(
+            "system",
+            f"Agent {agent_id} 领取了开放任务 {task_id}，开始执行。",
+            job_id=job.job_id, task_id=task_id)
+        try:
+            self._executor.submit(
+                self._run_claimed_task, job, task_id, agent_id)
+        except Exception as exc:                              # noqa: BLE001
+            with self._lock:
+                self._claimed_working.discard(agent_id)
+            self.availability.release(agent_id)
+            self._fail(job, f"领取任务后启动执行失败：{exc}")
+            return {"ok": False, "code": "start_failed",
+                    "message": str(exc)}
+        self._notify()
+        budget = getattr(claimed, "budget", None)
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "job_id": job.job_id,
+            "budget": getattr(budget, "amount", None),
+            "currency": getattr(budget, "currency", "AIC"),
+        }
+
+    def _run_claimed_task(
+        self, job: WorkJob, task_id: str, worker: str,
+    ) -> None:
+        admitted = False
+        prompt_log.bind_job(job.job_id)
+        try:
+            if not self._admit_job(job):
+                return
+            admitted = True
+            task = self.rt.tasks.get(task_id)
+            if task is None:
+                self._fail(job, "领取的任务不存在")
+                return
+            self._bind_agent(worker, job, "WORKER")
+            self._bind_task_to_agents([worker], task_id)
+            self._set_job(job, JobStatus.RUNNING)
+            acceptance = getattr(task, "acceptance", None) or {}
+            if not isinstance(acceptance, Mapping):
+                acceptance = {}
+            roles = self._resolve_task_roles(acceptance)
+            role = roles[0] if roles else None
+            role_ids = [str(item.role_id) for item in roles if item is not None]
+            role_prompt = render_roles_prompt(roles) if roles else ""
+            brief = acceptance.get("brief")
+            if not isinstance(brief, Mapping):
+                brief = {
+                    "goal": task.description,
+                    "human_text": task.description,
+                    "task_text": task.description,
+                    "front_notes": "",
+                    "reply_style": "",
+                }
+            brief = dict(brief)
+            if self._pi_enabled(worker):
+                runner = self._pi_runner(
+                    task,
+                    round_sink=lambda payload: self._record_round(
+                        task.task_id, payload),
+                    should_stop=lambda: job.cancelled,
+                    role_prompt=role_prompt,
+                    role=role,
+                    roles=roles,
+                    role_ids=role_ids,
+                )
+            else:
+                task_directory = self._task_directory(task)
+                runner = BuiltinWorkRuntime(
+                    self.rt, task,
+                    task_directory=task_directory,
+                    workdir=Path(task_directory.workdir),
+                    project_lock_manager=self.project_locks,
+                    brief=brief,
+                    max_read_only_turns=self.max_read_only_turns,
+                    cognitive_budget=self.cognitive_budget,
+                    timeout_seconds=self._pi_timeout(),
+                    role_prompt=role_prompt,
+                    role_ids=role_ids,
+                    agent_unavailable_reason_fn=(
+                        self._life_agent_unavailable_reason),
+                    should_stop=lambda: job.cancelled,
+                    round_sink=lambda payload: self._record_round(
+                        task.task_id, payload),
+                )
+            result = runner.run()
+            if job.cancelled:
+                self._finish_cancelled(job, task.task_id)
+            else:
+                self._finish_work(job, None, task.task_id, result)
+        except Exception as exc:                              # noqa: BLE001
+            self._fail(job, f"{type(exc).__name__}: {exc}")
+        finally:
+            self.availability.release(worker)
+            with self._lock:
+                self._claimed_working.discard(worker)
+            if job.status not in (
+                    JobStatus.WAITING_HUMAN, JobStatus.WAITING_DISCUSSION):
+                self._unbind_agent(worker)
+            if admitted:
+                with self._condition:
+                    self._active_jobs = max(0, self._active_jobs - 1)
+            prompt_log.clear_job()
+            self._write_job_log(job)
+            self._notify()
+
     def _run_handoff_solo(
         self,
         job: WorkJob,
@@ -4252,11 +4589,15 @@ class AIEOSController:
         decision.work_profile = profile
         if isinstance(job.front_decision, dict):
             job.front_decision["work_profile"] = profile
-        role_prompt = render_roles_prompt(roles)
         preferred = str(
             getattr(decision, "preferred_agent", "") or "").strip()
         assigned = str(
             getattr(job, "assigned_worker", "") or "").strip()
+        if not assigned and not preferred:
+            self._publish_open_task(job, decision, role=role,
+                                    role_ids=role_ids, profile=profile)
+            return "", []
+        role_prompt = render_roles_prompt(roles)
         if assigned:
             if (
                 assigned not in self._agent_ids
@@ -4716,12 +5057,7 @@ class AIEOSController:
                 task.task_id,
             )
             return "", []
-        if not self.availability.try_acquire(leader):
-            self._reply_direct(
-                job,
-                f"原执行 Agent（{leader}）正在忙，等它空闲后我再继续这个任务。",
-                task.task_id,
-            )
+        if not self._acquire_preferred_worker(job, leader):
             return "", []
         members: List[str] = []
 
@@ -5033,6 +5369,36 @@ class AIEOSController:
                 f"任务 {task.task_id} 当前是 {task.status}，没有在运行。",
                 task.task_id,
             )
+            return
+
+        if task.status == TaskStatus.OFFERED:
+            if is_expired(task):
+                try:
+                    self.task_offers.expire_due()
+                except Exception:                             # noqa: BLE001
+                    pass
+                self._reply_direct(
+                    job,
+                    f"任务 {task.task_id} 已过期，冻结预算已退回。",
+                    task.task_id,
+                )
+                return
+            result = self.task_offers.cancel_open(
+                task.task_id, reason=f"Front: {job.human_text}")
+            if result.get("ok"):
+                self._reply_direct(
+                    job,
+                    self._front_reply_text(
+                        decision, f"任务 {task.task_id} 已取消，冻结预算已退回。"),
+                    task.task_id,
+                )
+            else:
+                self._reply_direct(
+                    job,
+                    f"任务 {task.task_id} 取消失败："
+                    f"{result.get('message') or result.get('code') or '未知原因'}",
+                    task.task_id,
+                )
             return
 
         target = None
@@ -5390,6 +5756,16 @@ class AIEOSController:
                 "creator": task.creator,
                 "contractor": task.contractor,
                 "participants": list(task.participants or []),
+                "budget": (
+                    getattr(task.budget, "amount", None)
+                    if getattr(task, "budget", None) else None),
+                "currency": (
+                    getattr(task.budget, "currency", "")
+                    if getattr(task, "budget", None) else ""),
+                "agreed_price": (
+                    getattr(task.agreed_price, "amount", None)
+                    if getattr(task, "agreed_price", None) else None),
+                "expires_at": str(task.expires_at or ""),
                 "workspace_id": task.workspace_id,
                 "workdir": str(self._task_directory(task).workdir),
                 "role": str(acceptance.get("role") or ""),
@@ -5730,19 +6106,33 @@ class AIEOSController:
         live = self._live_task_ids()
         for task in tasks:
             status = task.status
-            if task.is_open and task.task_id not in live:
+            if (task.is_open and task.status != TaskStatus.OFFERED
+                    and task.task_id not in live):
                 status = "INTERRUPTED"
             acceptance = getattr(task, "acceptance", None)
             if not isinstance(acceptance, dict):
                 acceptance = {}
+            budget = getattr(task, "budget", None)
+            members = list(getattr(task, "participants", None) or [])
+            contractor = str(getattr(task, "contractor", "") or "")
+            if contractor and contractor not in members:
+                members.append(contractor)
             cards.append({
                 "task_id": task.task_id,
                 "status": status,
                 "mode": task.mode,
                 "iteration": task.iteration,
                 "description": (task.description or "")[:300],
-                "leader": task.creator,
-                "members": list(task.participants or []),
+                "leader": contractor or task.creator,
+                "creator": task.creator,
+                "contractor": contractor,
+                "members": members,
+                "budget": getattr(budget, "amount", None),
+                "currency": getattr(budget, "currency", ""),
+                "agreed_price": (
+                    getattr(task.agreed_price, "amount", None)
+                    if getattr(task, "agreed_price", None) else None),
+                "expires_at": str(getattr(task, "expires_at", "") or ""),
                 "front_mode": str(acceptance.get("front_mode") or ""),
                 "work_mode": str(acceptance.get("work_mode") or ""),
                 "workdir": str(
@@ -5758,7 +6148,9 @@ class AIEOSController:
         with self._lock:
             return {
                 job.task_id for job in self._jobs.values()
-                if job.task_id and job.status in _RUNNING_JOB_STATUSES
+                if job.task_id and (
+                    job.status in _RUNNING_JOB_STATUSES
+                    or job.status == JobStatus.QUEUED)
             }
 
     def _is_live(self, task_id: str) -> bool:
@@ -5788,6 +6180,9 @@ class AIEOSController:
             }
             if task.status == TaskStatus.COMPLETED:
                 completed.append(ref)
+            elif task.status == TaskStatus.OFFERED:
+                ref["open"] = True
+                active.append(ref)
             elif task.is_open:
                 if task.task_id not in live:
                     # 状态仍是 IN_PROGRESS，但没有 Job 在跑（例如进程重启、
@@ -6128,6 +6523,14 @@ class AIEOSController:
                     "last_error": _task_error(task),
                 })
             return out
+
+        def open_tasks(
+            agent_id: str, limit: int = 20,
+        ) -> List[Dict[str, Any]]:
+            return self._list_open_tasks(agent_id, limit)
+
+        def claim_task(agent_id: str, task_id: str) -> Dict[str, Any]:
+            return self._claim_open_task(agent_id, task_id)
 
         def task_inspect(
             agent_id: str, task_id: str,
@@ -6698,6 +7101,8 @@ class AIEOSController:
             long_term_render=long_term_render,
             recent_tasks=recent_tasks,
             task_inspect=task_inspect,
+            open_tasks=open_tasks,
+            claim_task=claim_task,
             task_files=task_files,
             task_read=task_read,
             web_search=web_search,
@@ -6774,6 +7179,7 @@ class AIEOSController:
                 aid in self.disabled_agents or aid in self.archived_agents),
             alarm_precheck_fn=self._alarm_precheck,
             wake_pool=self._ensure_wake_pool(),
+            keep_working_fn=lambda aid: aid in self._claimed_working,
         )
         self._life_wake.start()
 
@@ -7350,6 +7756,7 @@ class AIEOSController:
     def close(self) -> None:
         with self._lock:
             self._closed = True
+        self._expiry_stop.set()
         if self._life_wake is not None:
             self._life_wake.stop()
             self._life_wake = None

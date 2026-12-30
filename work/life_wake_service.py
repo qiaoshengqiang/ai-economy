@@ -98,6 +98,7 @@ class LifeWakeService:
         alarm_precheck_fn: Optional[Callable[[WakeupEvent], Any]] = None,
         poll_seconds: float = 1.0,
         wake_pool: Optional[Any] = None,
+        keep_working_fn: Optional[Callable[[str], bool]] = None,
     ) -> None:
         self.policy_fn = policy_fn
         self.turn_runtime = turn_runtime
@@ -111,6 +112,7 @@ class LifeWakeService:
         self.alarm_precheck_fn = alarm_precheck_fn
         self.poll_seconds = max(0.2, float(poll_seconds))
         self.wake_pool = wake_pool
+        self.keep_working_fn = keep_working_fn
         self._inflight_agents: set[str] = set()
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -435,7 +437,14 @@ class LifeWakeService:
                 result.tokens, result.cost_ai)
             return result
         finally:
-            self.availability.release(agent_id)
+            keep = False
+            if self.keep_working_fn is not None:
+                try:
+                    keep = bool(self.keep_working_fn(agent_id))
+                except Exception:                             # noqa: BLE001
+                    keep = False
+            if not keep:
+                self.availability.release(agent_id)
 
     @staticmethod
     def _wake_outcome(result: LifeTurnResult) -> str:

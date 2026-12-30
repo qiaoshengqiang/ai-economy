@@ -59,7 +59,7 @@ from core.paths import ensure_runtime_dirs
 from core.wallet import Wallet, WalletRepository
 from core.workspace import Workspace
 from storage.database import Database, create_database
-from storage.models import TABLE_AGENTS
+from storage.models import TABLE_AGENTS, TABLE_LEDGER
 
 logger = get_logger(__name__)
 
@@ -476,6 +476,199 @@ class Economy:
                 memo=memo,
                 conn=conn,
             )
+
+    # ------------------------------------------------------------
+    # 任务托管（Task Escrow）
+    # ------------------------------------------------------------
+    @staticmethod
+    def _escrow_totals(conn: Any, escrow_id: str) -> tuple:
+        rows = conn.execute(
+            f"SELECT tx_type, amount FROM {TABLE_LEDGER} "
+            "WHERE escrow_id = ?",
+            (str(escrow_id),),
+        ).fetchall()
+        locked = released = refunded = 0.0
+        for row in rows:
+            tx_type = row[0] if not hasattr(row, "keys") else row["tx_type"]
+            amount = row[1] if not hasattr(row, "keys") else row["amount"]
+            value = float(amount or 0.0)
+            if tx_type == "ESCROW_LOCK":
+                locked += value
+            elif tx_type == "ESCROW_RELEASE":
+                released += value
+            elif tx_type == "ESCROW_REFUND":
+                refunded += value
+        return locked, released, refunded
+
+    def escrow_status(self, escrow_id: str) -> Dict[str, Any]:
+        """托管状态只从 Ledger 推导，不保存第二份余额。"""
+        conn = self.db.connection() if hasattr(self.db, "connection") else None
+        if conn is None:
+            rows = self.db.fetchall(
+                f"SELECT tx_type, amount FROM {TABLE_LEDGER} "
+                "WHERE escrow_id = ?",
+                (str(escrow_id),),
+            )
+            locked = released = refunded = 0.0
+            for row in rows:
+                tx_type = row["tx_type"]
+                value = float(row["amount"] or 0.0)
+                if tx_type == "ESCROW_LOCK":
+                    locked += value
+                elif tx_type == "ESCROW_RELEASE":
+                    released += value
+                elif tx_type == "ESCROW_REFUND":
+                    refunded += value
+        else:
+            locked, released, refunded = self._escrow_totals(conn, escrow_id)
+        locked = round(locked, self.amount_precision)
+        released = round(released, self.amount_precision)
+        refunded = round(refunded, self.amount_precision)
+        remaining = round(locked - released - refunded, self.amount_precision)
+        if locked <= 0:
+            status = "NONE"
+        elif released > 0:
+            status = "RELEASED"
+        elif refunded > 0:
+            status = "REFUNDED"
+        elif remaining <= 0:
+            status = "CLOSED"
+        else:
+            status = "LOCKED"
+        return {
+            "escrow_id": str(escrow_id),
+            "status": status,
+            "locked": locked,
+            "released": released,
+            "refunded": refunded,
+            "remaining": remaining,
+        }
+
+    def lock_escrow(
+        self,
+        *,
+        escrow_id: str,
+        task_id: str,
+        from_agent_id: str,
+        amount: float,
+        reason: str = "task_escrow_lock",
+    ) -> Transaction:
+        """从付款方钱包冻结任务预算到系统金库（记账，不改余额字段）。"""
+        escrow_id = str(escrow_id or "").strip()
+        if not escrow_id:
+            raise EconomyError("escrow_id 不能为空")
+        try:
+            value = float(amount)
+        except (TypeError, ValueError) as exc:
+            raise EconomyError(f"托管金额必须是数字：{amount!r}") from exc
+        if not math.isfinite(value):
+            raise EconomyError("托管金额必须是有限数字")
+        if value <= 0:
+            raise EconomyError("托管金额必须大于 0")
+        value = round(value, self.amount_precision)
+        agent = self.agent(str(from_agent_id or ""))
+        agent.wallet._assert_can_spend(value)
+        with self.db.transaction() as conn:
+            locked, released, refunded = self._escrow_totals(conn, escrow_id)
+            if locked > 0 or released > 0 or refunded > 0:
+                raise EconomyError(f"托管 {escrow_id} 已存在")
+            tx = self.ledger.record(
+                "ESCROW_LOCK",
+                value,
+                from_agent=agent.agent_id,
+                to_agent=SYSTEM_TREASURY,
+                reason=str(reason or "task_escrow_lock"),
+                task_id=str(task_id or ""),
+                escrow_id=escrow_id,
+                conn=conn,
+            )
+        agent.update_status()
+        return tx
+
+    def release_escrow(
+        self,
+        escrow_id: str,
+        to_agent_id: str,
+        *,
+        amount: Optional[float] = None,
+        task_id: str = "",
+        reason: str = "task_reward",
+    ) -> Transaction:
+        """把已冻结的托管款结算给承接任务的 Agent。"""
+        escrow_id = str(escrow_id or "").strip()
+        recipient = self.agent(str(to_agent_id or ""))
+        if recipient.wallet.frozen:
+            raise EconomyError(f"收款方 {recipient.agent_id} 的钱包已冻结")
+        with self.db.transaction() as conn:
+            locked, released, refunded = self._escrow_totals(conn, escrow_id)
+            if locked <= 0:
+                raise EconomyError(f"找不到托管：{escrow_id}")
+            if released > 0 or refunded > 0:
+                raise EconomyError(f"托管 {escrow_id} 已完成结算或退款")
+            remaining = round(
+                locked - released - refunded, self.amount_precision)
+            value = remaining if amount is None else round(
+                float(amount), self.amount_precision)
+            if value <= 0:
+                raise EconomyError("托管结算金额必须大于 0")
+            if value > remaining + 10 ** (-self.amount_precision):
+                raise EconomyError(
+                    f"结算金额 {value} 超过托管余额 {remaining}")
+            tx = self.ledger.record(
+                "ESCROW_RELEASE",
+                value,
+                from_agent=SYSTEM_TREASURY,
+                to_agent=recipient.agent_id,
+                reason=str(reason or "task_reward"),
+                task_id=str(task_id or ""),
+                escrow_id=escrow_id,
+                conn=conn,
+            )
+        recipient.update_status()
+        return tx
+
+    def refund_escrow(
+        self,
+        escrow_id: str,
+        *,
+        to_agent_id: Optional[str] = None,
+        task_id: str = "",
+        reason: str = "task_escrow_refund",
+    ) -> Transaction:
+        """任务未领取就取消/过期时，把托管款退回原付款方。"""
+        escrow_id = str(escrow_id or "").strip()
+        with self.db.transaction() as conn:
+            locked, released, refunded = self._escrow_totals(conn, escrow_id)
+            if locked <= 0:
+                raise EconomyError(f"找不到托管：{escrow_id}")
+            if released > 0 or refunded > 0:
+                raise EconomyError(f"托管 {escrow_id} 已完成结算或退款")
+            row = conn.execute(
+                f"SELECT from_agent FROM {TABLE_LEDGER} "
+                "WHERE escrow_id = ? AND tx_type = 'ESCROW_LOCK' LIMIT 1",
+                (escrow_id,),
+            ).fetchone()
+            original = ""
+            if row is not None:
+                original = row[0] if not hasattr(row, "keys") else row["from_agent"]
+            recipient_id = str(to_agent_id or original or "").strip()
+            if not recipient_id:
+                raise EconomyError("无法确定托管退款方")
+            if original and recipient_id != original:
+                raise EconomyError("托管退款只能退回原付款方")
+            recipient = self.agent(recipient_id)
+            tx = self.ledger.record(
+                "ESCROW_REFUND",
+                locked,
+                from_agent=SYSTEM_TREASURY,
+                to_agent=recipient.agent_id,
+                reason=str(reason or "task_escrow_refund"),
+                task_id=str(task_id or ""),
+                escrow_id=escrow_id,
+                conn=conn,
+            )
+        recipient.update_status()
+        return tx
 
     def transfer(
         self,

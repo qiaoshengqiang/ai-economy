@@ -353,7 +353,7 @@ def test_front_prompt_is_human_facing_and_does_not_invent_constraints():
     assert "workdir（可选）是相对当前根工作目录的子目录" in prompt
     assert "不要因为任务简单就自行加上" in prompt
     assert "最近对话" in prompt
-    assert "没有创建 Task 的动作" in prompt
+    assert "开放任务（OFFERED Task）" in prompt
     assert "INTERRUPTED" in prompt
     assert "follow_up 可以恢复它" in prompt
     assert "message_send" in prompt
@@ -544,8 +544,9 @@ def test_prompt_exposes_agent_facts_and_routing_rules():
     assert "小博（Agent ID: agent_b）：status=WORKING" in prompt
     assert "小伊（Agent ID: agent_e）：status=IDLE" in prompt
     assert "必须填 Agent ID" in prompt
-    assert "preferred_agent 为 WORKING → 拒绝" in prompt
+    assert "preferred_agent 为 WORKING → 自动排队等它空闲" in prompt
     assert "不会自动替换" in prompt
+    assert "没有 preferred_agent → 发布为开放任务" in prompt
     assert "inspect —— 只读 Task 事实" in prompt
     assert "workspace_path" in prompt
 

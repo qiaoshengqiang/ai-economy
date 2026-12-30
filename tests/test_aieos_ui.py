@@ -649,7 +649,8 @@ def test_handoff_runs_one_agent_solo(monkeypatch):
                 brief=FrontBrief(
                     goal="写一个 hello.py",
                     deliverables=["hello.py"],
-                ))
+                ),
+                preferred_agent="agent_b")
 
         def result_from_work(self, _result):
             return FrontResult(
@@ -1265,7 +1266,7 @@ def test_preferred_agent_idle_is_acquired():
     assert worker == "agent_e"
 
 
-def test_preferred_agent_busy_rejects_handoff():
+def test_preferred_agent_busy_waits_until_released():
     from work.controller import WorkJob
 
     runtime = SimpleNamespace(
@@ -1276,15 +1277,21 @@ def test_preferred_agent_busy_rejects_handoff():
     )
     controller = AIEOSController(runtime, front_agent="agent_a")
     job = WorkJob(job_id="job_busy", human_text="让 agent_e 做")
+    result = []
     try:
         controller.availability.try_acquire("agent_e")
-        worker = controller._acquire_preferred_worker(job, "agent_e")
+        worker_thread = threading.Thread(
+            target=lambda: result.append(
+                controller._acquire_preferred_worker(job, "agent_e")))
+        worker_thread.start()
+        controller.availability.release("agent_e")
+        controller._notify()
+        worker_thread.join(timeout=3.0)
     finally:
         controller.close()
 
-    assert worker is None
-    assert job.status == "FAILED"
-    assert "preferred_agent_busy" in job.error
+    assert result == ["agent_e"]
+    assert controller.availability.state("agent_e") == "WORKING"
 
 
 def test_preferred_agent_unknown_rejects_handoff():
@@ -1709,6 +1716,7 @@ def test_handoff_sends_front_reply(monkeypatch, tmp_path):
     decision = FrontDecision(
         intent=FrontIntent.HANDOFF,
         reply="我来安排后台执行。",
+        preferred_agent="agent_b",
         brief=FrontBrief(goal="g", task_text="t"),
     )
     try:

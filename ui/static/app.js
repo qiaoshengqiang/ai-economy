@@ -1213,6 +1213,20 @@
 
       const meta = document.createElement("div");
       meta.className = "task-meta";
+      if (task.budget != null && Number.isFinite(Number(task.budget))) {
+        const budget = document.createElement("span");
+        budget.textContent = (
+          `预算 ${Number(task.budget)} ${task.currency || "AIC"}`
+        );
+        meta.appendChild(budget);
+      }
+      if (task.status === "OFFERED") {
+        const open = document.createElement("span");
+        open.textContent = task.expires_at
+          ? `开放中 · 过期 ${task.expires_at}`
+          : "开放中 · 不过期";
+        meta.appendChild(open);
+      }
       const leader = document.createElement("span");
       leader.textContent = `Agent ${task.leader || "—"}`;
       meta.appendChild(leader);
