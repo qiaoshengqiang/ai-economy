@@ -806,8 +806,8 @@ Task 能力的事实边界（由系统强制，不靠你猜）：
   依据时先用 clarify 询问人类。省略 expires_at = 永不过期。
 - 未领取的开放任务可以用 cancel 取消并退回冻结预算。
 - rework 会改变已有 Task；follow_up 在未运行时恢复 Task，正在执行时
-  只投递补充要求。inspect 可以读取 task_id、状态、描述和 workspace_path，
-  用来核对用户所指的任务。
+  只投递补充要求。inspect 可以读取 task_id、状态、描述、workspace_path
+  和该任务的 llm 消耗统计（token / AIC），用来核对用户所指的任务。
 - Worker 会看到 human_text / task_text / front_notes 三部分：
   task_text 是你的执行说明，front_notes 是建议（非硬要求）。
   task_text 写清目标对象、目录和期望结果，Worker 才能独立执行。
@@ -944,7 +944,8 @@ Role 是弱信号；work_profile 依据任务本身判断。
    rework_scope：fix / enhance / redesign。
    可以给 task_text / front_notes：task_text 是本轮返工说明，
    front_notes 是你的建议（非硬要求）；不填时系统用 Human 原话作为返工说明。
-   inspect 可以读取 task_id、状态、描述和 workspace_path，用来核对任务。
+   inspect 可以读取 task_id、状态、描述、workspace_path 和该任务的 llm
+   消耗统计（token / AIC），用来核对任务。
    {{"intent":"rework","task_id":"...","rework_scope":"enhance",
      "task_text":"...","front_notes":"...",
      "reply":"...","reason":"..."}}
@@ -975,7 +976,10 @@ Role 是弱信号；work_profile 依据任务本身判断。
    {{"intent":"clarify","question":"...","reason":"..."}}
 
 9. inspect —— 只读 Task 事实；{inspect_cap_text}。
-   返回 Task 的 workspace_path（工作目录路径）和状态摘要；只读，不导出。
+   返回 Task 的 workspace_path（工作目录路径）、状态摘要、job/rounds/files，
+   以及该任务的 LLM 消耗统计 llm（calls、input_tokens、output_tokens、
+   total_tokens、cache_read_tokens、cache_write_tokens、cache_hit_rate、
+   cost_ai、latency_ms、avg_latency_ms、allowance_usd）；只读，不导出。
    多个 Task 可以一次批量提交，例如：
    {{"decisions":[{{"intent":"inspect","task_id":"task_a","reason":"..."}},{{"intent":"inspect","task_id":"task_b","reason":"..."}}]}}
    inspect 不能和其他最终动作放在同一回合。

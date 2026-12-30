@@ -5992,13 +5992,15 @@ class AIEOSController:
             )
         except Exception:                                     # noqa: BLE001
             return {"calls": 0, "input_tokens": 0,
-                    "output_tokens": 0, "latency_ms": 0.0,
+                    "output_tokens": 0, "total_tokens": 0,
+                    "latency_ms": 0.0,
                     "avg_latency_ms": 0.0, "cost_ai": 0.0,
                     "cache_read_tokens": 0, "cache_write_tokens": 0,
                     "cache_hit_rate": 0.0, "allowance_usd": 0.0}
         if row is None:
             return {"calls": 0, "input_tokens": 0,
-                    "output_tokens": 0, "latency_ms": 0.0,
+                    "output_tokens": 0, "total_tokens": 0,
+                    "latency_ms": 0.0,
                     "avg_latency_ms": 0.0, "cost_ai": 0.0,
                     "cache_read_tokens": 0, "cache_write_tokens": 0,
                     "cache_hit_rate": 0.0, "allowance_usd": 0.0}
@@ -6020,10 +6022,12 @@ class AIEOSController:
         cache_hit_rate = (
             min(1.0, cache_read / input_tokens)
             if input_tokens else 0.0)
+        output_tokens = int(row["output_tokens"] or 0)
         return {
             "calls": calls,
             "input_tokens": input_tokens,
-            "output_tokens": int(row["output_tokens"] or 0),
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
             "cache_read_tokens": cache_read,
             "cache_write_tokens": cache_write,
             "cache_hit_rate": round(cache_hit_rate, 4),

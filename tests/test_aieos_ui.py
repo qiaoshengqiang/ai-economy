@@ -1604,6 +1604,7 @@ def test_llm_summary_includes_latency():
 
     assert summary["latency_ms"] == 30000.0
     assert summary["avg_latency_ms"] == 10000.0
+    assert summary["total_tokens"] == 150
 
 
 def test_chat_js_renders_message_duration():
@@ -2786,6 +2787,46 @@ def test_front_inspect_includes_task_workspace_path(monkeypatch, tmp_path):
         controller.close()
 
     assert facts["task"]["workspace_path"] == str(fake_dir.workdir)
+
+
+def test_front_inspect_includes_task_token_and_aic_usage(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    runtime = SimpleNamespace(
+        directory=_Directory(["agent_a", "agent_b"]),
+        economy=SimpleNamespace(
+            agent=lambda aid: SimpleNamespace(has_brain=True)),
+        tasks=SimpleNamespace(list_tasks=lambda limit=50: []),
+    )
+    controller = AIEOSController(runtime, front_agent="agent_a")
+    usage = {
+        "calls": 3,
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "total_tokens": 1200,
+        "cache_read_tokens": 800,
+        "cache_write_tokens": 0,
+        "cache_hit_rate": 0.8,
+        "cost_ai": 0.15,
+        "latency_ms": 6000.0,
+        "avg_latency_ms": 2000.0,
+        "allowance_usd": 0.0,
+    }
+    monkeypatch.setattr(
+        controller, "task_detail",
+        lambda task_id: {
+            "task": {"task_id": task_id, "status": "COMPLETED"},
+            "job": {}, "rounds": [], "workspace_files": [],
+            "llm": dict(usage),
+        })
+    try:
+        facts = controller._front_inspect_facts("task_x")
+    finally:
+        controller.close()
+
+    assert facts["llm"] == usage
+    assert facts["llm"]["total_tokens"] == 1200
+    assert facts["llm"]["cost_ai"] == 0.15
 
 
 def test_front_inspect_derives_round_summary_from_segments(monkeypatch, tmp_path):

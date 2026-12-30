@@ -395,6 +395,9 @@ def test_front_prompt_includes_project_context_and_task_rules():
     assert "也可以继续已有 Task" in prompt
     assert "workdir 指定根目录内互不重叠的子目录" in prompt
     assert "inspect 可以读取 Task 的 workspace_path" in prompt
+    assert "该任务的 LLM 消耗统计 llm" in prompt
+    assert "total_tokens" in prompt
+    assert "cost_ai" in prompt
     assert "Worker 会看到 human_text / task_text / front_notes" in prompt
     assert "改项目目录里的文件时用 handoff 创建新任务" not in prompt
     assert "project_list" in prompt
