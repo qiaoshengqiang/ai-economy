@@ -360,27 +360,34 @@ class FrontAgentRuntime:
             if decisions:
                 if any(item.intent == FrontIntent.INSPECT
                        for item in decisions):
-                    if len(decisions) != 1:
+                    if not all(
+                            item.intent == FrontIntent.INSPECT
+                            for item in decisions):
                         raise FrontUnavailableError(
-                            "inspect 不能和其他最终动作放在同一回合")
-                    decision = decisions[0]
+                            "inspect 可以批量提交，"
+                            "但不能和其他最终动作放在同一回合")
                     if self._inspect_fn is None:
                         raise FrontUnavailableError(
                             "inspect_unavailable：Front 需要读取任务事实，"
                             "但当前没有 inspect 能力")
-                    if max_inspect and inspect_count >= max_inspect:
+                    if (
+                        max_inspect
+                        and inspect_count + len(decisions) > max_inspect
+                    ):
                         raise FrontUnavailableError(
                             f"inspect_limit：本次最多 inspect {max_inspect} 次")
-                    try:
-                        facts = self._inspect_fn(decision.task_id)
-                    except Exception as exc:                  # noqa: BLE001
-                        facts = (
-                            f"inspect_error: {type(exc).__name__}: {exc}")
-                    inspection.append({
-                        "task_id": decision.task_id,
-                        "facts": facts,
-                    })
-                    inspect_count += 1
+                    for decision in decisions:
+                        try:
+                            facts = self._inspect_fn(decision.task_id)
+                        except Exception as exc:              # noqa: BLE001
+                            facts = (
+                                f"inspect_error: {type(exc).__name__}: "
+                                f"{exc}")
+                        inspection.append({
+                            "task_id": decision.task_id,
+                            "facts": facts,
+                        })
+                        inspect_count += 1
                     continue
 
                 for item in decisions:
@@ -561,8 +568,9 @@ class FrontAgentRuntime:
         actions = ", ".join(self.action_types) or "（无）"
         now_text = render_now(self.timezone)
         inspect_cap_text = (
-            f"每次输入最多 {max_inspect} 次"
-            if max_inspect else "每次输入不限次数")
+            f"每次输入最多 {max_inspect} 次，可一次在 decisions 中批量提交多个 inspect"
+            if max_inspect
+            else "每次输入不限次数，可一次在 decisions 中批量提交多个 inspect")
         alarm_docs = ""
         alarm_example = ""
         if "alarm_create" in self.action_types:
@@ -968,6 +976,9 @@ Role 是弱信号；work_profile 依据任务本身判断。
 
 9. inspect —— 只读 Task 事实；{inspect_cap_text}。
    返回 Task 的 workspace_path（工作目录路径）和状态摘要；只读，不导出。
+   多个 Task 可以一次批量提交，例如：
+   {{"decisions":[{{"intent":"inspect","task_id":"task_a","reason":"..."}},{{"intent":"inspect","task_id":"task_b","reason":"..."}}]}}
+   inspect 不能和其他最终动作放在同一回合。
    {{"intent":"inspect","task_id":"...","reason":"..."}}
 
 10. set_mode —— 修改 Front / Pi 的全局模式，不创建 Task。

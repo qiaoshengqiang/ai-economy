@@ -531,6 +531,8 @@
       maxTeams: Number($("max-teams").value || 3),
       maxReadOnlyTurns: Number($("max-read-only-turns").value || 8),
       frontMaxInspect: Number($("front-max-inspect").value || 4),
+      builtinCompactRemainingPercent: Number(
+        $("builtin-compact-remaining-percent").value || 0),
       piTimeoutEnabled: $("pi-timeout-enabled").checked,
       piTimeoutSeconds: Number($("pi-timeout-seconds").value || 7200),
       promptLogEnabled: $("prompt-log-enabled").checked,
@@ -568,6 +570,8 @@
     $("max-teams").value = String(state.maxTeams);
     $("max-read-only-turns").value = String(state.maxReadOnlyTurns);
     $("front-max-inspect").value = String(state.frontMaxInspect);
+    $("builtin-compact-remaining-percent").value = String(
+      state.builtinCompactRemainingPercent ?? 30);
     $("pi-timeout-enabled").checked = state.piTimeoutEnabled !== false;
     $("pi-timeout-seconds").value = String(state.piTimeoutSeconds || 7200);
     $("prompt-log-enabled").checked = !!state.promptLogEnabled;
@@ -583,6 +587,8 @@
       regular.max_read_only_turns ?? 8);
     $("front-max-inspect").value = String(
       regular.front_max_inspect ?? 4);
+    $("builtin-compact-remaining-percent").value = String(
+      regular.builtin_compact_remaining_percent ?? 30);
     $("pi-timeout-enabled").checked = regular.pi_timeout_enabled !== false;
     $("pi-timeout-seconds").value = String(
       regular.pi_timeout_seconds || 7200);
@@ -602,6 +608,8 @@
           max_parallel_teams: state.maxTeams,
           max_read_only_turns: state.maxReadOnlyTurns,
           front_max_inspect: state.frontMaxInspect,
+          builtin_compact_remaining_percent:
+            state.builtinCompactRemainingPercent,
           pi_timeout_enabled: state.piTimeoutEnabled,
           pi_timeout_seconds: state.piTimeoutSeconds,
           prompt_log_enabled: state.promptLogEnabled,
@@ -1331,6 +1339,7 @@
         maxTeams: 3,
         maxReadOnlyTurns: 8,
         frontMaxInspect: 4,
+        builtinCompactRemainingPercent: 30,
         piTimeoutEnabled: true,
         piTimeoutSeconds: 7200,
         promptLogEnabled: false,
@@ -1907,8 +1916,8 @@
   });
   [
     "max-teams", "max-read-only-turns",
-    "front-max-inspect", "pi-timeout-seconds",
-    "prompt-log-enabled", "timezone",
+    "front-max-inspect", "builtin-compact-remaining-percent",
+    "pi-timeout-seconds", "prompt-log-enabled", "timezone",
   ].forEach((id) => {
     const node = $(id);
     node.addEventListener("change", () => {

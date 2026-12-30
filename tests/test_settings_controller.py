@@ -507,6 +507,50 @@ def test_front_inspect_limit_round_trip(tmp_path):
     assert data["front_max_inspect"] == 12
 
 
+def test_builtin_compact_remaining_percent_round_trip(tmp_path):
+    path = tmp_path / "ui_settings.json"
+    controller = _controller(tmp_path)
+    try:
+        assert (
+            controller.settings_dict()[
+                "builtin_compact_remaining_percent"]
+            == 30
+        )
+        controller.update_settings(builtin_compact_remaining_percent=0)
+        assert (
+            controller.settings_dict()[
+                "builtin_compact_remaining_percent"]
+            == 0
+        )
+        controller.update_settings(builtin_compact_remaining_percent=70)
+        assert (
+            controller.settings_dict()[
+                "builtin_compact_remaining_percent"]
+            == 70
+        )
+        with pytest.raises(ValueError, match="0..90"):
+            controller.update_settings(
+                builtin_compact_remaining_percent=-1)
+        with pytest.raises(ValueError, match="0..90"):
+            controller.update_settings(
+                builtin_compact_remaining_percent=91)
+    finally:
+        controller.close()
+
+    reloaded = _controller(tmp_path)
+    try:
+        assert (
+            reloaded.settings_dict()[
+                "builtin_compact_remaining_percent"]
+            == 70
+        )
+    finally:
+        reloaded.close()
+
+    data = json.loads(path.read_text("utf-8"))
+    assert data["builtin_compact_remaining_percent"] == 70
+
+
 def test_settings_snapshot_exposes_agent_system_prompt(tmp_path):
     controller = _controller(tmp_path)
     try:

@@ -667,6 +667,20 @@
 
               <div class="setting-row">
                 <div class="setting-label">
+                  <span>上下文剩余阈值</span>
+                  <small>内置引擎上下文剩余低于该比例时触发压缩；例如 30% = 已用 70% 时触发。0 = 关闭压缩。</small>
+                </div>
+                <div class="setting-control">
+                  <div class="inline-control">
+                    <input id="builtin-compact-remaining-percent" type="number" min="0" max="90" value="30" />
+                    <span class="unit">%</span>
+                    <span class="range">0–90</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-label">
                   <span>Front 查询任务事实次数</span>
                   <small>每次输入最多 inspect 几次；inspect 是只读查询 Task 事实，不创建或修改 Task。0 = 不限制。</small>
                 </div>

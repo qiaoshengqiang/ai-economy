@@ -10,6 +10,7 @@ from core.task import Task, TaskMode, TaskStatus
 from core.task_store import TaskStore
 from storage.database import create_memory_database
 from work.builtin_native_runtime import BuiltinNativeRuntime
+from work.context_compaction import COMPACTION_SYSTEM_PROMPT
 from work.native_tools import NativeToolbox
 from work.project_lock import ProjectLockManager
 from work.task_directory import TaskDirectoryManager
@@ -681,3 +682,51 @@ def test_native_toolbox_run_tool_executes_in_real_workdir(tmp_path):
         "source": "task",
     })
     assert bad["ok"] is False
+
+
+def test_builtin_runtime_uses_model_context_window_for_compaction(tmp_path):
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path,
+        [
+            _response("", [_tool_call(
+                "call_1", "workspace_write",
+                {"path": "a.txt", "content": "x" * 2000})], tokens=20),
+            _response("", [_tool_call(
+                "call_2", "workspace_write",
+                {"path": "b.txt", "content": "y" * 2000})], tokens=75),
+            _response("", [_tool_call(
+                "call_done", "work_complete",
+                {"result_ref": "done", "summary": "完成"})], tokens=10),
+        ],
+    )
+    agent.brain = SimpleNamespace(
+        settings=SimpleNamespace(context_window=100))
+    summary_calls = []
+    original_generate = agent.generate
+
+    def generate(messages=None, **kwargs):
+        if kwargs.get("system") == COMPACTION_SYSTEM_PROMPT:
+            summary_calls.append(list(messages or []))
+            return _response("压缩摘要", tokens=5)
+        return original_generate(messages=messages, **kwargs)
+
+    agent.generate = generate
+
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        project_lock_manager=ProjectLockManager(tmp_path / "locks"),
+        compact_remaining_percent=30,
+    )
+    result = runner.run()
+
+    assert result.ok is True, result.error
+    assert result.status == TaskStatus.COMPLETED
+    assert len(summary_calls) == 1
+    assert any(
+        "上下文压缩摘要" in str(item.get("content") or "")
+        for item in result.events[-1].get("messages", [])
+    ) or any(
+        item.get("type") == "context_compaction"
+        for item in result.events
+    )

@@ -61,6 +61,8 @@ class BuiltinNativeRuntime:
         # 兼容旧 Controller 传参
         max_read_only_turns: int = 8,
         cognitive_budget: int = 65536,
+        compact_remaining_percent: int = 30,
+        parallel_tool_calls: bool = True,
         resume_context: str = "",
         agent_unavailable_reason_fn: Optional[Callable[[str], str]] = None,
     ) -> None:
@@ -112,6 +114,9 @@ class BuiltinNativeRuntime:
         # 这些旧参数仍由 Controller 传入；新引擎不使用旧 read-only 中断。
         self.max_read_only_turns = max(0, int(max_read_only_turns or 0))
         self.cognitive_budget = max(1, int(cognitive_budget or 65536))
+        self.compact_remaining_percent = max(
+            0, min(90, int(compact_remaining_percent or 0)))
+        self.parallel_tool_calls = bool(parallel_tool_calls)
         self.resume_context = str(resume_context or "").strip()
         self.agent_unavailable_reason_fn = (
             agent_unavailable_reason_fn or (lambda _aid: ""))
@@ -342,6 +347,9 @@ class BuiltinNativeRuntime:
                 generate_kwargs=generate_kwargs,
                 on_event=_on_event,
                 before_call=_before_call,
+                parallel_tool_calls=self.parallel_tool_calls,
+                context_window=self._context_window(actor),
+                compact_remaining_percent=self.compact_remaining_percent,
             )
             if current_round is not None:
                 self.task = self._reload_task() or self.task
@@ -661,6 +669,15 @@ class BuiltinNativeRuntime:
             return self.rt.economy.agent(actor)
         except Exception:                                     # noqa: BLE001
             return None
+
+    def _context_window(self, actor: str) -> int:
+        agent = self._agent(actor)
+        settings = getattr(getattr(agent, "brain", None), "settings", None)
+        try:
+            value = int(getattr(settings, "context_window", None) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        return value if value > 0 else 600000
 
     def _workspace_of(self, agent_id: str) -> Any:
         agent = self._agent(agent_id)

@@ -2630,6 +2630,8 @@ def test_settings_page_has_pi_timeout_switch():
     assert "pi-timeout-enabled" in html
     assert "pi-timeout-seconds" in html
     assert "pi_timeout_enabled" in js
+    assert "builtin-compact-remaining-percent" in html
+    assert "builtin_compact_remaining_percent" in js
 
 
 def test_settings_pages_use_cards_and_agent_master_detail():

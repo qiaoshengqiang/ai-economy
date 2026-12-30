@@ -14,11 +14,59 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
+from work.context_compaction import (
+    COMPACTION_SYSTEM_PROMPT,
+    compact_messages,
+    estimate_context_tokens,
+    should_compact,
+)
+
 #: 单条工具结果回传给模型的最大字符数。
 DEFAULT_MAX_TOOL_RESULT_CHARS = 12_000
+
+#: 需要串行执行的写状态 / 控制类工具；同一批里出现这些工具时整批按顺序执行。
+_SEQUENTIAL_TOOL_NAMES = frozenset({
+    "workspace_write",
+    "workspace_edit",
+    "workspace_delete",
+    "workspace_promote_drafts",
+    "draft_write",
+    "draft_append",
+    "draft_delete",
+    "private_write",
+    "private_delete",
+    "public_working_memory_update",
+    "private_working_memory_update",
+    "short_term_memory_add",
+    "short_term_memory_update",
+    "short_term_memory_reinforce",
+    "long_term_memory_consolidate",
+    "message_send",
+    "work_complete",
+})
+_SEQUENTIAL_TOOL_PREFIXES = (
+    "workspace_write",
+    "workspace_edit",
+    "workspace_delete",
+    "draft_",
+    "private_write",
+    "private_delete",
+    "short_term_memory_",
+    "long_term_memory_consolidate",
+    "public_working_memory_update",
+    "private_working_memory_update",
+)
+
+
+def _requires_sequential_tool(name: str) -> bool:
+    value = str(name or "")
+    if value in _SEQUENTIAL_TOOL_NAMES:
+        return True
+    return any(value.startswith(prefix) for prefix in _SEQUENTIAL_TOOL_PREFIXES)
 
 
 @dataclass
@@ -156,6 +204,10 @@ def run_tool_loop(
     generate_kwargs: Optional[Dict[str, Any]] = None,
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     before_call: Optional[Callable[[int], Optional[str]]] = None,
+    parallel_tool_calls: bool = True,
+    context_window: int = 0,
+    compact_remaining_percent: int = 0,
+    compact_keep_recent_tokens: Optional[int] = None,
 ) -> ToolLoopResult:
     """跑一轮原生 Tool Calling 循环。
 
@@ -184,6 +236,39 @@ def run_tool_loop(
         if max_tool_calls is not None and int(max_tool_calls) > 0
         else None)
     call_extras = dict(generate_kwargs or {})
+    context_window = max(0, int(context_window or 0))
+    compact_remaining_percent = max(
+        0, min(90, int(compact_remaining_percent or 0)))
+    compaction_enabled = bool(
+        context_window > 0 and compact_remaining_percent > 0)
+    if compact_keep_recent_tokens is not None and int(
+            compact_keep_recent_tokens) > 0:
+        effective_keep_recent = int(compact_keep_recent_tokens)
+    else:
+        effective_keep_recent = min(
+            20000, max(64, int(context_window * 0.2)))
+    context_tokens = estimate_context_tokens(history)
+    compaction_disabled = False
+    parallel_enabled = bool(parallel_tool_calls)
+
+    def _summarize_transcript(transcript: str) -> str:
+        summary_kwargs: Dict[str, Any] = {
+            "task_id": task_id,
+            "cognitive": False,
+            "call_purpose": "utility",
+        }
+        experiment_run_id = call_extras.get("experiment_run_id")
+        if experiment_run_id:
+            summary_kwargs["experiment_run_id"] = experiment_run_id
+        response = agent.generate(
+            messages=[{
+                "role": "user",
+                "content": "请压缩以下旧对话：\n\n" + transcript,
+            }],
+            system=COMPACTION_SYSTEM_PROMPT,
+            **summary_kwargs,
+        )
+        return str(getattr(response, "content", "") or "")
 
     def _emit(event: Dict[str, Any]) -> None:
         result.events.append(event)
@@ -220,8 +305,46 @@ def run_tool_loop(
             except Exception:                                 # noqa: BLE001
                 injected = None
             if isinstance(injected, str) and injected.strip():
-                history.append({
-                    "role": "user", "content": injected})
+                injected_message = {
+                    "role": "user", "content": injected}
+                history.append(injected_message)
+                context_tokens += estimate_context_tokens(
+                    [injected_message])
+        if (compaction_enabled and not compaction_disabled
+                and should_compact(
+                    context_tokens, context_window,
+                    compact_remaining_percent)):
+            compaction = compact_messages(
+                history,
+                summarize=_summarize_transcript,
+                context_window=context_window,
+                keep_recent_tokens=effective_keep_recent,
+            )
+            if compaction.compacted and compaction.messages is not None:
+                history = compaction.messages
+                context_tokens = compaction.after_tokens
+                _emit({
+                    "type": "context_compaction",
+                    "turn": turn_no,
+                    "before_tokens": compaction.before_tokens,
+                    "after_tokens": compaction.after_tokens,
+                    "summary_chars": len(compaction.summary),
+                    "fallback": compaction.fallback,
+                    "error": compaction.error,
+                })
+            else:
+                if compaction.reason not in (
+                        "no_old_messages", "not_enough_messages"):
+                    compaction_disabled = True
+                if compaction.reason not in (
+                        "no_old_messages", "not_enough_messages"):
+                    _emit({
+                        "type": "context_compaction_skipped",
+                        "turn": turn_no,
+                        "before_tokens": compaction.before_tokens,
+                        "after_tokens": compaction.after_tokens,
+                        "reason": compaction.reason,
+                    })
         kwargs: Dict[str, Any] = dict(call_extras)
         if system_prompt:
             kwargs["system"] = system_prompt
@@ -267,6 +390,8 @@ def run_tool_loop(
         if not tool_calls:
             assistant = {"role": "assistant", "content": content}
             history.append(assistant)
+            context_tokens = int(tokens or 0) or estimate_context_tokens(
+                history)
             result.final_text = content
             result.messages = history
             result.stop_reason = "final"
@@ -289,6 +414,7 @@ def run_tool_loop(
             "content": content,
             "tool_calls": tool_calls,
         })
+        context_tokens = int(tokens or 0) or estimate_context_tokens(history)
         _emit({
             "type": "model",
             "turn": turn_no,
@@ -302,57 +428,41 @@ def run_tool_loop(
             "phase": "work",
         })
 
-        for call in tool_calls:
-            if (tool_call_limit is not None
-                    and result.tool_calls >= tool_call_limit):
+        batch_calls = list(tool_calls)
+        truncated_by_limit = False
+        if tool_call_limit is not None:
+            remaining_calls = max(0, tool_call_limit - result.tool_calls)
+            if remaining_calls <= 0:
                 result.stop_reason = "max_tool_calls"
                 result.error = (
                     f"达到工具调用上限 "
                     f"max_tool_calls={tool_call_limit}")
                 result.messages = history
                 return result
-            reason = _stopped()
-            if reason:
-                result.stop_reason = reason
-                result.error = (
-                    "任务已被停止" if reason == "cancelled"
-                    else "工具循环超时")
-                result.messages = history
-                return result
+            if len(batch_calls) > remaining_calls:
+                batch_calls = batch_calls[:remaining_calls]
+                truncated_by_limit = True
 
-            result.tool_calls += 1
+        def _append_tool_outcome(
+            call: Mapping[str, Any],
+            name: str,
+            parsed_arguments: Dict[str, Any],
+            raw_result: Any,
+        ) -> bool:
+            nonlocal context_tokens
             call_id = str(call.get("id") or "")
-            function = call.get("function") or {}
-            name = str(function.get("name") or "")
-            arguments_text = str(function.get("arguments") or "")
-            arguments, parse_error = _parse_arguments(arguments_text)
-            if arguments is None:
-                raw_result: Any = {
-                    "ok": False,
-                    "error": parse_error or "invalid_arguments",
-                    "message": parse_error or "arguments 必须是 JSON 对象",
-                }
-                parsed_arguments: Dict[str, Any] = {}
-            else:
-                parsed_arguments = arguments
-                try:
-                    raw_result = execute_tool(name, parsed_arguments)
-                except Exception as exc:                      # noqa: BLE001
-                    raw_result = {
-                        "ok": False,
-                        "error": f"{type(exc).__name__}: {exc}",
-                        "message": f"{type(exc).__name__}: {exc}",
-                    }
             ok = _result_ok(raw_result)
             error = _result_error(raw_result) if not ok else ""
             text = _clip_text(
                 _result_to_text(raw_result), max_tool_result_chars)
-            history.append({
+            tool_message = {
                 "role": "tool",
                 "tool_call_id": call_id,
                 "name": name,
                 "content": text,
-            })
+            }
+            history.append(tool_message)
+            context_tokens += estimate_context_tokens([tool_message])
             _emit({
                 "type": "tool",
                 "turn": turn_no,
@@ -363,14 +473,137 @@ def run_tool_loop(
                 "result": text,
                 "error": error,
             })
-            if name in complete_names and ok:
-                result.completed = True
-                result.stop_reason = "completed"
-                result.summary = str(
-                    parsed_arguments.get("summary")
-                    or (raw_result.get("summary")
-                        if isinstance(raw_result, Mapping) else "")
-                    or "")
+            return ok
+
+        def _invalid_args(parse_error: str) -> Dict[str, Any]:
+            return {
+                "ok": False,
+                "error": parse_error or "invalid_arguments",
+                "message": parse_error or "arguments 必须是 JSON 对象",
+            }
+
+        batch_names = [
+            str(((call.get("function") or {}).get("name") or ""))
+            for call in batch_calls
+        ]
+        use_parallel = bool(
+            parallel_enabled
+            and len(batch_calls) > 1
+            and not any(
+                name in complete_names
+                or _requires_sequential_tool(name)
+                for name in batch_names
+            )
+        )
+
+        if use_parallel:
+            reason = _stopped()
+            if reason:
+                result.stop_reason = reason
+                result.error = (
+                    "任务已被停止" if reason == "cancelled"
+                    else "工具循环超时")
+                result.messages = history
+                return result
+            parsed_entries: List[
+                tuple[Mapping[str, Any], str, Optional[Dict[str, Any]], str]
+            ] = []
+            for call in batch_calls:
+                function = call.get("function") or {}
+                name = str(function.get("name") or "")
+                arguments_text = str(function.get("arguments") or "")
+                arguments, parse_error = _parse_arguments(arguments_text)
+                parsed_entries.append((
+                    call,
+                    name,
+                    arguments,
+                    "" if arguments is not None
+                    else (parse_error or "invalid_arguments"),
+                ))
+            result.tool_calls += len(batch_calls)
+
+            def _execute_parallel(
+                entry: tuple[
+                    Mapping[str, Any], str, Optional[Dict[str, Any]], str
+                ],
+            ) -> tuple[
+                tuple[Mapping[str, Any], str, Optional[Dict[str, Any]], str],
+                Any,
+            ]:
+                _call, name, arguments, parse_error = entry
+                if arguments is None:
+                    return entry, _invalid_args(parse_error)
+                try:
+                    return entry, execute_tool(name, arguments)
+                except Exception as exc:                      # noqa: BLE001
+                    return entry, {
+                        "ok": False,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "message": f"{type(exc).__name__}: {exc}",
+                    }
+
+            with ThreadPoolExecutor(
+                max_workers=min(8, len(parsed_entries)),
+            ) as pool:
+                outcomes = list(pool.map(_execute_parallel, parsed_entries))
+            for entry, raw_result in outcomes:
+                call, name, arguments, _parse_error = entry
+                _append_tool_outcome(
+                    call, name,
+                    arguments if arguments is not None else {},
+                    raw_result)
+            if truncated_by_limit:
+                result.stop_reason = "max_tool_calls"
+                result.error = (
+                    f"达到工具调用上限 "
+                    f"max_tool_calls={tool_call_limit}")
+                result.messages = history
+                return result
+        else:
+            for call in batch_calls:
+                reason = _stopped()
+                if reason:
+                    result.stop_reason = reason
+                    result.error = (
+                        "任务已被停止" if reason == "cancelled"
+                        else "工具循环超时")
+                    result.messages = history
+                    return result
+                result.tool_calls += 1
+                function = call.get("function") or {}
+                name = str(function.get("name") or "")
+                arguments_text = str(function.get("arguments") or "")
+                arguments, parse_error = _parse_arguments(arguments_text)
+                if arguments is None:
+                    raw_result: Any = _invalid_args(parse_error)
+                    parsed_arguments: Dict[str, Any] = {}
+                else:
+                    parsed_arguments = arguments
+                    try:
+                        raw_result = execute_tool(name, parsed_arguments)
+                    except Exception as exc:                  # noqa: BLE001
+                        raw_result = {
+                            "ok": False,
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "message": f"{type(exc).__name__}: {exc}",
+                        }
+                ok = _append_tool_outcome(
+                    call, name, parsed_arguments, raw_result)
+                if name in complete_names and ok:
+                    result.completed = True
+                    result.stop_reason = "completed"
+                    result.summary = str(
+                        parsed_arguments.get("summary")
+                        or (raw_result.get("summary")
+                            if isinstance(raw_result, Mapping) else "")
+                        or "")
+                    result.messages = history
+                    return result
+            if truncated_by_limit:
+                result.stop_reason = "max_tool_calls"
+                result.error = (
+                    f"达到工具调用上限 "
+                    f"max_tool_calls={tool_call_limit}")
                 result.messages = history
                 return result
 

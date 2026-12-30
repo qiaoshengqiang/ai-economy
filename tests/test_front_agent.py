@@ -636,6 +636,92 @@ def test_inspect_zero_means_unlimited():
     assert len(calls) == 3
 
 
+def test_batch_inspect_fetches_all_facts_in_one_turn():
+    responses = [
+        {"decisions": [
+            {"intent": "inspect", "task_id": "task_1", "reason": "看看 1"},
+            {"intent": "inspect", "task_id": "task_2", "reason": "看看 2"},
+        ]},
+        {"intent": "direct_reply", "reply": "都看完了"},
+    ]
+    prompts = []
+
+    def think(prompt):
+        prompts.append(prompt)
+        return json.dumps(responses.pop(0), ensure_ascii=False)
+
+    calls = []
+
+    def inspect_fn(task_id):
+        calls.append(task_id)
+        return {"task": {"task_id": task_id, "status": "COMPLETED"}}
+
+    runtime = FrontAgentRuntime("front", think, inspect_fn=inspect_fn)
+    decision = runtime.decide(
+        "看看这两个任务",
+        active_tasks=[{"task_id": "task_1", "status": "COMPLETED"}],
+        completed_tasks=[{"task_id": "task_2", "status": "COMPLETED"}],
+        max_inspect=4,
+    )
+
+    assert decision.intent == FrontIntent.DIRECT_REPLY
+    assert calls == ["task_1", "task_2"]
+    assert len(prompts) == 2
+    assert "task_1" in prompts[1]
+    assert "task_2" in prompts[1]
+    assert "可一次在 decisions 中批量提交多个 inspect" in prompts[0]
+
+
+def test_batch_inspect_counts_toward_limit():
+    responses = [
+        {"decisions": [
+            {"intent": "inspect", "task_id": "task_1"},
+            {"intent": "inspect", "task_id": "task_2"},
+        ]},
+    ]
+
+    idx = 0
+
+    def think(_prompt):
+        nonlocal idx
+        idx += 1
+        if idx == 1:
+            return json.dumps(responses[0], ensure_ascii=False)
+        return json.dumps({
+            "decisions": [
+                {"intent": "inspect", "task_id": "task_1"},
+                {"intent": "inspect", "task_id": "task_1"},
+            ]}, ensure_ascii=False)
+
+    runtime = FrontAgentRuntime(
+        "front", think, inspect_fn=lambda tid: {"task_id": tid})
+    with pytest.raises(FrontUnavailableError, match="inspect_limit"):
+        runtime.decide(
+            "看看",
+            active_tasks=[
+                {"task_id": "task_1", "status": "IN_PROGRESS"},
+                {"task_id": "task_2", "status": "IN_PROGRESS"},
+            ],
+            max_inspect=3,
+        )
+
+
+def test_inspect_batch_cannot_mix_with_other_final_actions():
+    runtime = FrontAgentRuntime(
+        "front",
+        _think_returning({"decisions": [
+            {"intent": "inspect", "task_id": "task_1"},
+            {"intent": "direct_reply", "reply": "好"},
+        ]}),
+        inspect_fn=lambda tid: {"task_id": tid},
+    )
+    with pytest.raises(FrontUnavailableError, match="批量"):
+        runtime.decide(
+            "看看",
+            active_tasks=[{"task_id": "task_1", "status": "IN_PROGRESS"}],
+        )
+
+
 def test_inspect_without_capability_is_retryable_error():
     runtime = FrontAgentRuntime(
         "front",

@@ -280,6 +280,7 @@ class AIEOSController:
         max_solo_turns: Optional[int] = None,
         max_read_only_turns: int = 8,
         front_max_inspect: int = 4,
+        builtin_compact_remaining_percent: int = 30,
         cognitive_budget: int = 65536,
         pi_work_agents: Any = (),
         pi_cli_path: str = "pi",
@@ -353,6 +354,9 @@ class AIEOSController:
         self.max_read_only_turns = max(0, int(max_read_only_turns))
         #: Front 每次输入最多 inspect 几次；0 = 不限制。
         self.front_max_inspect = max(0, int(front_max_inspect))
+        #: 内置 Work 引擎上下文剩余阈值（%）；0 = 关闭压缩。
+        self.builtin_compact_remaining_percent = max(
+            0, min(90, int(builtin_compact_remaining_percent)))
         self.cognitive_budget = max(1, int(cognitive_budget))
         self.pi_work_agents = {
             str(item).strip() for item in (pi_work_agents or ())
@@ -499,6 +503,12 @@ class AIEOSController:
         front_inspect = data.get("front_max_inspect")
         if isinstance(front_inspect, int) and 0 <= front_inspect <= 20:
             self.front_max_inspect = front_inspect
+        compact_percent = data.get("builtin_compact_remaining_percent")
+        if (
+            isinstance(compact_percent, int)
+            and 0 <= compact_percent <= 90
+        ):
+            self.builtin_compact_remaining_percent = compact_percent
         pi_agents = data.get("pi_work_agents")
         if isinstance(pi_agents, list):
             self.pi_work_agents = {
@@ -566,6 +576,7 @@ class AIEOSController:
         max_solo_turns: Optional[int] = None,
         max_read_only_turns: Optional[int] = None,
         front_max_inspect: Optional[int] = None,
+        builtin_compact_remaining_percent: Optional[int] = None,
         pi_work_agents: Optional[List[str]] = None,
         disabled_agents: Optional[List[str]] = None,
         archived_agents: Optional[List[str]] = None,
@@ -616,6 +627,12 @@ class AIEOSController:
                     raise ValueError(
                         "front_max_inspect 必须在 0..20")
                 self.front_max_inspect = value
+            if builtin_compact_remaining_percent is not None:
+                value = int(builtin_compact_remaining_percent)
+                if value < 0 or value > 90:
+                    raise ValueError(
+                        "builtin_compact_remaining_percent 必须在 0..90")
+                self.builtin_compact_remaining_percent = value
             if pi_work_agents is not None:
                 wanted = {
                     str(item).strip() for item in pi_work_agents
@@ -710,6 +727,8 @@ class AIEOSController:
             "max_builtin_turns": self.max_builtin_turns,
             "max_read_only_turns": self.max_read_only_turns,
             "front_max_inspect": self.front_max_inspect,
+            "builtin_compact_remaining_percent": (
+                self.builtin_compact_remaining_percent),
             "pi_work_agents": sorted(self.pi_work_agents),
             "disabled_agents": sorted(self.disabled_agents),
             "archived_agents": sorted(self.archived_agents),
@@ -4530,6 +4549,8 @@ class AIEOSController:
                     brief=brief,
                     max_read_only_turns=self.max_read_only_turns,
                     cognitive_budget=self.cognitive_budget,
+                    compact_remaining_percent=(
+                        self.builtin_compact_remaining_percent),
                     timeout_seconds=self._pi_timeout(),
                     role_prompt=role_prompt,
                     role_ids=role_ids,
@@ -4684,6 +4705,8 @@ class AIEOSController:
                 brief=decision.brief.to_dict(),
                 max_read_only_turns=self.max_read_only_turns,
                 cognitive_budget=self.cognitive_budget,
+                compact_remaining_percent=(
+                    self.builtin_compact_remaining_percent),
                 timeout_seconds=self._pi_timeout(),
                 role_prompt=role_prompt,
                 role_ids=role_ids,
@@ -5147,6 +5170,8 @@ class AIEOSController:
                 brief=brief_dict,
                 max_read_only_turns=self.max_read_only_turns,
                 cognitive_budget=self.cognitive_budget,
+                compact_remaining_percent=(
+                    self.builtin_compact_remaining_percent),
                 timeout_seconds=self._pi_timeout(),
                 resume_context=resume_context,
                 role_prompt=role_prompt,
