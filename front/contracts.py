@@ -286,6 +286,10 @@ class FrontTurn:
     #: 本回合每次 LLM 尝试的原始输出 / 解析错误 / 动作类型。
     #: 只用于诊断，不参与决策。
     attempts: List[Dict[str, Any]] = field(default_factory=list)
+    #: 最终输出是否仍因 token 上限被截断（续写次数 / 预算耗尽）。
+    truncated: bool = False
+    #: 本回合最后一次 think 触发的自动续写次数。
+    continuations: int = 0
 
     @property
     def primary(self) -> FrontDecision:
@@ -299,6 +303,8 @@ class FrontTurn:
             "raw_output": self.raw_output,
             "actions": list(self.action_history),
             "attempts": list(self.attempts),
+            "truncated": bool(self.truncated),
+            "continuations": int(self.continuations),
         }
 
 

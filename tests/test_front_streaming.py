@@ -13,8 +13,9 @@ from front.runtime import (
 
 
 class _Response:
-    def __init__(self, finish_reason):
+    def __init__(self, finish_reason, output_tokens=None):
         self.finish_reason = finish_reason
+        self.output_tokens = output_tokens
 
 
 def test_openai_compatible_stream_aggregates_reasoning_content_usage():
@@ -220,6 +221,96 @@ def test_front_continuation_is_bounded():
     assert len(calls) == 3
     assert raw == "abc"
     assert runtime.last_continuations == 2
+    assert runtime.last_truncated is True
+
+
+def test_front_continuation_stops_at_token_budget():
+    calls = []
+
+    def think(_prompt):
+        calls.append(1)
+        state["response"] = _Response("length", output_tokens=256)
+        return "x" * len(calls)
+
+    state = {"response": None}
+    runtime = FrontAgentRuntime(
+        "front", think,
+        last_response_fn=lambda: state["response"],
+        max_continuations=10,
+        max_continuation_tokens=200,
+    )
+    raw = runtime._think_with_retry("p")
+
+    assert len(calls) == 2
+    assert raw == "xx"
+    assert runtime.last_continuations == 1
+    assert runtime.last_truncated is True
+
+
+def test_front_turn_marks_truncated_prose_fallback():
+    calls = []
+
+    def think(_prompt):
+        calls.append(1)
+        state["response"] = _Response("length", output_tokens=100)
+        return "这是一个没有 JSON 的长 prose 回答，内容很长很长很长。"
+
+    state = {"response": None}
+    runtime = FrontAgentRuntime(
+        "front", think,
+        last_response_fn=lambda: state["response"],
+        max_continuations=0,
+    )
+    turn = runtime.decide_turn("你好")
+
+    assert calls
+    assert turn.primary.intent == FrontIntent.DIRECT_REPLY
+    assert turn.truncated is True
+    assert turn.to_dict()["truncated"] is True
+
+
+def test_controller_warns_when_front_reply_still_truncated(tmp_path):
+    from front.contracts import FrontDecision, FrontTurn
+    from work.controller import AIEOSController, WorkJob
+
+    class _Front:
+        def decide_turn(self, _text, **_kwargs):
+            return FrontTurn(
+                decisions=[FrontDecision(
+                    intent=FrontIntent.DIRECT_REPLY,
+                    reply="只有十章")],
+                raw_output="只有十章",
+                truncated=True,
+                continuations=4,
+            )
+
+    runtime = SimpleNamespace(
+        directory=SimpleNamespace(all=lambda: [
+            SimpleNamespace(agent_id="agent_a", available=True)]),
+        economy=SimpleNamespace(
+            agent=lambda aid: SimpleNamespace(has_brain=True, brain=None)),
+        tasks=SimpleNamespace(list_tasks=lambda limit=50: []),
+    )
+    controller = AIEOSController(
+        runtime, front_agent="agent_a",
+        task_root=tmp_path / "tasks",
+        settings_path=tmp_path / "ui_settings.json",
+    )
+    controller._front_runtime = lambda *_args, **_kwargs: _Front()
+    job = WorkJob(job_id="job_trunc", human_text="背道德经")
+    controller._jobs[job.job_id] = job
+    try:
+        controller._run_job(job)
+        messages = controller._messages
+    finally:
+        controller.close()
+
+    assert job.front_decision["truncated"] is True
+    assert job.front_decision["continuations"] == 4
+    assert any(
+        item.get("role") == "system"
+        and "已自动续写 4 次" in (item.get("text") or "")
+        for item in messages)
 
 
 def test_merge_continuation_handles_restart_and_long_overlap():

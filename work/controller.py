@@ -1977,10 +1977,19 @@ class AIEOSController:
                 self._condition.wait(timeout=0.5)
         return False
 
+    @staticmethod
+    def _front_truncated_note(continuations: int) -> str:
+        return (
+            "⚠️ Front 输出达到模型 token 上限："
+            f"已自动续写 {int(continuations)} 次仍未结束，"
+            "以上内容可能不完整。")
+
     def _run_job(self, job: WorkJob) -> None:
         leader = str(getattr(job, "assigned_worker", "") or "")
         members: List[str] = []
         admitted = False
+        turn_truncated = False
+        turn_continuations = 0
         prompt_log.bind_job(job.job_id)
         try:
             if not self._admit_job(job):
@@ -2033,6 +2042,9 @@ class AIEOSController:
                 finally:
                     self._front_stream_stop(job.job_id)
 
+            turn_truncated = bool(getattr(turn, "truncated", False))
+            turn_continuations = int(
+                getattr(turn, "continuations", 0) or 0)
             decisions = [item for item in (turn.decisions or [])]
             if not decisions:
                 self._fail(job, "Front 没有给出任何决定")
@@ -2064,6 +2076,8 @@ class AIEOSController:
                 or headline.raw_output)
             front_data["attempts"] = list(
                 getattr(turn, "attempts", []) or [])
+            front_data["truncated"] = turn_truncated
+            front_data["continuations"] = turn_continuations
             job.front_decision = front_data
             job.front_actions = list(
                 getattr(turn, "action_history", None)
@@ -2114,6 +2128,11 @@ class AIEOSController:
                     # 气泡并知道回答属于哪个 Task。
                     if job.status not in (JobStatus.WAITING_HUMAN, JobStatus.WAITING_DISCUSSION):
                         self._unbind_agent(aid)
+            if turn_truncated:
+                self._message(
+                    "system",
+                    self._front_truncated_note(turn_continuations),
+                    job_id=job.job_id)
             if admitted:
                 with self._condition:
                     self._active_jobs = max(0, self._active_jobs - 1)
@@ -7624,6 +7643,9 @@ class AIEOSController:
                 "decisions": [item.to_dict() for item in decisions],
                 "raw_output": str(getattr(turn, "raw_output", "") or ""),
                 "attempts": list(getattr(turn, "attempts", []) or []),
+                "truncated": bool(getattr(turn, "truncated", False)),
+                "continuations": int(
+                    getattr(turn, "continuations", 0) or 0),
             }
             job.front_actions = list(
                 getattr(turn, "action_history", None) or [])
@@ -7661,6 +7683,12 @@ class AIEOSController:
                     job.status = JobStatus.DIRECT_REPLY
                     job.summary = item.reply
                     replied = True
+                    if bool(getattr(turn, "truncated", False)):
+                        self._message(
+                            "system",
+                            self._front_truncated_note(
+                                getattr(turn, "continuations", 0)),
+                            job_id=job.job_id, task_id=job.task_id)
                 elif item.intent == FrontIntent.NO_NOTIFY:
                     job.status = JobStatus.NO_NOTIFY
                     job.summary = item.reason or "no_notify"

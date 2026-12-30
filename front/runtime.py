@@ -105,7 +105,11 @@ _MEMORY_EXAMPLE = (
 
 #: 模型输出因 token 上限（finish_reason=length）被截断后，自动续写的
 #: 单次最大续写轮数。每轮都是一次真实的 LLM 调用，会照常计费。
-FRONT_MAX_CONTINUATIONS = 3
+FRONT_MAX_CONTINUATIONS = 40
+
+#: 自动续写累计消耗的输出 token 预算上限。
+#: 防止在极高 max_output_tokens 或模型反复截断时无限续写。
+FRONT_MAX_CONTINUATION_TOKENS = 16384
 
 #: 续写时追加给模型的 user 消息（只在 finish_reason=length 时出现）。
 FRONT_CONTINUE_PROMPT = (
@@ -157,6 +161,7 @@ class FrontAgentRuntime:
             Callable[[Dict[str, Any]], None]] = None,
         last_response_fn: Optional[Callable[[], Any]] = None,
         max_continuations: int = FRONT_MAX_CONTINUATIONS,
+        max_continuation_tokens: int = FRONT_MAX_CONTINUATION_TOKENS,
         max_steps: int = 12,
         think_retries: int = 1,
         front_mode: str = "autonomous",
@@ -174,8 +179,12 @@ class FrontAgentRuntime:
         #: 最近一次 LLMResponse 读取器（判断 finish_reason）。
         self._last_response_fn = last_response_fn
         self.max_continuations = max(0, int(max_continuations))
+        self.max_continuation_tokens = max(
+            0, int(max_continuation_tokens))
         #: 最近一次 think 触发的自动续写次数（观测用）。
         self.last_continuations = 0
+        #: 最近一次 think 返回时是否仍处于截断状态（续写预算耗尽）。
+        self.last_truncated = False
         #: 只读 inspect 能力：task_id → 事实（dict/str）。None = 不可用。
         self._inspect_fn = inspect_fn
         #: Front 可见的 Worker 角色目录（id/name/description）。
@@ -274,6 +283,7 @@ class FrontAgentRuntime:
         self.last_raw_output = ""
         self.last_attempts = []
         self.last_continuations = 0
+        self.last_truncated = False
         for _step in range(self.max_steps):
             prompt = self._prompt(
                 human_text, active, completed, conversation=history,
@@ -441,6 +451,8 @@ class FrontAgentRuntime:
                     raw_output=str(raw or ""),
                     action_history=list(action_history),
                     attempts=list(self.last_attempts),
+                    truncated=bool(self.last_truncated),
+                    continuations=int(self.last_continuations or 0),
                 )
 
             last_error = action_error or error or "front_decision_not_found"
@@ -482,6 +494,8 @@ class FrontAgentRuntime:
                 raw_output=raw,
                 action_history=list(self.last_action_history),
                 attempts=list(self.last_attempts),
+                truncated=bool(self.last_truncated),
+                continuations=int(self.last_continuations or 0),
             )
         return None
 
@@ -501,6 +515,8 @@ class FrontAgentRuntime:
             raw_output=str(self.last_raw_output or ""),
             action_history=list(self.last_action_history),
             attempts=list(self.last_attempts),
+            truncated=bool(self.last_truncated),
+            continuations=int(self.last_continuations or 0),
         )
 
     def _emit_stream(self, payload: Dict[str, Any]) -> None:
@@ -570,14 +586,29 @@ class FrontAgentRuntime:
                 "front_image_input_unavailable：当前通道不支持图片输入")
         return str(self._think(prompt) or "")
 
+    def _last_response_output_tokens(self, fallback_text: str) -> int:
+        if callable(self._last_response_fn):
+            try:
+                response = self._last_response_fn()
+            except Exception:                                 # noqa: BLE001
+                response = None
+            tokens = getattr(response, "output_tokens", None)
+            if isinstance(tokens, int) and tokens > 0:
+                return tokens
+        return max(0, len(str(fallback_text or "")))
+
     def _continue_truncated(
         self, prompt: str, accumulated: str,
         images: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """finish_reason=length 时把已输出部分回喂给模型继续生成。"""
         continuations = 0
+        continuation_tokens = 0
+        empty_streak = 0
+        max_empty_streak = max(0, self.think_retries) + 1
         while (
             continuations < self.max_continuations
+            and continuation_tokens < self.max_continuation_tokens
             and self._last_response_truncated()
         ):
             continuations += 1
@@ -599,9 +630,22 @@ class FrontAgentRuntime:
                 else:
                     addition = str(self._think(combined) or "")
             self.last_continuations = continuations
+            continuation_tokens += self._last_response_output_tokens(
+                addition)
             if not addition.strip():
+                # 推理模型在极小预算下可能只输出 reasoning、没有正文。
+                # 允许连续空响应重试若干次，超过后停止避免空转。
+                empty_streak += 1
+                if empty_streak > max_empty_streak:
+                    break
+                continue
+            empty_streak = 0
+            merged = _merge_continuation(accumulated, addition)
+            if merged == accumulated:
+                # 模型重复上一段、没有产生新内容：停止，避免空转。
                 break
-            accumulated = _merge_continuation(accumulated, addition)
+            accumulated = merged
+        self.last_truncated = self._last_response_truncated()
         return accumulated
 
     def _think_with_retry(
@@ -611,7 +655,8 @@ class FrontAgentRuntime:
         """LLM 调用失败或返回空内容时重试；异常最终交给上层中断。
 
         返回非空文本但 finish_reason=length 时，自动把半截输出回喂给
-        模型续写（最多 FRONT_MAX_CONTINUATIONS 轮），再返回拼接结果。
+        模型续写（受 FRONT_MAX_CONTINUATIONS / FRONT_MAX_CONTINUATION_TOKENS
+        约束），再返回拼接结果。
         """
         attempts = self.think_retries + 1
         last: Optional[Exception] = None
@@ -623,6 +668,7 @@ class FrontAgentRuntime:
         for _ in range(attempts):
             current = empty_prompt if saw_empty else prompt
             self.last_continuations = 0
+            self.last_truncated = False
             self._emit_stream({"type": "reset"})
             try:
                 raw = self._call_think(current, images)
@@ -630,6 +676,7 @@ class FrontAgentRuntime:
                     if self._last_response_truncated():
                         raw = self._continue_truncated(
                             current, str(raw), images)
+                    self.last_truncated = self._last_response_truncated()
                     if str(raw or "").strip():
                         return str(raw)
             except Exception as exc:                          # noqa: BLE001

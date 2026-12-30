@@ -94,6 +94,7 @@
 | [0068](0068-open-task-offers-pricing-and-escrow.md) | **开放任务池、Front 定价与任务托管（先到先得）** | Accepted（**V1 已实现**） | 无指定 Agent 的任务不闭环 / 不打扰 Agent | Work / Task / Economy |
 | [0069](0069-builtin-context-compaction-parallel-tools-and-batch-inspect.md) | **Builtin 上下文压缩、并行 Tool Call 与 Front 批量 Inspect** | Accepted（**V1 已实现**） | 长任务上下文膨胀 / 工具串行 / Front 批量 inspect 被误拒 | Work / Front / LLM |
 | [0070](0070-front-streaming-thinking-and-truncation-continuation.md) | **Front 流式思考展示与截断续写** | Accepted（**V1 已实现**） | Front 思考不可见 / 输出截断后上下文丢失 | Front / LLM / UI |
+| [0071](0071-front-continuation-budget-and-truncation-notice.md) | **Front 续写预算与截断显式提示** | Accepted（**V1 已实现**） | 小 max_tokens 下续写 3 轮不足且截断无提示 | Front / UI |
 | [0028](0028-read-visibility-and-native-communication.md) | **Read 靠 Task Participation；Communication 是 Agent 基础能力** | Accepted（实现为 FUTURE） | Read / Visibility / Communication | Workspace / Communication |
 
 ---
