@@ -99,6 +99,7 @@ class LifeWakeService:
         poll_seconds: float = 1.0,
         wake_pool: Optional[Any] = None,
         keep_working_fn: Optional[Callable[[str], bool]] = None,
+        stream_callback_fn: Optional[Callable[[Any], Any]] = None,
     ) -> None:
         self.policy_fn = policy_fn
         self.turn_runtime = turn_runtime
@@ -113,6 +114,7 @@ class LifeWakeService:
         self.poll_seconds = max(0.2, float(poll_seconds))
         self.wake_pool = wake_pool
         self.keep_working_fn = keep_working_fn
+        self.stream_callback_fn = stream_callback_fn
         self._inflight_agents: set[str] = set()
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -388,8 +390,23 @@ class LifeWakeService:
     ) -> Optional[LifeTurnResult]:
         if not self.availability.try_acquire(agent_id):
             return None
+        stream_callback = None
+        if (
+            self.stream_callback_fn is not None
+            and getattr(
+                self.turn_runtime, "supports_stream_callback", False)
+        ):
+            try:
+                stream_callback = self.stream_callback_fn(plan.stimulus)
+            except Exception:                                 # noqa: BLE001
+                stream_callback = None
         try:
-            result = self.turn_runtime.run(plan.stimulus, policy)
+            if stream_callback is not None:
+                result = self.turn_runtime.run(
+                    plan.stimulus, policy,
+                    stream_callback=stream_callback)
+            else:
+                result = self.turn_runtime.run(plan.stimulus, policy)
             with self._lock:
                 self._last_turn_at[agent_id] = time.monotonic()
             # 已经产生任何成功的副作用（发出消息 / 建了闹钟）就消费；
@@ -437,6 +454,11 @@ class LifeWakeService:
                 result.tokens, result.cost_ai)
             return result
         finally:
+            if callable(stream_callback):
+                try:
+                    stream_callback({"type": "stream_end"})
+                except Exception:                             # noqa: BLE001
+                    pass
             keep = False
             if self.keep_working_fn is not None:
                 try:

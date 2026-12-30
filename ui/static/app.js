@@ -40,6 +40,7 @@
     frontLiveReasoning: $("front-live-reasoning"),
     frontLiveContentWrap: $("front-live-content-wrap"),
     frontLiveContent: $("front-live-content"),
+    agentStreams: $("agent-streams"),
     prompt: $("prompt"),
     submit: $("submit-btn"),
     mic: $("mic-btn"),
@@ -100,6 +101,8 @@
   let forceMessagesScroll = false;
   let liveStream = null;
   let liveStreamSignature = "";
+  let agentStreamNodes = new Map();
+  let hadAgentStreams = false;
   let lastAgentsKey = "";
   let lastTasksKey = "";
   let taskFilter = "all";
@@ -439,6 +442,153 @@
     updateLiveStream(stream);
     if (wasActive && !stream) {
       // 思考结束后立刻拉一次最终消息，不用等下一轮轮询。
+      refresh();
+    }
+  }
+
+  function streamStatusText(stream) {
+    const parts = [];
+    if (stream.status === "continuing") {
+      parts.push("截断续写中");
+    } else if (stream.status === "tool") {
+      parts.push("调用工具中");
+    } else {
+      parts.push("生成中");
+    }
+    if (Number(stream.continuation) > 0) {
+      parts.push(`续写 ${stream.continuation}`);
+    }
+    if (stream.reasoning_truncated) parts.push("思考过长已截断");
+    if (stream.content_truncated) parts.push("输出过长已截断");
+    return parts.join(" · ");
+  }
+
+  function createAgentStreamNode() {
+    const root = document.createElement("div");
+    root.className = "agent-stream";
+    const head = document.createElement("div");
+    head.className = "agent-stream-head";
+    const title = document.createElement("span");
+    title.className = "agent-stream-title";
+    const status = document.createElement("span");
+    status.className = "agent-stream-status";
+    head.append(title, status);
+    const reasoningWrap = document.createElement("div");
+    reasoningWrap.className = "front-live-section";
+    const reasoningLabel = document.createElement("div");
+    reasoningLabel.className = "front-live-label";
+    reasoningLabel.textContent = "思考（模型推理）";
+    const reasoningPre = document.createElement("pre");
+    reasoningPre.className = "front-live-pre";
+    reasoningWrap.append(reasoningLabel, reasoningPre);
+    const contentWrap = document.createElement("div");
+    contentWrap.className = "front-live-section";
+    const contentLabel = document.createElement("div");
+    contentLabel.className = "front-live-label";
+    contentLabel.textContent = "输出（生成中）";
+    const contentPre = document.createElement("pre");
+    contentPre.className = "front-live-pre";
+    contentWrap.append(contentLabel, contentPre);
+    const toolsWrap = document.createElement("div");
+    toolsWrap.className = "front-live-section";
+    const toolsLabel = document.createElement("div");
+    toolsLabel.className = "front-live-label";
+    toolsLabel.textContent = "工具调用";
+    const toolsList = document.createElement("div");
+    toolsList.className = "agent-stream-tools";
+    toolsWrap.append(toolsLabel, toolsList);
+    root.append(head, reasoningWrap, contentWrap, toolsWrap);
+    return {
+      root, title, status,
+      reasoningWrap, reasoningPre,
+      contentWrap, contentPre,
+      toolsWrap, toolsList,
+    };
+  }
+
+  function updateAgentStreamNode(node, stream) {
+    const agentLabel = stream.agent_name
+      ? `${stream.agent_name}（${stream.agent_id || "?"}）`
+      : (stream.agent_id || "Agent");
+    const suffix = [
+      stream.task_id || "",
+      stream.title || "",
+    ].filter(Boolean).join(" · ");
+    const titleText = suffix ? `${agentLabel} · ${suffix}` : agentLabel;
+    if (node.title.textContent !== titleText) {
+      node.title.textContent = titleText;
+    }
+    const statusText = streamStatusText(stream);
+    if (node.status.textContent !== statusText) {
+      node.status.textContent = statusText;
+    }
+    const reasoning = String(stream.reasoning || "");
+    if (node.reasoningPre.textContent !== reasoning) {
+      node.reasoningPre.textContent = reasoning;
+      node.reasoningPre.scrollTop = node.reasoningPre.scrollHeight;
+    }
+    node.reasoningWrap.hidden = !reasoning;
+    const content = String(stream.content || "");
+    if (node.contentPre.textContent !== content) {
+      node.contentPre.textContent = content;
+      node.contentPre.scrollTop = node.contentPre.scrollHeight;
+    }
+    node.contentWrap.hidden = !content;
+    const tools = Array.isArray(stream.tool_calls)
+      ? stream.tool_calls : [];
+    if (node.toolsWrap.dataset.signature !== JSON.stringify(tools)) {
+      node.toolsWrap.dataset.signature = JSON.stringify(tools);
+      node.toolsList.replaceChildren();
+      tools.forEach((tool) => {
+        const row = document.createElement("div");
+        row.className = "agent-stream-tool";
+        const status = tool.status === "done"
+          ? (tool.ok === false ? "失败" : "完成")
+          : (tool.status === "error" ? "失败"
+            : (tool.status === "running" ? "执行中" : "生成中"));
+        const args = String(tool.arguments || "");
+        row.textContent = `${tool.name || "tool"} · ${status}` +
+          (args ? ` · ${args.slice(0, 300)}` : "");
+        node.toolsList.appendChild(row);
+      });
+    }
+    node.toolsWrap.hidden = !tools.length;
+  }
+
+  function updateAgentStreams(streams) {
+    if (!els.agentStreams) return;
+    const list = Array.isArray(streams) ? streams : [];
+    hadAgentStreams = list.length > 0;
+    const seen = new Set();
+    list.forEach((stream) => {
+      const id = String(stream.stream_id || "");
+      if (!id) return;
+      seen.add(id);
+      let node = agentStreamNodes.get(id);
+      if (!node) {
+        node = createAgentStreamNode();
+        agentStreamNodes.set(id, node);
+        els.agentStreams.appendChild(node.root);
+      }
+      updateAgentStreamNode(node, stream);
+    });
+    for (const [id, node] of Array.from(agentStreamNodes.entries())) {
+      if (seen.has(id)) continue;
+      if (node.root.parentNode === els.agentStreams) {
+        els.agentStreams.removeChild(node.root);
+      }
+      agentStreamNodes.delete(id);
+    }
+    els.agentStreams.hidden = list.length === 0;
+  }
+
+  function handleAgentStreams(payload) {
+    const streams = (
+      payload && Array.isArray(payload.streams)
+        ? payload.streams : []);
+    const wasActive = hadAgentStreams;
+    updateAgentStreams(streams);
+    if (wasActive && !streams.length) {
       refresh();
     }
   }
@@ -1979,6 +2129,7 @@
     }
     checkPendingFront();
     updateLiveStream(state.front_stream || null);
+    updateAgentStreams(state.agent_streams || []);
     if (!pendingFront && els.frontTiming.classList.contains("idle")) {
       setFrontTimingIdle();
     }
@@ -2298,6 +2449,10 @@
           handleFrontStream(payload.data || {});
           return;
         }
+        if (eventName === "agent_streams") {
+          handleAgentStreams(payload.data || {});
+          return;
+        }
         if (eventName !== "snapshot" && eventName !== "change") return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
@@ -2325,6 +2480,15 @@
           payload = null;
         }
         handleFrontStream(payload || {});
+      });
+      source.addEventListener("agent_streams", (event) => {
+        let payload = null;
+        try {
+          payload = JSON.parse(event.data || "{}");
+        } catch (_error) {
+          payload = null;
+        }
+        handleAgentStreams(payload || {});
       });
       window.addEventListener("beforeunload", () => {
         try { source.close(); } catch (_error) { /* ignore */ }

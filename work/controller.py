@@ -419,6 +419,8 @@ class AIEOSController:
         self._front_lock = threading.Lock()
         #: 当前正在思考的 Front 实时流（仅内存，不落库）。
         self._front_stream: Optional[Dict[str, Any]] = None
+        #: 其他 Agent 的实时流（Work / Life / Pi；仅内存，不落库）。
+        self._agent_streams: Dict[str, Dict[str, Any]] = {}
         self._jobs: Dict[str, WorkJob] = {}
         self._job_order: List[str] = []
         self._messages: List[Dict[str, Any]] = []
@@ -2387,6 +2389,229 @@ class AIEOSController:
                 "updated_at": str(stream.get("updated_at") or ""),
             }
 
+    # ------------------------------------------------------------
+    # 其他 Agent 的实时流（Work / Life / Pi；只用于展示）
+    # ------------------------------------------------------------
+    @staticmethod
+    def _stream_store_text(
+        stream: Dict[str, Any], key: str, text: str, limit: int,
+    ) -> None:
+        current = str(stream.get(key) or "")
+        flag = f"{key}_truncated"
+        remaining = limit - len(current)
+        if remaining > 0:
+            stream[key] = current + text[:remaining]
+            if len(text) > remaining:
+                stream[flag] = True
+        else:
+            stream[flag] = True
+
+    def _apply_agent_stream_delta(
+        self, stream: Dict[str, Any], delta: Mapping[str, Any],
+    ) -> bool:
+        kind = str(delta.get("type") or "")
+        if kind == "reset":
+            stream["reasoning"] = ""
+            stream["content"] = ""
+            stream["reasoning_truncated"] = False
+            stream["content_truncated"] = False
+            stream["continuation"] = 0
+            stream["tool_calls"] = []
+            stream["status"] = "thinking"
+            return True
+        if kind == "continuation":
+            try:
+                count = int(delta.get("count") or 0)
+            except (TypeError, ValueError):
+                count = 0
+            stream["continuation"] = max(
+                int(stream.get("continuation") or 0), count)
+            stream["status"] = "continuing"
+            return True
+        if kind in ("reasoning_delta", "content_delta"):
+            text = delta.get("text")
+            if not isinstance(text, str) or not text:
+                return False
+            key = (
+                "reasoning" if kind == "reasoning_delta" else "content")
+            self._stream_store_text(
+                stream, key, text, FRONT_STREAM_TEXT_LIMIT)
+            return True
+        if kind == "status":
+            status = str(delta.get("status") or "")
+            if not status:
+                return False
+            stream["status"] = status
+            return True
+        if kind in ("tool_call_delta", "tool_start", "tool_done"):
+            entries = stream.get("tool_calls")
+            if not isinstance(entries, list):
+                entries = []
+                stream["tool_calls"] = entries
+            call_id = str(delta.get("id") or "")
+            name = str(delta.get("name") or "")
+            try:
+                index = int(delta.get("index") or 0)
+            except (TypeError, ValueError):
+                index = 0
+            entry = None
+            if call_id:
+                for item in entries:
+                    if isinstance(item, dict) and item.get("id") == call_id:
+                        entry = item
+                        break
+            if entry is None and kind == "tool_call_delta":
+                for item in entries:
+                    if isinstance(item, dict) and item.get("index") == index:
+                        entry = item
+                        break
+            if entry is None and name and kind in ("tool_start", "tool_done"):
+                for item in entries:
+                    if isinstance(item, dict) and item.get("name") == name:
+                        entry = item
+                        break
+            if entry is None:
+                entry = {
+                    "index": index,
+                    "id": call_id,
+                    "name": name,
+                    "arguments": "",
+                    "status": "streaming",
+                    "ok": None,
+                    "error": "",
+                }
+                entries.append(entry)
+                if len(entries) > 20:
+                    del entries[:-20]
+            if call_id and not entry.get("id"):
+                entry["id"] = call_id
+            if name and not entry.get("name"):
+                entry["name"] = name
+            if kind == "tool_call_delta":
+                arguments = delta.get("arguments")
+                if isinstance(arguments, str) and arguments:
+                    current = str(entry.get("arguments") or "")
+                    remaining = 4000 - len(current)
+                    if remaining > 0:
+                        entry["arguments"] = current + arguments[:remaining]
+                entry["status"] = "streaming"
+                return True
+            if kind == "tool_start":
+                arguments = delta.get("arguments")
+                if isinstance(arguments, str) and arguments:
+                    if not entry.get("arguments"):
+                        entry["arguments"] = arguments[:4000]
+                entry["status"] = "running"
+                stream["status"] = "tool"
+                return True
+            ok = bool(delta.get("ok", True))
+            entry["status"] = "done" if ok else "error"
+            entry["ok"] = ok
+            error = delta.get("error")
+            if error:
+                entry["error"] = str(error)[:500]
+            stream["status"] = "thinking"
+            return True
+        return False
+
+    def _agent_stream_callback(
+        self, stream_id: str, *,
+        agent_id: str = "",
+        task_id: str = "",
+        kind: str = "work",
+        title: str = "",
+    ) -> Callable[[Dict[str, Any]], None]:
+        key = str(stream_id or "").strip()
+        aid = str(agent_id or "").strip()
+        tid = str(task_id or "").strip()
+
+        def callback(delta: Any) -> None:
+            if not isinstance(delta, Mapping):
+                return
+            if str(delta.get("type") or "") == "stream_end":
+                self._agent_stream_stop(key)
+                return
+            with self._lock:
+                stream = self._agent_streams.get(key)
+                if stream is None:
+                    stream = {
+                        "stream_id": key,
+                        "agent_id": aid,
+                        "agent_name": (
+                            self._agent_name(aid) if aid else ""),
+                        "task_id": tid,
+                        "kind": str(kind or "work"),
+                        "title": str(title or ""),
+                        "status": "thinking",
+                        "seq": 0,
+                        "reasoning": "",
+                        "content": "",
+                        "reasoning_truncated": False,
+                        "content_truncated": False,
+                        "continuation": 0,
+                        "tool_calls": [],
+                        "updated_at": _now(),
+                    }
+                    self._agent_streams[key] = stream
+                if self._apply_agent_stream_delta(stream, delta):
+                    stream["seq"] = int(stream.get("seq") or 0) + 1
+                    stream["updated_at"] = _now()
+
+        return callback
+
+    def _task_stream_callback(
+        self, task_id: str, agent_id: str,
+    ) -> Callable[[Dict[str, Any]], None]:
+        return self._agent_stream_callback(
+            f"task:{str(task_id or '')}",
+            agent_id=agent_id,
+            task_id=task_id,
+            kind="work",
+            title="Work 执行中",
+        )
+
+    def _agent_stream_stop(self, stream_id: str) -> None:
+        with self._lock:
+            self._agent_streams.pop(str(stream_id or ""), None)
+
+    def agent_streams_snapshot(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            items: List[Dict[str, Any]] = []
+            for stream in self._agent_streams.values():
+                tools = []
+                for item in (stream.get("tool_calls") or []):
+                    if isinstance(item, Mapping):
+                        tools.append(dict(item))
+                items.append({
+                    "stream_id": str(stream.get("stream_id") or ""),
+                    "agent_id": str(stream.get("agent_id") or ""),
+                    "agent_name": str(stream.get("agent_name") or ""),
+                    "task_id": str(stream.get("task_id") or ""),
+                    "kind": str(stream.get("kind") or "work"),
+                    "title": str(stream.get("title") or ""),
+                    "status": str(stream.get("status") or "thinking"),
+                    "seq": int(stream.get("seq") or 0),
+                    "reasoning": str(stream.get("reasoning") or ""),
+                    "content": str(stream.get("content") or ""),
+                    "reasoning_truncated": bool(
+                        stream.get("reasoning_truncated")),
+                    "content_truncated": bool(
+                        stream.get("content_truncated")),
+                    "continuation": int(stream.get("continuation") or 0),
+                    "tool_calls": tools,
+                    "updated_at": str(stream.get("updated_at") or ""),
+                })
+        items.sort(key=lambda item: (
+            item.get("updated_at") or "", item.get("stream_id") or ""))
+        return items
+
+    def agent_streams_for_task(self, task_id: str) -> List[Dict[str, Any]]:
+        key = str(task_id or "")
+        return [
+            item for item in self.agent_streams_snapshot()
+            if item.get("task_id") == key
+        ]
+
     def _front_runtime(
         self, project_root: str = "",
     ) -> Optional[FrontAgentRuntime]:
@@ -3812,6 +4037,8 @@ class AIEOSController:
                 else 300.0),
             should_stop=should_stop or (lambda: False),
             round_sink=round_sink,
+            stream_callback=self._task_stream_callback(
+                task.task_id, task.contractor or task.creator),
             pi_agent_dir=self.pi_agent_dir,
             role_prompt=role_prompt,
             role=role,
@@ -4698,6 +4925,8 @@ class AIEOSController:
                     should_stop=lambda: job.cancelled,
                     round_sink=lambda payload: self._record_round(
                         task.task_id, payload),
+                    stream_callback=self._task_stream_callback(
+                        task.task_id, worker),
                 )
             result = runner.run()
             if job.cancelled:
@@ -4854,6 +5083,8 @@ class AIEOSController:
                 should_stop=lambda: job.cancelled,
                 round_sink=lambda payload: self._record_round(
                     task_id, payload),
+                stream_callback=self._task_stream_callback(
+                    task_id, worker),
             )
         result = runner.run()
         if job.cancelled:
@@ -5320,6 +5551,8 @@ class AIEOSController:
                 should_stop=lambda: job.cancelled,
                 round_sink=lambda payload: self._record_round(
                     task.task_id, payload),
+                stream_callback=self._task_stream_callback(
+                    task.task_id, leader),
             )
         if action == "rework":
             if isinstance(runner, PiWorkRuntime):
@@ -5811,6 +6044,7 @@ class AIEOSController:
                 "messages": messages,
                 "activity_unread": int(activity_unread),
                 "front_stream": self.front_stream_snapshot(),
+                "agent_streams": self.agent_streams_snapshot(),
                 "running_jobs": sum(
                     1 for job in self._jobs.values()
                     if job.status in (
@@ -5948,6 +6182,7 @@ class AIEOSController:
             "workspace_files": [],
             "public_memory": self._public_memory_text(task),
             "llm": calls,
+            "streams": self.agent_streams_for_task(task_id),
             "rounds": self._rounds(task_id),
             "discussion": self._task_discussion_detail(task_id),
             "messages": [
@@ -7349,6 +7584,15 @@ class AIEOSController:
             alarm_precheck_fn=self._alarm_precheck,
             wake_pool=self._ensure_wake_pool(),
             keep_working_fn=lambda aid: aid in self._claimed_working,
+            stream_callback_fn=lambda stimulus: self._agent_stream_callback(
+                f"life:{stimulus.agent_id}",
+                agent_id=stimulus.agent_id,
+                task_id=str(
+                    (getattr(stimulus, "context", None) or {}).get(
+                        "task_id") or ""),
+                kind=str(getattr(stimulus, "kind", "life") or "life"),
+                title="Life / 讨论唤醒",
+            ),
         )
         self._life_wake.start()
 

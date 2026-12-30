@@ -169,6 +169,7 @@ class Handler(BaseHTTPRequestHandler):
         previous = None
         last_poll = 0.0
         last_stream = object()
+        last_agent_streams = object()
         last_ping = time.monotonic()
         while True:
             now = time.monotonic()
@@ -201,6 +202,17 @@ class Handler(BaseHTTPRequestHandler):
                 last_stream = stream
                 if not self._write_sse(
                         "front_stream", {"stream": stream}):
+                    return
+            try:
+                getter = getattr(
+                    self.controller, "agent_streams_snapshot", None)
+                streams = getter() if callable(getter) else []
+            except Exception:                                 # noqa: BLE001
+                streams = []
+            if streams != last_agent_streams:
+                last_agent_streams = streams
+                if not self._write_sse(
+                        "agent_streams", {"streams": streams}):
                     return
             now = time.monotonic()
             if now - last_ping >= 15.0:

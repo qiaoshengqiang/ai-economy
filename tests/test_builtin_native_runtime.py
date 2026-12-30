@@ -730,3 +730,37 @@ def test_builtin_runtime_uses_model_context_window_for_compaction(tmp_path):
         item.get("type") == "context_compaction"
         for item in result.events
     )
+
+
+def test_native_runtime_streams_model_callback_and_emits_end(tmp_path):
+    runtime, task, task_directory, agent, workdir, store = _setup(
+        tmp_path,
+        [
+            _response("", [_tool_call(
+                "call_1", "workspace_write",
+                {"path": "hello.txt", "content": "hi"})], tokens=12),
+            _response("完成了", tokens=5),
+        ],
+    )
+    events = []
+    runner = BuiltinNativeRuntime(
+        runtime, task,
+        task_directory=task_directory,
+        project_lock_manager=ProjectLockManager(tmp_path / "locks"),
+        max_turns=4,
+        max_tool_calls=4,
+        stream_callback=events.append,
+    )
+
+    result = runner.run()
+
+    assert result.ok is True, result.error
+    kinds = [item.get("type") for item in events]
+    assert kinds.count("reset") == 2
+    assert kinds[-1] == "stream_end"
+    assert "tool_start" in kinds
+    assert "tool_done" in kinds
+    assert all(
+        callable(call.get("on_stream_delta"))
+        for call in agent.calls
+    )

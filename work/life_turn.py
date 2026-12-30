@@ -319,6 +319,8 @@ SendFn = Callable[..., Dict[str, Any]]
 class LifeTurnRuntime:
     """一次 Life Turn 的构造、调用与动作执行。"""
 
+    supports_stream_callback = True
+
     def __init__(
         self,
         *,
@@ -349,7 +351,13 @@ class LifeTurnRuntime:
     # ------------------------------------------------------------
     # 入口
     # ------------------------------------------------------------
-    def run(self, stimulus: LifeStimulus, policy: LifePolicy) -> LifeTurnResult:
+    def run(
+        self,
+        stimulus: LifeStimulus,
+        policy: LifePolicy,
+        *,
+        stream_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> LifeTurnResult:
         agent = self.agent_lookup(stimulus.agent_id)
         if agent is None:
             return LifeTurnResult(
@@ -423,9 +431,15 @@ class LifeTurnRuntime:
             stopped = _check_cancel(step - 1)
             if stopped is not None:
                 return stopped
+            if stream_callback is not None:
+                try:
+                    stream_callback({"type": "reset", "step": step})
+                except Exception:                             # noqa: BLE001
+                    pass
             call, error = self._call_model(
                 agent, prompt, system, policy, stimulus,
-                images=pending_images)
+                images=pending_images,
+                stream_callback=stream_callback)
             pending_images = []
             call_content = str(call.get("content") or "")
             call_tokens = int(call.get("tokens") or 0)
@@ -625,6 +639,7 @@ class LifeTurnRuntime:
         stimulus: LifeStimulus,
         *,
         images: Optional[List[Dict[str, Any]]] = None,
+        stream_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> tuple[Dict[str, Any], Optional[str]]:
         messages: Any = prompt
         if images:
@@ -638,6 +653,9 @@ class LifeTurnRuntime:
         started = time.monotonic()
         thinking_kwargs = self._life_thinking_kwargs(
             stimulus.agent_id, policy)
+        stream_kwargs: Dict[str, Any] = {}
+        if stream_callback is not None:
+            stream_kwargs["on_stream_delta"] = stream_callback
         try:
             if callable(getattr(agent, "generate", None)):
                 response = agent.generate(
@@ -649,6 +667,7 @@ class LifeTurnRuntime:
                     max_tokens=policy.max_tokens_per_turn,
                     cognitive_budget_cap=policy.max_tokens_per_turn,
                     **thinking_kwargs,
+                    **stream_kwargs,
                 )
                 raw_content = str(getattr(response, "content", "") or "")
                 content = raw_content.strip()
@@ -685,6 +704,7 @@ class LifeTurnRuntime:
                     max_tokens=policy.max_tokens_per_turn,
                     cognitive_budget_cap=policy.max_tokens_per_turn,
                     **thinking_kwargs,
+                    **stream_kwargs,
                 )
                 raw_content = str(raw or "")
                 content = raw_content.strip()

@@ -246,6 +246,43 @@ button { cursor: pointer; }
   max-height: 18vh;
   overflow-y: auto;
 }
+.agent-streams {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 18px 8px;
+  max-height: 38vh;
+  overflow-y: auto;
+}
+.agent-streams[hidden] { display: none; }
+.agent-stream {
+  padding: 9px 12px;
+  border: 1px solid rgba(94, 224, 255, .28);
+  border-radius: 11px;
+  background: rgba(94, 224, 255, .045);
+}
+.agent-stream-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+.agent-stream-title { color: var(--accent); font-weight: 600; }
+.agent-stream-status { color: var(--muted); font-size: 11px; }
+.agent-stream .front-live-pre { max-height: 14vh; }
+.agent-stream-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-word;
+}
 .msg {
   position: relative;
   max-width: 86%;

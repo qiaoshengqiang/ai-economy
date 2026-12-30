@@ -25,7 +25,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from core.identity import format_agent_identity, format_agent_label
 from core.system_prompt import (
@@ -115,6 +115,8 @@ class PiWorkRuntime:
         discussion_service: Any = None,
         discussion_thread_id: str = "",
         discussion_agents: Any = (),
+        stream_callback: Optional[
+            Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         if task.mode != TaskMode.SOLO:
             raise ValueError(
@@ -133,6 +135,7 @@ class PiWorkRuntime:
         self.should_stop = should_stop or (lambda: False)
         self.round_sink = round_sink
         self.event_sink = event_sink
+        self.stream_callback = stream_callback
         self.pi_agent_dir = Path(pi_agent_dir) if pi_agent_dir else None
         self.use_llm_proxy = bool(use_llm_proxy)
         self.upstream_base_url = str(upstream_base_url or "")
@@ -1288,6 +1291,38 @@ thread_id: {self.discussion_thread_id}
             and self._outbox_bridge.has_pending()
         ):
             self._outbox_bridge.drain_and_send()
+        if callable(self.stream_callback):
+            kind = str(event.get("type") or "")
+            if kind == "tool_execution_start":
+                args = event.get("args")
+                try:
+                    args_text = json.dumps(
+                        args if isinstance(args, Mapping) else {},
+                        ensure_ascii=False, default=str)
+                except (TypeError, ValueError):
+                    args_text = ""
+                try:
+                    self.stream_callback({
+                        "type": "tool_start",
+                        "id": str(event.get("toolCallId") or ""),
+                        "name": str(event.get("toolName") or "tool"),
+                        "arguments": args_text,
+                    })
+                except Exception:                             # noqa: BLE001
+                    pass
+            elif kind == "tool_execution_end":
+                try:
+                    self.stream_callback({
+                        "type": "tool_done",
+                        "id": str(event.get("toolCallId") or ""),
+                        "name": str(event.get("toolName") or "tool"),
+                        "ok": not bool(event.get("isError")),
+                        "error": (
+                            str(event.get("result") or "")
+                            if event.get("isError") else ""),
+                    })
+                except Exception:                             # noqa: BLE001
+                    pass
         if self.event_sink is not None:
             self.event_sink(event)
 
@@ -1401,6 +1436,7 @@ thread_id: {self.discussion_thread_id}
                         provider_request=spec.request,
                         timeout_seconds=self.proxy_timeout_seconds,
                         session_id=agent_session_id(actor),
+                        on_stream_delta=self.stream_callback,
                     )
                     try:
                         proxy_base = proxy.start()
@@ -1653,6 +1689,11 @@ thread_id: {self.discussion_thread_id}
             result.status = task.status
             return result
         finally:
+            if callable(self.stream_callback):
+                try:
+                    self.stream_callback({"type": "stream_end"})
+                except Exception:                             # noqa: BLE001
+                    pass
             if self._outbox_bridge is not None:
                 self._outbox_bridge.drain_and_send()
             if lock is not None:

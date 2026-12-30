@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, Mapping, Optional
 
 from llm import prompt_log
 from llm.base import LLMResponse, TOKEN_SOURCE_API
@@ -118,6 +118,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
+                if self.proxy.on_stream_delta is not None:
+                    self.proxy.emit_stream_delta({"type": "reset"})
                 for line in response:
                     try:
                         self.wfile.write(line)
@@ -142,6 +144,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                             finish_reason = (
                                 choices[0].get("finish_reason")
                                 or finish_reason)
+                            delta = choices[0].get("delta")
+                            if isinstance(delta, dict):
+                                self.proxy.emit_openai_delta(delta)
             else:
                 body = response.read()
                 self.send_response(getattr(response, "status", 200))
@@ -200,8 +205,11 @@ class AIEOSLLMProxy:
         provider_request: Optional[Mapping[str, Any]] = None,
         timeout_seconds: float = 300.0,
         session_id: str = "",
+        on_stream_delta: Optional[
+            Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self.rt = runtime
+        self.on_stream_delta = on_stream_delta
         self.agent_id = str(agent_id)
         self.task_id = str(task_id)
         self.api_key = str(api_key)
@@ -291,6 +299,58 @@ class AIEOSLLMProxy:
         if self.extra_body:
             out.update(self.extra_body)
         return out
+
+    def emit_stream_delta(self, delta: Dict[str, Any]) -> None:
+        if not callable(self.on_stream_delta):
+            return
+        try:
+            self.on_stream_delta(delta)
+        except Exception:                                     # noqa: BLE001
+            pass
+
+    def emit_openai_delta(self, delta: Mapping[str, Any]) -> None:
+        if not isinstance(delta, Mapping):
+            return
+        content = delta.get("content")
+        if isinstance(content, str) and content:
+            self.emit_stream_delta({
+                "type": "content_delta", "text": content})
+        reasoning = None
+        for name in ("reasoning_content", "reasoning"):
+            value = delta.get(name)
+            if isinstance(value, str) and value:
+                reasoning = value
+                break
+        if reasoning:
+            self.emit_stream_delta({
+                "type": "reasoning_delta", "text": reasoning})
+        raw_calls = delta.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for raw_call in raw_calls:
+                if not isinstance(raw_call, Mapping):
+                    continue
+                index = raw_call.get("index")
+                try:
+                    idx = int(index) if index is not None else 0
+                except (TypeError, ValueError):
+                    idx = 0
+                function = raw_call.get("function")
+                name = ""
+                arguments = ""
+                if isinstance(function, Mapping):
+                    raw_name = function.get("name")
+                    if isinstance(raw_name, str):
+                        name = raw_name
+                    raw_args = function.get("arguments")
+                    if raw_args is not None:
+                        arguments = str(raw_args)
+                self.emit_stream_delta({
+                    "type": "tool_call_delta",
+                    "index": idx,
+                    "id": str(raw_call.get("id") or ""),
+                    "name": name,
+                    "arguments": arguments,
+                })
 
     def build_headers(self, *, stream: bool) -> Dict[str, str]:
         headers = {

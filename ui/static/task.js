@@ -10,6 +10,7 @@
   const els = {
     status: document.getElementById("status"),
     meta: document.getElementById("task-meta"),
+    live: document.getElementById("task-live"),
     prompt: document.getElementById("task-prompt"),
     timeline: document.getElementById("timeline"),
     discussion: document.getElementById("discussion"),
@@ -30,6 +31,8 @@
     hasRendered: false,
     newRounds: 0,
     pendingNewRounds: 0,
+    liveStream: null,
+    live: { built: false, node: null },
     meta: {
       built: false,
       eyebrow: null,
@@ -946,6 +949,116 @@
     );
   }
 
+  function buildLiveNode() {
+    if (!els.live) return null;
+    els.live.replaceChildren();
+    const title = el("div", "section-title", "实时输出");
+    const head = el("div", "live-head");
+    const who = el("span", "live-who", "");
+    const status = el("span", "badge", "");
+    head.append(who, status);
+    const makeSection = (labelText, preClass) => {
+      const wrap = el("div", "live-section");
+      wrap.appendChild(el("div", "thinking-label", labelText));
+      const pre = el("pre", preClass, "");
+      wrap.appendChild(pre);
+      return { wrap, pre };
+    };
+    const reasoning = makeSection(
+      "思考（模型推理）", "thinking live-pre");
+    const content = makeSection("输出（生成中）", "live-pre");
+    const toolsWrap = el("div", "live-section");
+    toolsWrap.appendChild(el("div", "thinking-label", "工具调用"));
+    const toolsList = el("div", "live-tools");
+    toolsWrap.appendChild(toolsList);
+    els.live.append(
+      title, head,
+      reasoning.wrap, content.wrap, toolsWrap);
+    return {
+      who, status,
+      reasoningWrap: reasoning.wrap,
+      reasoningPre: reasoning.pre,
+      contentWrap: content.wrap,
+      contentPre: content.pre,
+      toolsWrap, toolsList, toolsSig: "",
+    };
+  }
+
+  function renderLiveStream(stream) {
+    if (!els.live) return;
+    if (!view.live.built) {
+      view.live.node = buildLiveNode();
+      view.live.built = true;
+    }
+    const node = view.live.node;
+    if (!node) return;
+    if (!stream || typeof stream !== "object") {
+      els.live.hidden = true;
+      return;
+    }
+    els.live.hidden = false;
+    const agent = stream.agent_name
+      ? `${stream.agent_name}（${stream.agent_id || "?"}）`
+      : (stream.agent_id || "Agent");
+    setText(node.who, [agent, stream.title || ""].filter(Boolean).join(" · "));
+    const parts = [];
+    if (stream.status === "continuing") {
+      parts.push("截断续写中");
+    } else if (stream.status === "tool") {
+      parts.push("调用工具中");
+    } else {
+      parts.push("生成中");
+    }
+    if (Number(stream.continuation) > 0) {
+      parts.push(`续写 ${stream.continuation}`);
+    }
+    if (stream.reasoning_truncated) parts.push("思考过长已截断");
+    if (stream.content_truncated) parts.push("输出过长已截断");
+    setText(node.status, parts.join(" · "));
+    const reasoning = String(stream.reasoning || "");
+    if (node.reasoningPre.textContent !== reasoning) {
+      node.reasoningPre.textContent = clip(reasoning);
+      node.reasoningPre.scrollTop = node.reasoningPre.scrollHeight;
+    }
+    node.reasoningWrap.hidden = !reasoning;
+    const content = String(stream.content || "");
+    if (node.contentPre.textContent !== content) {
+      node.contentPre.textContent = clip(content);
+      node.contentPre.scrollTop = node.contentPre.scrollHeight;
+    }
+    node.contentWrap.hidden = !content;
+    const tools = Array.isArray(stream.tool_calls)
+      ? stream.tool_calls : [];
+    const sig = JSON.stringify(tools);
+    if (node.toolsSig !== sig) {
+      node.toolsSig = sig;
+      node.toolsList.replaceChildren();
+      tools.forEach((tool) => {
+        const status = tool.status === "done"
+          ? (tool.ok === false ? "失败" : "完成")
+          : (tool.status === "error" ? "失败"
+            : (tool.status === "running" ? "执行中" : "生成中"));
+        const args = String(tool.arguments || "");
+        node.toolsList.appendChild(el(
+          "div", "live-tool",
+          `${tool.name || "tool"} · ${status}` +
+            (args ? ` · ${args.slice(0, 300)}` : "")));
+      });
+    }
+    node.toolsWrap.hidden = !tools.length;
+  }
+
+  function handleAgentStreamsEvent(payload) {
+    const streams = (
+      payload && Array.isArray(payload.streams) ? payload.streams : []);
+    const mine = streams.find(
+      (item) => String(item.task_id || "") === taskId) || null;
+    const wasActive = !!view.liveStream;
+    view.liveStream = mine;
+    renderLiveStream(mine);
+    if (wasActive && !mine) scheduleLoad();
+  }
+
   function render(data) {
     const task = data.task || {};
     document.title = `AIEOS · ${task.task_id || taskId}`;
@@ -961,6 +1074,9 @@
         : taskStatus
     ));
     renderMeta(data);
+    const streams = Array.isArray(data.streams) ? data.streams : [];
+    view.liveStream = streams[0] || null;
+    renderLiveStream(view.liveStream);
     renderPrompt(data);
     renderTimeline(data);
     renderDiscussion(data);
@@ -1037,6 +1153,10 @@
       try {
         desktop.onEngineEvent((payload) => {
           const eventName = payload && payload.event;
+          if (eventName === "agent_streams") {
+            handleAgentStreamsEvent(payload.data || {});
+            return;
+          }
           if (eventName !== "snapshot" && eventName !== "change") return;
           scheduleLoad();
         });
@@ -1049,6 +1169,15 @@
         const handler = () => scheduleLoad();
         source.addEventListener("snapshot", handler);
         source.addEventListener("change", handler);
+        source.addEventListener("agent_streams", (event) => {
+          let payload = null;
+          try {
+            payload = JSON.parse(event.data || "{}");
+          } catch (_error) {
+            payload = null;
+          }
+          handleAgentStreamsEvent(payload || {});
+        });
         window.addEventListener("beforeunload", () => {
           try { source.close(); } catch (_error) { /* ignore */ }
         });

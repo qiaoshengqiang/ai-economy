@@ -28,6 +28,23 @@ from work.context_compaction import (
 #: 单条工具结果回传给模型的最大字符数。
 DEFAULT_MAX_TOOL_RESULT_CHARS = 12_000
 
+#: 输出被 token 上限截断后的自动续写 / 重试预算。
+DEFAULT_MAX_TRUNCATION_RETRIES = 40
+DEFAULT_MAX_CONTINUATION_TOKENS = 16384
+
+TRUNCATED_TOOL_CALL_PROMPT = (
+    "上一次响应因 token 上限被截断，工具调用参数不完整，未执行。"
+    "请重新输出完整的工具调用，或直接给出最终回答。"
+)
+TRUNCATED_TEXT_CONTINUE_PROMPT = (
+    "你上一轮的输出因 token 上限被截断。"
+    "请紧接上面的最后一个字符继续输出剩余内容："
+    "不要重复已经输出的内容，不要解释，不要添加前言。"
+)
+TRUNCATED_EMPTY_PROMPT = (
+    "上一次没有输出任何内容。请直接输出下一步：调用工具，或给出最终回答。"
+)
+
 #: 需要串行执行的写状态 / 控制类工具；同一批里出现这些工具时整批按顺序执行。
 _SEQUENTIAL_TOOL_NAMES = frozenset({
     "workspace_write",
@@ -208,6 +225,9 @@ def run_tool_loop(
     context_window: int = 0,
     compact_remaining_percent: int = 0,
     compact_keep_recent_tokens: Optional[int] = None,
+    stream_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    max_truncation_retries: int = DEFAULT_MAX_TRUNCATION_RETRIES,
+    max_continuation_tokens: int = DEFAULT_MAX_CONTINUATION_TOKENS,
 ) -> ToolLoopResult:
     """跑一轮原生 Tool Calling 循环。
 
@@ -277,6 +297,21 @@ def run_tool_loop(
                 on_event(event)
             except Exception:                                 # noqa: BLE001
                 pass
+
+    def _stream(event: Dict[str, Any]) -> None:
+        if stream_callback is None:
+            return
+        try:
+            stream_callback(event)
+        except Exception:                                     # noqa: BLE001
+            pass
+
+    truncation_limit = max(0, int(max_truncation_retries))
+    continuation_budget = max(0, int(max_continuation_tokens))
+    truncation_attempts = 0
+    continuation_tokens = 0
+    pending_text = ""
+    reset_next_stream = True
 
     def _stopped() -> Optional[str]:
         try:
@@ -354,6 +389,11 @@ def run_tool_loop(
         kwargs.setdefault("call_purpose", call_purpose)
         if task_id:
             kwargs.setdefault("task_id", task_id)
+        if stream_callback is not None:
+            kwargs["on_stream_delta"] = stream_callback
+        if reset_next_stream:
+            _stream({"type": "reset", "turn": turn_no})
+        reset_next_stream = True
 
         try:
             response = agent.generate(
@@ -386,6 +426,66 @@ def run_tool_loop(
             if normalized is not None:
                 tool_calls.append(normalized)
         source = str(getattr(response, "tool_calls_source", "") or "none")
+        finish_reason = getattr(response, "finish_reason", None)
+        finish_text = str(finish_reason or "").strip().lower()
+        truncated = finish_text == "length"
+        output_tokens = int(
+            getattr(response, "output_tokens", None)
+            or len(content) or 0)
+
+        if truncated:
+            truncation_attempts += 1
+            continuation_tokens += max(0, output_tokens)
+            _emit({
+                "type": "truncated",
+                "turn": turn_no,
+                "finish_reason": finish_reason,
+                "has_tool_calls": bool(tool_calls),
+                "content_chars": len(content),
+                "attempt": truncation_attempts,
+            })
+            _stream({"type": "status", "status": "continuing"})
+            exhausted = (
+                truncation_attempts > truncation_limit
+                or (continuation_budget > 0
+                    and continuation_tokens >= continuation_budget)
+            )
+            if exhausted:
+                result.final_text = pending_text + content if not tool_calls else ""
+                result.messages = history
+                result.stop_reason = "truncated"
+                result.error = (
+                    "模型输出因 token 上限被截断（续写/重试预算耗尽）")
+                return result
+            if tool_calls:
+                # 🔒 截断响应里的工具调用参数可能不完整：绝不执行。
+                #    只保留已产生的正文，然后要求模型重新输出完整调用。
+                if content:
+                    history.append({"role": "assistant", "content": content})
+                history.append({
+                    "role": "user",
+                    "content": TRUNCATED_TOOL_CALL_PROMPT,
+                })
+                reset_next_stream = True
+                continue
+            if content:
+                pending_text += content
+                history.append({"role": "assistant", "content": content})
+                history.append({
+                    "role": "user",
+                    "content": TRUNCATED_TEXT_CONTINUE_PROMPT,
+                })
+                reset_next_stream = False
+            else:
+                history.append({
+                    "role": "user",
+                    "content": TRUNCATED_EMPTY_PROMPT,
+                })
+                reset_next_stream = True
+            continue
+
+        content = pending_text + content
+        pending_text = ""
 
         if not tool_calls:
             assistant = {"role": "assistant", "content": content}
@@ -402,7 +502,7 @@ def run_tool_loop(
                 "model_reasoning": str(
                     getattr(response, "reasoning", "") or ""),
                 "tokens": tokens,
-                "finish_reason": getattr(response, "finish_reason", None),
+                "finish_reason": finish_reason,
                 "tool_calls": [],
                 "tool_calls_source": source,
                 "phase": "work",
@@ -422,7 +522,7 @@ def run_tool_loop(
             "model_reasoning": str(
                 getattr(response, "reasoning", "") or ""),
             "tokens": tokens,
-            "finish_reason": getattr(response, "finish_reason", None),
+            "finish_reason": finish_reason,
             "tool_calls": tool_calls,
             "tool_calls_source": source,
             "phase": "work",
@@ -473,7 +573,24 @@ def run_tool_loop(
                 "result": text,
                 "error": error,
             })
+            _stream({
+                "type": "tool_done",
+                "id": call_id,
+                "name": name,
+                "ok": ok,
+                "error": error,
+            })
             return ok
+
+        def _stream_tool_start(
+            call: Mapping[str, Any], name: str, arguments: Dict[str, Any],
+        ) -> None:
+            _stream({
+                "type": "tool_start",
+                "id": str(call.get("id") or ""),
+                "name": name,
+                "arguments": _result_to_text(arguments),
+            })
 
         def _invalid_args(parse_error: str) -> Dict[str, Any]:
             return {
@@ -520,6 +637,10 @@ def run_tool_loop(
                     "" if arguments is not None
                     else (parse_error or "invalid_arguments"),
                 ))
+            for entry in parsed_entries:
+                _stream_tool_start(
+                    entry[0], entry[1],
+                    entry[2] if entry[2] is not None else {})
             result.tool_calls += len(batch_calls)
 
             def _execute_parallel(
@@ -579,6 +700,8 @@ def run_tool_loop(
                     parsed_arguments: Dict[str, Any] = {}
                 else:
                     parsed_arguments = arguments
+                _stream_tool_start(call, name, parsed_arguments)
+                if arguments is not None:
                     try:
                         raw_result = execute_tool(name, parsed_arguments)
                     except Exception as exc:                  # noqa: BLE001
@@ -614,7 +737,9 @@ def run_tool_loop(
 
 
 __all__ = [
+    "DEFAULT_MAX_CONTINUATION_TOKENS",
     "DEFAULT_MAX_TOOL_RESULT_CHARS",
+    "DEFAULT_MAX_TRUNCATION_RETRIES",
     "ToolLoopResult",
     "run_tool_loop",
 ]

@@ -26,7 +26,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from core.identity import format_agent_identity, format_agent_label
 from work.project_context import (
@@ -91,9 +91,11 @@ class DiscussionTurnRuntime:
         roles: Optional[List[Any]] = None,
         role_prompt: str = "",
         max_tokens: int = 65536,
+        stream_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self.rt = runtime
         self.service = service
+        self.stream_callback = stream_callback
         self.thread_id = str(thread_id or "")
         self.agent_id = str(agent_id or "")
         self.roles = list(roles or [])
@@ -265,6 +267,13 @@ class DiscussionTurnRuntime:
             result.steps = step
             prompt = self._prompt(
                 thread, workdir, result.reads, error=last_error)
+            stream_kwargs: Dict[str, Any] = {}
+            if self.stream_callback is not None:
+                stream_kwargs["on_stream_delta"] = self.stream_callback
+                try:
+                    self.stream_callback({"type": "reset", "step": step})
+                except Exception:                             # noqa: BLE001
+                    pass
             try:
                 if pending_images:
                     messages = [{
@@ -280,6 +289,7 @@ class DiscussionTurnRuntime:
                         call_purpose="discussion",
                         cognitive=False,
                         max_tokens=self.max_tokens,
+                        **stream_kwargs,
                     ) or "")
                     pending_images = []
                 else:
@@ -289,6 +299,7 @@ class DiscussionTurnRuntime:
                         call_purpose="discussion",
                         cognitive=False,
                         max_tokens=self.max_tokens,
+                        **stream_kwargs,
                     ) or "")
             except Exception as exc:                          # noqa: BLE001
                 result.error = f"{type(exc).__name__}: {exc}"

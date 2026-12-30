@@ -63,6 +63,7 @@ class BuiltinNativeRuntime:
         cognitive_budget: int = 65536,
         compact_remaining_percent: int = 30,
         parallel_tool_calls: bool = True,
+        stream_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         resume_context: str = "",
         agent_unavailable_reason_fn: Optional[Callable[[str], str]] = None,
     ) -> None:
@@ -117,6 +118,7 @@ class BuiltinNativeRuntime:
         self.compact_remaining_percent = max(
             0, min(90, int(compact_remaining_percent or 0)))
         self.parallel_tool_calls = bool(parallel_tool_calls)
+        self.stream_callback = stream_callback
         self.resume_context = str(resume_context or "").strip()
         self.agent_unavailable_reason_fn = (
             agent_unavailable_reason_fn or (lambda _aid: ""))
@@ -350,6 +352,7 @@ class BuiltinNativeRuntime:
                 parallel_tool_calls=self.parallel_tool_calls,
                 context_window=self._context_window(actor),
                 compact_remaining_percent=self.compact_remaining_percent,
+                stream_callback=self.stream_callback,
             )
             if current_round is not None:
                 self.task = self._reload_task() or self.task
@@ -423,6 +426,11 @@ class BuiltinNativeRuntime:
             result.status = getattr(self.task, "status", result.status)
             return result
         finally:
+            if self.stream_callback is not None:
+                try:
+                    self.stream_callback({"type": "stream_end"})
+                except Exception:                             # noqa: BLE001
+                    pass
             if lock is not None:
                 try:
                     lock.release()
