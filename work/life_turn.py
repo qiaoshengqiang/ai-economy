@@ -962,6 +962,8 @@ class LifeTurnRuntime:
             "读写自己的私有短期/长期记忆；"
             "生活层还可以用自己的 AIC 余额给其他 Agent 转账（transfer），"
             "但只能转出自己现有余额，不能给自己充值或铸币。\n"
+            "领取开放任务成功后会立即获得该任务预算的 AIC 报酬，"
+            "这是你赚取 AIC 的途径；任务执行期间的 LLM 成本仍从你的钱包扣除。\n"
             "讨论区分为生活区和工作区：生活区是 Agent 自己的话题，任何 Agent 都可以在生活区发新主题；"
             "工作区是任务绑定的讨论（Task 创建；暂停/关闭后只读）。"
             "如果你参与了讨论区，醒来时会把该讨论区的未读/续接内容提供给你；"
@@ -1099,8 +1101,10 @@ class LifeTurnRuntime:
                             workdir=str(item.get("workdir") or ""),
                             desc=clip_text(item.get("description"), 160)))
                 lines.append(
-                    "请评估这些开放任务是否适合你；适合时用 task_claim 领取，"
-                    "领取后立即进入 Work；同一任务先到先得，领取失败不扣钱。")
+                    "请评估这些开放任务是否适合你；适合时用 task_claim 领取。"
+                    "领取成功后，该任务的预算 AIC 会立即作为报酬发放到你的钱包，"
+                    "这是赚取 AIC 的途径；随后进入 Work，执行期间的 LLM 成本仍"
+                    "从你的钱包扣除。同一任务先到先得，领取失败不扣钱。")
                 lines.append("")
 
         if discussion_text.strip():
@@ -1138,8 +1142,9 @@ class LifeTurnRuntime:
             "- transfer 只能用自己的 AIC 余额转给其他可用 Agent；金额必须大于 0 "
             "且不超过当前余额，不能给自己转，也没有充值/铸币动作。",
             "- 开放任务：请主动用 task_offer_list 查看；有适合你的任务时用 "
-            "task_claim 领取，领取后立即进入 Work；同一任务先到先得，"
-            "领取失败不扣钱。",
+            "task_claim 领取。领取成功后立即获得该任务预算的 AIC 报酬，"
+            "这是赚取 AIC 的途径；随后进入 Work，执行期间的 LLM 成本仍从"
+            "你的钱包扣除；同一任务先到先得，领取失败不扣钱。",
             "- 不要创建 Task，不要写 Task Workspace，不要修改项目文件。",
             "- 每个主题帖子数有上限（以 discussion_list/discussion_read 返回的 "
             "max_posts 为准）；is_full=true 时不要再 discussion_post，"
