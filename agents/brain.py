@@ -48,7 +48,7 @@ from typing import Any, Dict, Optional, Sequence, Union
 from llm import prompt_log
 from core.logging_setup import get_logger
 from llm.base import LLMResponse, Message
-from llm.recorder import LLMCallRecorder
+from llm.recorder import LLMCallRecorder, new_call_id
 from llm.router import LLMRouter
 from llm.session import agent_session_id
 from core.system_prompt import (
@@ -894,6 +894,21 @@ class Brain:
             effective_model or "(默认)",
         )
 
+        # 预分配 call_id：流式增量与最终 llm_calls 记录、检查点共用同一个 ID。
+        call_id = new_call_id()
+        stream_callback = kwargs.get("on_stream_delta")
+        if callable(stream_callback):
+            def _forward_stream_delta(delta: Any) -> None:
+                if isinstance(delta, Mapping):
+                    enriched = dict(delta)
+                    enriched.setdefault("call_id", call_id)
+                    enriched.setdefault("agent_id", self.agent_id)
+                    stream_callback(enriched)
+                else:
+                    stream_callback(delta)
+
+            kwargs["on_stream_delta"] = _forward_stream_delta
+
         # --- 调用 ---
         try:
             # ============================================================
@@ -961,6 +976,7 @@ class Brain:
                     call_purpose=call_purpose,
                     cognition_turn_id=cognition_turn_id,
                     experiment_run_id=experiment_run_id,
+                    call_id=call_id,
                     **self._credential_meta(effective_provider),
                 )
 
@@ -985,6 +1001,7 @@ class Brain:
                 call_purpose=call_purpose,
                 cognition_turn_id=cognition_turn_id,
                 experiment_run_id=experiment_run_id,
+                call_id=call_id,
                 # 🔒 只记**元信息**（ref / source / 变量名），**绝不记 key 本身**。
                 **self._credential_meta(effective_provider),
             )

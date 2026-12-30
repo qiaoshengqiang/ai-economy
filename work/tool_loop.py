@@ -33,6 +33,10 @@ DEFAULT_MAX_TRUNCATION_RETRIES = 40
 #: 模型 max_output_tokens 未知时的兜底续写预算；已知时按 ×2 计算。
 DEFAULT_MAX_CONTINUATION_TOKENS = 16384
 CONTINUATION_BUDGET_MULTIPLIER = 2
+#: 单次截断/续写链的续写成本上限（AIC）；0 = 不额外限制。
+DEFAULT_MAX_CONTINUATION_COST_AI = 5.0
+#: 网络中断后保留部分增量并继续续写的最大次数。
+DEFAULT_MAX_INTERRUPTION_RETRIES = 2
 
 TRUNCATED_TOOL_CALL_PROMPT = (
     "上一次响应因 token 上限被截断，工具调用参数不完整，未执行。"
@@ -100,6 +104,14 @@ class ToolLoopResult:
     error: str = ""
     completed: bool = False
     summary: str = ""
+    continuations: int = 0
+    continuation_tokens: int = 0
+    continuation_cost_ai: float = 0.0
+    continuation_budget: int = 0
+    max_continuations: int = 0
+    max_continuation_cost_ai: float = 0.0
+    max_output_tokens: int = 0
+    overrun_reason: str = ""
     events: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -114,6 +126,14 @@ class ToolLoopResult:
             "error": self.error,
             "completed": self.completed,
             "summary": self.summary,
+            "continuations": self.continuations,
+            "continuation_tokens": self.continuation_tokens,
+            "continuation_cost_ai": self.continuation_cost_ai,
+            "continuation_budget": self.continuation_budget,
+            "max_continuations": self.max_continuations,
+            "max_continuation_cost_ai": self.max_continuation_cost_ai,
+            "max_output_tokens": self.max_output_tokens,
+            "overrun_reason": self.overrun_reason,
             "events": list(self.events),
         }
 
@@ -230,7 +250,9 @@ def run_tool_loop(
     stream_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     max_truncation_retries: int = DEFAULT_MAX_TRUNCATION_RETRIES,
     max_continuation_tokens: Optional[int] = None,
+    max_continuation_cost_ai: float = DEFAULT_MAX_CONTINUATION_COST_AI,
     max_output_tokens: int = 0,
+    max_interruption_retries: int = DEFAULT_MAX_INTERRUPTION_RETRIES,
 ) -> ToolLoopResult:
     """跑一轮原生 Tool Calling 循环。
 
@@ -320,9 +342,17 @@ def run_tool_loop(
         continuation_budget = max(0, int(max_continuation_tokens))
     truncation_attempts = 0
     continuation_tokens = 0
+    continuation_cost_ai = 0.0
+    cost_cap = max(0.0, float(max_continuation_cost_ai or 0.0))
+    interruption_retries = 0
+    interruption_limit = max(0, int(max_interruption_retries or 0))
     in_continuation = False
     pending_text = ""
     reset_next_stream = True
+    result.max_continuations = truncation_limit
+    result.continuation_budget = continuation_budget
+    result.max_continuation_cost_ai = cost_cap
+    result.max_output_tokens = effective_max_output
 
     def _stopped() -> Optional[str]:
         try:
@@ -400,8 +430,25 @@ def run_tool_loop(
         kwargs.setdefault("call_purpose", call_purpose)
         if task_id:
             kwargs.setdefault("task_id", task_id)
-        if stream_callback is not None:
-            kwargs["on_stream_delta"] = stream_callback
+        partial: Dict[str, Any] = {
+            "reasoning": [], "content": [], "tool_calls": False,
+        }
+
+        def _capture_stream_delta(delta: Any) -> None:
+            if isinstance(delta, Mapping):
+                kind = str(delta.get("type") or "")
+                if kind == "reasoning_delta":
+                    partial["reasoning"].append(
+                        str(delta.get("text") or ""))
+                elif kind == "content_delta":
+                    partial["content"].append(
+                        str(delta.get("text") or ""))
+                elif kind in ("tool_call_delta", "tool_start"):
+                    partial["tool_calls"] = True
+            if stream_callback is not None:
+                stream_callback(delta)
+
+        kwargs["on_stream_delta"] = _capture_stream_delta
         if reset_next_stream:
             _stream({"type": "reset", "turn": turn_no})
         reset_next_stream = True
@@ -410,10 +457,62 @@ def run_tool_loop(
             response = agent.generate(
                 messages=list(history), **kwargs)
         except Exception as exc:                              # noqa: BLE001
+            partial_text = "".join(partial["content"])
+            partial_reasoning = "".join(partial["reasoning"])
+            has_partial = bool(
+                partial_text.strip()
+                or partial_reasoning.strip()
+                or partial["tool_calls"])
+            error_text = f"{type(exc).__name__}: {exc}"
+            if has_partial and interruption_retries < interruption_limit:
+                interruption_retries += 1
+                result.turns = turn_no
+                result.continuations = truncation_attempts
+                result.continuation_tokens = continuation_tokens
+                result.continuation_cost_ai = continuation_cost_ai
+                interrupted_event = {
+                    "type": "stream_interrupted",
+                    "turn": turn_no,
+                    "error": error_text,
+                    "has_content": bool(partial_text.strip()),
+                    "has_tool_calls": bool(partial["tool_calls"]),
+                    "partial_chars": len(partial_text),
+                    "retry": interruption_retries,
+                }
+                _emit(interrupted_event)
+                _stream(interrupted_event)
+                _stream({"type": "status", "status": "continuing"})
+                if partial["tool_calls"]:
+                    if partial_text.strip():
+                        pending_text += partial_text
+                        history.append({
+                            "role": "assistant", "content": partial_text})
+                    history.append({
+                        "role": "user",
+                        "content": TRUNCATED_TOOL_CALL_PROMPT,
+                    })
+                    reset_next_stream = True
+                elif partial_text.strip():
+                    pending_text += partial_text
+                    history.append({
+                        "role": "assistant", "content": partial_text})
+                    history.append({
+                        "role": "user",
+                        "content": TRUNCATED_TEXT_CONTINUE_PROMPT,
+                    })
+                    reset_next_stream = False
+                else:
+                    history.append({
+                        "role": "user", "content": TRUNCATED_EMPTY_PROMPT})
+                    reset_next_stream = True
+                continue
             result.turns = turn_no
             result.stop_reason = "error"
-            result.error = f"{type(exc).__name__}: {exc}"
+            result.error = error_text
             result.messages = history
+            result.continuations = truncation_attempts
+            result.continuation_tokens = continuation_tokens
+            result.continuation_cost_ai = continuation_cost_ai
             _emit({
                 "type": "error",
                 "turn": turn_no,
@@ -425,8 +524,16 @@ def run_tool_loop(
         tokens = int(getattr(response, "total_tokens", 0) or 0)
         result.tokens += tokens
         usage = getattr(agent, "last_usage", None)
+        usage_cost = 0.0
         if isinstance(usage, Mapping):
-            result.cost_ai += float(usage.get("cost_ai") or 0.0)
+            usage_cost = float(usage.get("cost_ai") or 0.0)
+            result.cost_ai += usage_cost
+        was_continuation = in_continuation
+        if was_continuation:
+            continuation_cost_ai += usage_cost
+        result.continuations = truncation_attempts
+        result.continuation_tokens = continuation_tokens
+        result.continuation_cost_ai = continuation_cost_ai
 
         content = str(getattr(response, "content", "") or "")
         raw_calls = list(getattr(response, "tool_calls", None) or [])
@@ -447,11 +554,29 @@ def run_tool_loop(
         if truncated:
             truncation_attempts += 1
             # 初始被截断的响应不计入续写预算；只有后续续写响应才消耗
-            # 额外 output token 预算（默认 max_output_tokens × 2）。
-            if in_continuation:
+            # 额外 output token 预算（默认 max_output_tokens × 2）
+            # 与续写成本上限。
+            if was_continuation:
                 continuation_tokens += max(0, output_tokens)
             else:
                 in_continuation = True
+            result.continuations = truncation_attempts
+            result.continuation_tokens = continuation_tokens
+            result.continuation_cost_ai = continuation_cost_ai
+            overrun_reason = ""
+            if truncation_attempts > truncation_limit:
+                overrun_reason = "max_continuations"
+            elif (
+                continuation_budget > 0
+                and continuation_tokens >= continuation_budget
+            ):
+                overrun_reason = "token_budget"
+            elif (
+                cost_cap > 0
+                and was_continuation
+                and continuation_cost_ai >= cost_cap
+            ):
+                overrun_reason = "cost_cap"
             _emit({
                 "type": "truncated",
                 "turn": turn_no,
@@ -459,20 +584,39 @@ def run_tool_loop(
                 "has_tool_calls": bool(tool_calls),
                 "content_chars": len(content),
                 "attempt": truncation_attempts,
+                "continuation": truncation_attempts,
+                "continuation_tokens": continuation_tokens,
+                "continuation_cost_ai": continuation_cost_ai,
+                "continuation_budget": continuation_budget,
+                "max_continuations": truncation_limit,
+                "max_continuation_cost_ai": cost_cap,
+                "max_output_tokens": effective_max_output,
+                "overrun_reason": overrun_reason,
             })
             _stream({"type": "status", "status": "continuing"})
-            exhausted = (
-                truncation_attempts > truncation_limit
-                or (continuation_budget > 0
-                    and in_continuation
-                    and continuation_tokens >= continuation_budget)
-            )
+            exhausted = bool(overrun_reason)
             if exhausted:
                 result.final_text = pending_text + content if not tool_calls else ""
                 result.messages = history
                 result.stop_reason = "truncated"
+                result.overrun_reason = overrun_reason
                 result.error = (
-                    "模型输出因 token 上限被截断（续写/重试预算耗尽）")
+                    "模型输出因 token 上限被截断"
+                    f"（续写/重试预算耗尽：{overrun_reason}）")
+                _stream({
+                    "type": "generation_result",
+                    "truncated": True,
+                    "finish_reason": "length",
+                    "overrun_reason": overrun_reason,
+                    "continuation": result.continuations,
+                    "continuation_tokens": result.continuation_tokens,
+                    "continuation_cost_ai": result.continuation_cost_ai,
+                    "total_cost_ai": result.cost_ai,
+                    "max_continuations": truncation_limit,
+                    "max_continuation_tokens": continuation_budget,
+                    "max_continuation_cost_ai": cost_cap,
+                    "max_output_tokens": effective_max_output,
+                })
                 return result
             if tool_calls:
                 # 🔒 截断响应里的工具调用参数可能不完整：绝不执行。
@@ -501,6 +645,8 @@ def run_tool_loop(
                 reset_next_stream = True
             continue
 
+        result.continuation_tokens = continuation_tokens
+        result.continuation_cost_ai = continuation_cost_ai
         in_continuation = False
         continuation_tokens = 0
         content = pending_text + content
@@ -514,6 +660,20 @@ def run_tool_loop(
             result.final_text = content
             result.messages = history
             result.stop_reason = "final"
+            _stream({
+                "type": "generation_result",
+                "truncated": False,
+                "finish_reason": finish_reason or "stop",
+                "overrun_reason": "",
+                "continuation": result.continuations,
+                "continuation_tokens": result.continuation_tokens,
+                "continuation_cost_ai": result.continuation_cost_ai,
+                "total_cost_ai": result.cost_ai,
+                "max_continuations": truncation_limit,
+                "max_continuation_tokens": continuation_budget,
+                "max_continuation_cost_ai": cost_cap,
+                "max_output_tokens": effective_max_output,
+            })
             _emit({
                 "type": "model",
                 "turn": turn_no,

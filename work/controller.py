@@ -40,6 +40,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from llm import prompt_log
 from llm.openai_compatible import OpenAICompatibleProvider
+from llm.stream_checkpoint import StreamCheckpointStore
 from llm.web_search import WebSearchClient, WebSearchError
 from core.alarm import WakeupEvent, WakeupResult
 from core.alarm_store import AlarmStore
@@ -418,10 +419,18 @@ class AIEOSController:
         # Front Agent 是固定入口；多个 Job 并发时不能同时改同一个 Brain 的
         # thinking/budget 状态。
         self._front_lock = threading.Lock()
-        #: 当前正在思考的 Front 实时流（仅内存，不落库）。
+        #: 当前正在思考的 Front 实时流（内存缓冲；同时落盘检查点）。
         self._front_stream: Optional[Dict[str, Any]] = None
-        #: 其他 Agent 的实时流（Work / Life / Pi；仅内存，不落库）。
+        #: 其他 Agent 的实时流（Work / Life / Pi；内存缓冲 + 检查点）。
         self._agent_streams: Dict[str, Dict[str, Any]] = {}
+        #: 持久化流/续写检查点（按 call_id / stream_id 查找）。
+        self.stream_checkpoints = StreamCheckpointStore(
+            self.task_directories.root / "stream_checkpoints")
+        self._checkpoint_last_save: Dict[str, float] = {}
+        self._checkpoint_saved_chars: Dict[str, int] = {}
+        #: 进程重启后，上次进程遗留的 active 检查点标记为 interrupted。
+        self._interrupted_stream_checkpoints = (
+            self.stream_checkpoints.mark_stale_interrupted())
         self._jobs: Dict[str, WorkJob] = {}
         self._job_order: List[str] = []
         self._messages: List[Dict[str, Any]] = []
@@ -2011,6 +2020,8 @@ class AIEOSController:
             self._set_job(job, JobStatus.FRONT_ANALYZING)
             front = self._front_runtime(
                 self._front_project_root(job),
+                self._front_checkpoint_id(job.job_id),
+                self._consumable_front_checkpoint(job),
             )
             if front is None:
                 self._fail(job, "Front Agent 没有可用的 Brain")
@@ -2019,12 +2030,17 @@ class AIEOSController:
             active, completed = self._task_refs()
             with self._front_lock:
                 front_started = time.perf_counter()
-                self._front_stream_start(job.job_id)
+                self._front_stream_start(
+                    job.job_id, human_text=job.human_text,
+                    conversation_id=job.conversation_id)
+                front_completed = False
+                front_error = ""
                 try:
                     try:
                         turn = self._front_turn(
                             front, job, active, completed)
                     except FrontUnavailableError as exc:
+                        front_error = str(exc)
                         job.front_ms = max(0, int(
                             (time.perf_counter() - front_started) * 1000))
                         job.front_actions = list(
@@ -2038,12 +2054,15 @@ class AIEOSController:
                         }
                         self._interrupt_front(job, str(exc))
                         return
+                    front_completed = True
                     job.front_ms = max(0, int(
                         (time.perf_counter() - front_started) * 1000))
                     job.front_thinking = self._thinking_for(
                         self.front_agent, "decision")
                 finally:
-                    self._front_stream_stop(job.job_id)
+                    self._front_stream_stop(
+                        job.job_id, completed=front_completed,
+                        error=front_error)
 
             turn_truncated = bool(getattr(turn, "truncated", False))
             turn_continuations = int(
@@ -2300,10 +2319,93 @@ class AIEOSController:
     # ------------------------------------------------------------
     # Front 实时思考流（只用于展示，不改变决策语义）
     # ------------------------------------------------------------
-    def _front_stream_start(self, job_id: str) -> None:
+    # ---- 流检查点持久化（Phase 3）-------------------------------
+    @staticmethod
+    def _front_checkpoint_id(job_id: str) -> str:
+        return f"front:{str(job_id or '')}"
+
+    @staticmethod
+    def _agent_checkpoint_id(stream_id: str) -> str:
+        return f"agent:{str(stream_id or '')}"
+
+    def _save_checkpoint_safely(
+        self, checkpoint_id: str, *, force: bool = True,
+        min_interval: float = 0.25,
+    ) -> None:
+        """按节流间隔落盘检查点；结构化事件/错误/首批增量时强制 flush。"""
+        key = str(checkpoint_id or "")
+        if not key:
+            return
+        checkpoint = self.stream_checkpoints.load(key)
+        if checkpoint is None:
+            return
+        now = time.monotonic()
+        if not force:
+            total_chars = (
+                len(str(checkpoint.content or ""))
+                + len(str(checkpoint.reasoning or "")))
+            last = self._checkpoint_last_save.get(key, 0.0)
+            saved_chars = self._checkpoint_saved_chars.get(key, 0)
+            first_partial = total_chars > 0 and saved_chars <= 0
+            flushed_enough = total_chars - saved_chars >= 256
+            if (now - last < min_interval
+                    and not first_partial and not flushed_enough):
+                return
+        try:
+            self.stream_checkpoints.save(checkpoint)
+        except Exception:                                     # noqa: BLE001
+            return
+        self._checkpoint_last_save[key] = now
+        self._checkpoint_saved_chars[key] = (
+            len(str(checkpoint.content or ""))
+            + len(str(checkpoint.reasoning or "")))
+
+    def _sync_checkpoint_call_id(
+        self, checkpoint: Any, call_id: str,
+    ) -> None:
+        key = str(call_id or "").strip()
+        if not key:
+            return
+        checkpoint.call_id = key
+        ids = list(getattr(checkpoint, "call_ids", None) or [])
+        if key not in ids:
+            ids.append(key)
+        checkpoint.call_ids = ids
+
+    def _front_stream_start(
+        self, job_id: str, *, human_text: str = "",
+        conversation_id: str = "",
+    ) -> None:
+        checkpoint_id = self._front_checkpoint_id(job_id)
         with self._lock:
+            checkpoint = self.stream_checkpoints.get_or_create(
+                checkpoint_id,
+                stream_id=checkpoint_id,
+                agent_id=self.front_agent,
+                agent_name=self._agent_name(self.front_agent),
+                kind="front",
+                title="Front 思考中",
+                status="active",
+                resumable=False,
+                max_output_tokens=(
+                    self._max_output_tokens_for_agent(self.front_agent)),
+                metadata={
+                    "human_text": str(human_text or ""),
+                    "conversation_id": str(conversation_id or ""),
+                    "job_id": str(job_id or ""),
+                },
+            )
+            checkpoint.status = "active"
+            checkpoint.resumable = False
+            checkpoint.completed_at = ""
+            checkpoint.error = ""
+            checkpoint.content = ""
+            checkpoint.reasoning = ""
+            checkpoint.last_event_type = "stream_start"
+            self._save_checkpoint_safely(checkpoint_id, force=True)
             self._front_stream = {
                 "job_id": str(job_id or ""),
+                "checkpoint_id": checkpoint_id,
                 "status": "thinking",
                 "seq": 0,
                 "reasoning": "",
@@ -2311,26 +2413,66 @@ class AIEOSController:
                 "reasoning_truncated": False,
                 "content_truncated": False,
                 "continuation": 0,
+                "continuation_tokens": 0,
+                "continuation_cost_ai": 0.0,
+                "total_cost_ai": 0.0,
+                "truncated": False,
+                "finish_reason": "",
+                "overrun_reason": "",
+                "call_id": "",
+                "call_ids": [],
                 "updated_at": _now(),
             }
 
-    def _front_stream_stop(self, job_id: str = "") -> None:
+    def _front_stream_stop(
+        self, job_id: str = "", *, completed: bool = True,
+        error: str = "",
+    ) -> None:
+        checkpoint_id = ""
         with self._lock:
             current = self._front_stream
             if current is None:
                 return
             if job_id and str(current.get("job_id") or "") != str(job_id):
                 return
+            checkpoint_id = str(current.get("checkpoint_id") or "")
             self._front_stream = None
+        if not checkpoint_id:
+            return
+        checkpoint = self.stream_checkpoints.load(checkpoint_id)
+        if checkpoint is None:
+            return
+        if completed:
+            checkpoint.status = "completed"
+            checkpoint.resumable = False
+            checkpoint.completed_at = _now()
+            if error:
+                checkpoint.error = str(error)
+        else:
+            checkpoint.status = "interrupted"
+            checkpoint.resumable = bool(
+                str(checkpoint.content or "").strip()
+                or str(checkpoint.reasoning or "").strip()
+                or int(checkpoint.continuation or 0) > 0)
+            checkpoint.error = str(error or checkpoint.error or "")
+        checkpoint.last_event_type = (
+            "stream_end" if completed else "stream_interrupted")
+        self._save_checkpoint_safely(checkpoint_id, force=True)
 
     def _front_stream_delta(self, delta: Any) -> None:
         if not isinstance(delta, Mapping):
             return
         kind = str(delta.get("type") or "")
+        checkpoint_id = ""
+        call_id = str(delta.get("call_id") or "").strip()
         with self._lock:
             stream = self._front_stream
             if not isinstance(stream, dict):
                 return
+            checkpoint_id = str(stream.get("checkpoint_id") or "")
+            checkpoint = (
+                self.stream_checkpoints.load(checkpoint_id)
+                if checkpoint_id else None)
             changed = False
             if kind == "reset":
                 stream["reasoning"] = ""
@@ -2338,7 +2480,36 @@ class AIEOSController:
                 stream["reasoning_truncated"] = False
                 stream["content_truncated"] = False
                 stream["continuation"] = 0
+                stream["continuation_tokens"] = 0
+                stream["continuation_cost_ai"] = 0.0
+                stream["total_cost_ai"] = 0.0
+                stream["truncated"] = False
+                stream["finish_reason"] = ""
+                stream["overrun_reason"] = ""
                 stream["status"] = "thinking"
+                if checkpoint is not None:
+                    checkpoint.reasoning = ""
+                    checkpoint.content = ""
+                    checkpoint.continuation = 0
+                    checkpoint.continuation_tokens = 0
+                    checkpoint.continuation_cost_ai = 0.0
+                    checkpoint.total_cost_ai = 0.0
+                    checkpoint.truncated = False
+                    checkpoint.finish_reason = ""
+                    checkpoint.overrun_reason = ""
+                    checkpoint.error = ""
+                    checkpoint.status = "active"
+                    checkpoint.resumable = False
+                    if delta.get("prompt"):
+                        checkpoint.prompt = str(delta.get("prompt") or "")
+                    for field_name in (
+                        "max_continuations", "max_continuation_tokens",
+                        "max_continuation_cost_ai",
+                    ):
+                        if field_name in delta:
+                            setattr(
+                                checkpoint, field_name,
+                                delta.get(field_name) or 0)
                 changed = True
             elif kind == "continuation":
                 try:
@@ -2348,6 +2519,143 @@ class AIEOSController:
                 stream["continuation"] = max(
                     int(stream.get("continuation") or 0), count)
                 stream["status"] = "continuing"
+                for field_name in (
+                    "continuation_tokens", "continuation_cost_ai",
+                    "max_continuations", "max_continuation_tokens",
+                    "max_continuation_cost_ai",
+                ):
+                    if field_name in delta:
+                        key = (
+                            "continuation"
+                            if field_name == "continuation"
+                            else field_name)
+                        stream[key] = delta.get(field_name) or (
+                            0.0 if "cost" in field_name else 0)
+                if checkpoint is not None:
+                    checkpoint.continuation = max(
+                        int(checkpoint.continuation or 0), count)
+                    for field_name in (
+                        "continuation_tokens", "continuation_cost_ai",
+                        "max_continuations", "max_continuation_tokens",
+                        "max_continuation_cost_ai",
+                    ):
+                        if field_name in delta:
+                            setattr(
+                                checkpoint, field_name,
+                                delta.get(field_name) or 0)
+                changed = True
+            elif kind == "resume_seed":
+                seed_content = str(delta.get("content") or "")
+                seed_reasoning = str(delta.get("reasoning") or "")
+                stream["content"] = seed_content[:FRONT_STREAM_TEXT_LIMIT]
+                stream["reasoning"] = (
+                    seed_reasoning[:FRONT_STREAM_TEXT_LIMIT])
+                stream["content_truncated"] = (
+                    len(seed_content) > FRONT_STREAM_TEXT_LIMIT)
+                stream["reasoning_truncated"] = (
+                    len(seed_reasoning) > FRONT_STREAM_TEXT_LIMIT)
+                stream["continuation"] = int(
+                    delta.get("continuation") or 0)
+                stream["continuation_tokens"] = int(
+                    delta.get("continuation_tokens") or 0)
+                stream["continuation_cost_ai"] = float(
+                    delta.get("continuation_cost_ai") or 0.0)
+                stream["total_cost_ai"] = float(
+                    delta.get("total_cost_ai") or 0.0)
+                stream["status"] = "continuing"
+                if checkpoint is not None:
+                    checkpoint.content = seed_content
+                    checkpoint.reasoning = seed_reasoning
+                    checkpoint.prompt = str(
+                        delta.get("prompt")
+                        or checkpoint.prompt or "")
+                    checkpoint.continuation = int(
+                        delta.get("continuation") or 0)
+                    checkpoint.continuation_tokens = int(
+                        delta.get("continuation_tokens") or 0)
+                    checkpoint.continuation_cost_ai = float(
+                        delta.get("continuation_cost_ai") or 0.0)
+                    checkpoint.total_cost_ai = float(
+                        delta.get("total_cost_ai") or 0.0)
+                    for field_name in (
+                        "max_continuations", "max_continuation_tokens",
+                        "max_continuation_cost_ai",
+                    ):
+                        if field_name in delta:
+                            setattr(
+                                checkpoint, field_name,
+                                delta.get(field_name) or 0)
+                    checkpoint.status = "active"
+                    checkpoint.resumable = bool(
+                        seed_content.strip() or seed_reasoning.strip())
+                changed = True
+            elif kind == "continuation_result":
+                stream["continuation"] = int(
+                    delta.get("continuation") or 0)
+                stream["continuation_tokens"] = int(
+                    delta.get("continuation_tokens") or 0)
+                stream["continuation_cost_ai"] = float(
+                    delta.get("continuation_cost_ai") or 0.0)
+                stream["total_cost_ai"] = float(
+                    delta.get("total_cost_ai") or 0.0)
+                stream["truncated"] = bool(delta.get("truncated"))
+                stream["finish_reason"] = str(
+                    delta.get("finish_reason") or "")
+                stream["status"] = "continuing"
+                if checkpoint is not None:
+                    checkpoint.continuation = stream["continuation"]
+                    checkpoint.continuation_tokens = stream[
+                        "continuation_tokens"]
+                    checkpoint.continuation_cost_ai = stream[
+                        "continuation_cost_ai"]
+                    checkpoint.total_cost_ai = stream["total_cost_ai"]
+                    checkpoint.truncated = stream["truncated"]
+                    checkpoint.finish_reason = stream["finish_reason"]
+                    for field_name in (
+                        "max_continuations", "max_continuation_tokens",
+                        "max_continuation_cost_ai",
+                    ):
+                        if field_name in delta:
+                            setattr(
+                                checkpoint, field_name,
+                                delta.get(field_name) or 0)
+                changed = True
+            elif kind == "generation_result":
+                stream["truncated"] = bool(delta.get("truncated"))
+                stream["finish_reason"] = str(
+                    delta.get("finish_reason") or "")
+                stream["overrun_reason"] = str(
+                    delta.get("overrun_reason") or "")
+                stream["continuation"] = int(
+                    delta.get("continuation") or 0)
+                stream["continuation_tokens"] = int(
+                    delta.get("continuation_tokens") or 0)
+                stream["continuation_cost_ai"] = float(
+                    delta.get("continuation_cost_ai") or 0.0)
+                stream["total_cost_ai"] = float(
+                    delta.get("total_cost_ai") or 0.0)
+                if checkpoint is not None:
+                    checkpoint.truncated = stream["truncated"]
+                    checkpoint.finish_reason = stream["finish_reason"]
+                    checkpoint.overrun_reason = stream["overrun_reason"]
+                    checkpoint.continuation = stream["continuation"]
+                    checkpoint.continuation_tokens = stream[
+                        "continuation_tokens"]
+                    checkpoint.continuation_cost_ai = stream[
+                        "continuation_cost_ai"]
+                    checkpoint.total_cost_ai = stream["total_cost_ai"]
+                    for field_name in (
+                        "max_continuations", "max_continuation_tokens",
+                        "max_continuation_cost_ai",
+                    ):
+                        if field_name in delta:
+                            setattr(
+                                checkpoint, field_name,
+                                delta.get(field_name) or 0)
+                    checkpoint.resumable = bool(
+                        str(checkpoint.content or "").strip())
+                changed = True
+            elif kind == "checkpoint_flush":
                 changed = True
             elif kind in ("reasoning_delta", "content_delta"):
                 text = delta.get("text")
@@ -2365,10 +2673,46 @@ class AIEOSController:
                         stream[flag] = True
                 else:
                     stream[flag] = True
+                if checkpoint is not None:
+                    # 检查点保存完整增量，不受 UI 展示上限限制。
+                    setattr(
+                        checkpoint, key,
+                        str(getattr(checkpoint, key) or "") + text)
                 changed = True
+            if kind in (
+                "generation_result", "continuation_result",
+            ):
+                # 这些字段也可能直接来自事件，统一按 stream 回写。
+                if checkpoint is not None:
+                    checkpoint.continuation = int(
+                        stream.get("continuation") or 0)
+                    checkpoint.continuation_tokens = int(
+                        stream.get("continuation_tokens") or 0)
+                    checkpoint.continuation_cost_ai = float(
+                        stream.get("continuation_cost_ai") or 0.0)
+                    checkpoint.total_cost_ai = float(
+                        stream.get("total_cost_ai") or 0.0)
+                    checkpoint.truncated = bool(
+                        stream.get("truncated"))
+                    checkpoint.finish_reason = str(
+                        stream.get("finish_reason") or "")
+                    checkpoint.overrun_reason = str(
+                        stream.get("overrun_reason") or "")
+            if checkpoint is not None and call_id:
+                self._sync_checkpoint_call_id(checkpoint, call_id)
+                if call_id not in stream["call_ids"]:
+                    stream["call_ids"].append(call_id)
+                stream["call_id"] = call_id
             if changed:
                 stream["seq"] = int(stream.get("seq") or 0) + 1
                 stream["updated_at"] = _now()
+                if checkpoint is not None:
+                    checkpoint.seq = int(stream.get("seq") or 0)
+                    checkpoint.last_event_type = kind
+        if checkpoint_id:
+            self._save_checkpoint_safely(
+                checkpoint_id,
+                force=kind not in ("reasoning_delta", "content_delta"))
 
     def front_stream_snapshot(self) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -2386,6 +2730,18 @@ class AIEOSController:
                 "content_truncated": bool(
                     stream.get("content_truncated")),
                 "continuation": int(stream.get("continuation") or 0),
+                "continuation_tokens": int(
+                    stream.get("continuation_tokens") or 0),
+                "continuation_cost_ai": float(
+                    stream.get("continuation_cost_ai") or 0.0),
+                "total_cost_ai": float(
+                    stream.get("total_cost_ai") or 0.0),
+                "truncated": bool(stream.get("truncated")),
+                "finish_reason": str(stream.get("finish_reason") or ""),
+                "overrun_reason": str(
+                    stream.get("overrun_reason") or ""),
+                "call_id": str(stream.get("call_id") or ""),
+                "checkpoint_id": str(stream.get("checkpoint_id") or ""),
                 "active": True,
                 "updated_at": str(stream.get("updated_at") or ""),
             }
@@ -2411,14 +2767,52 @@ class AIEOSController:
         self, stream: Dict[str, Any], delta: Mapping[str, Any],
     ) -> bool:
         kind = str(delta.get("type") or "")
+        call_id = str(delta.get("call_id") or "").strip()
+        if call_id:
+            stream["call_id"] = call_id
+            ids = stream.get("call_ids")
+            if not isinstance(ids, list):
+                ids = []
+                stream["call_ids"] = ids
+            if call_id not in ids:
+                ids.append(call_id)
         if kind == "reset":
             stream["reasoning"] = ""
             stream["content"] = ""
+            stream["checkpoint_reasoning"] = ""
+            stream["checkpoint_content"] = ""
             stream["reasoning_truncated"] = False
             stream["content_truncated"] = False
             stream["continuation"] = 0
+            stream["continuation_tokens"] = 0
+            stream["continuation_cost_ai"] = 0.0
+            stream["total_cost_ai"] = 0.0
+            stream["truncated"] = False
+            stream["finish_reason"] = ""
+            stream["overrun_reason"] = ""
             stream["tool_calls"] = []
             stream["status"] = "thinking"
+            return True
+        if kind == "resume_seed":
+            seed_content = str(delta.get("content") or "")
+            seed_reasoning = str(delta.get("reasoning") or "")
+            stream["content"] = seed_content[:FRONT_STREAM_TEXT_LIMIT]
+            stream["reasoning"] = seed_reasoning[:FRONT_STREAM_TEXT_LIMIT]
+            stream["checkpoint_content"] = seed_content
+            stream["checkpoint_reasoning"] = seed_reasoning
+            stream["content_truncated"] = (
+                len(seed_content) > FRONT_STREAM_TEXT_LIMIT)
+            stream["reasoning_truncated"] = (
+                len(seed_reasoning) > FRONT_STREAM_TEXT_LIMIT)
+            stream["continuation"] = int(
+                delta.get("continuation") or 0)
+            stream["continuation_tokens"] = int(
+                delta.get("continuation_tokens") or 0)
+            stream["continuation_cost_ai"] = float(
+                delta.get("continuation_cost_ai") or 0.0)
+            stream["total_cost_ai"] = float(
+                delta.get("total_cost_ai") or 0.0)
+            stream["status"] = "continuing"
             return True
         if kind == "continuation":
             try:
@@ -2427,6 +2821,14 @@ class AIEOSController:
                 count = 0
             stream["continuation"] = max(
                 int(stream.get("continuation") or 0), count)
+            for field_name in (
+                "continuation_tokens", "continuation_cost_ai",
+                "max_continuations", "max_continuation_tokens",
+                "max_continuation_cost_ai", "max_output_tokens",
+            ):
+                if field_name in delta:
+                    stream[field_name] = delta.get(field_name) or (
+                        0.0 if "cost" in field_name else 0)
             stream["status"] = "continuing"
             return True
         if kind in ("reasoning_delta", "content_delta"):
@@ -2437,6 +2839,64 @@ class AIEOSController:
                 "reasoning" if kind == "reasoning_delta" else "content")
             self._stream_store_text(
                 stream, key, text, FRONT_STREAM_TEXT_LIMIT)
+            full_key = f"checkpoint_{key}"
+            stream[full_key] = str(stream.get(full_key) or "") + text
+            return True
+        if kind in ("continuation_result", "generation_result"):
+            for field_name in (
+                "continuation", "continuation_tokens",
+                "continuation_cost_ai", "total_cost_ai",
+                "max_continuations", "max_continuation_tokens",
+                "max_continuation_cost_ai", "max_output_tokens",
+            ):
+                if field_name in delta:
+                    value = delta.get(field_name) or 0
+                    stream[field_name] = value
+            if "truncated" in delta:
+                stream["truncated"] = bool(delta.get("truncated"))
+            if "finish_reason" in delta:
+                stream["finish_reason"] = str(
+                    delta.get("finish_reason") or "")
+            if "overrun_reason" in delta:
+                stream["overrun_reason"] = str(
+                    delta.get("overrun_reason") or "")
+            if kind == "continuation_result":
+                stream["status"] = "continuing"
+            return True
+        if kind == "truncated":
+            try:
+                attempt = int(delta.get("attempt") or 0)
+            except (TypeError, ValueError):
+                attempt = 0
+            stream["continuation"] = max(
+                int(stream.get("continuation") or 0), attempt)
+            if "continuation_tokens" in delta:
+                stream["continuation_tokens"] = int(
+                    delta.get("continuation_tokens") or 0)
+            if "continuation_cost_ai" in delta:
+                stream["continuation_cost_ai"] = float(
+                    delta.get("continuation_cost_ai") or 0.0)
+            if "continuation_budget" in delta:
+                stream["max_continuation_tokens"] = int(
+                    delta.get("continuation_budget") or 0)
+            for field_name in (
+                "max_continuations", "max_continuation_cost_ai",
+                "max_output_tokens",
+            ):
+                if field_name in delta:
+                    value = delta.get(field_name) or 0
+                    stream[field_name] = value
+            stream["overrun_reason"] = str(
+                delta.get("overrun_reason") or "")
+            stream["truncated"] = True
+            stream["finish_reason"] = str(
+                delta.get("finish_reason") or "")
+            stream["status"] = "continuing"
+            return True
+        if kind == "stream_interrupted":
+            stream["status"] = "continuing"
+            return True
+        if kind == "checkpoint_flush":
             return True
         if kind == "status":
             status = str(delta.get("status") or "")
@@ -2525,11 +2985,15 @@ class AIEOSController:
         key = str(stream_id or "").strip()
         aid = str(agent_id or "").strip()
         tid = str(task_id or "").strip()
+        stream_kind = str(kind or "work")
+
+        checkpoint_id = self._agent_checkpoint_id(key)
 
         def callback(delta: Any) -> None:
             if not isinstance(delta, Mapping):
                 return
-            if str(delta.get("type") or "") == "stream_end":
+            kind = str(delta.get("type") or "")
+            if kind == "stream_end":
                 self._agent_stream_stop(key)
                 return
             with self._lock:
@@ -2537,19 +3001,34 @@ class AIEOSController:
                 if stream is None:
                     stream = {
                         "stream_id": key,
+                        "checkpoint_id": checkpoint_id,
                         "agent_id": aid,
                         "agent_name": (
                             self._agent_name(aid) if aid else ""),
                         "task_id": tid,
-                        "kind": str(kind or "work"),
+                        "kind": stream_kind,
                         "title": str(title or ""),
                         "status": "thinking",
                         "seq": 0,
                         "reasoning": "",
                         "content": "",
+                        "checkpoint_reasoning": "",
+                        "checkpoint_content": "",
                         "reasoning_truncated": False,
                         "content_truncated": False,
                         "continuation": 0,
+                        "continuation_tokens": 0,
+                        "continuation_cost_ai": 0.0,
+                        "total_cost_ai": 0.0,
+                        "max_continuations": 0,
+                        "max_continuation_tokens": 0,
+                        "max_continuation_cost_ai": 0.0,
+                        "max_output_tokens": 0,
+                        "truncated": False,
+                        "finish_reason": "",
+                        "overrun_reason": "",
+                        "call_id": "",
+                        "call_ids": [],
                         "tool_calls": [],
                         "updated_at": _now(),
                     }
@@ -2557,6 +3036,65 @@ class AIEOSController:
                 if self._apply_agent_stream_delta(stream, delta):
                     stream["seq"] = int(stream.get("seq") or 0) + 1
                     stream["updated_at"] = _now()
+                    checkpoint = self.stream_checkpoints.get_or_create(
+                        checkpoint_id,
+                        stream_id=key,
+                        agent_id=aid,
+                        agent_name=str(stream.get("agent_name") or ""),
+                        task_id=tid,
+                        kind=str(stream.get("kind") or "work"),
+                        title=str(stream.get("title") or ""),
+                    )
+                    checkpoint.agent_name = str(
+                        stream.get("agent_name") or "")
+                    checkpoint.status = "active"
+                    checkpoint.reasoning = str(
+                        stream.get("checkpoint_reasoning") or "")
+                    checkpoint.content = str(
+                        stream.get("checkpoint_content") or "")
+                    checkpoint.tool_calls = [
+                        dict(item)
+                        for item in (stream.get("tool_calls") or [])
+                        if isinstance(item, Mapping)
+                    ]
+                    checkpoint.continuation = int(
+                        stream.get("continuation") or 0)
+                    checkpoint.continuation_tokens = int(
+                        stream.get("continuation_tokens") or 0)
+                    checkpoint.continuation_cost_ai = float(
+                        stream.get("continuation_cost_ai") or 0.0)
+                    checkpoint.total_cost_ai = float(
+                        stream.get("total_cost_ai") or 0.0)
+                    checkpoint.max_continuations = int(
+                        stream.get("max_continuations") or 0)
+                    checkpoint.max_continuation_tokens = int(
+                        stream.get("max_continuation_tokens") or 0)
+                    checkpoint.max_continuation_cost_ai = float(
+                        stream.get("max_continuation_cost_ai") or 0.0)
+                    if stream.get("max_output_tokens"):
+                        checkpoint.max_output_tokens = int(
+                            stream.get("max_output_tokens") or 0)
+                    checkpoint.truncated = bool(
+                        stream.get("truncated"))
+                    checkpoint.finish_reason = str(
+                        stream.get("finish_reason") or "")
+                    checkpoint.overrun_reason = str(
+                        stream.get("overrun_reason") or "")
+                    call_id = str(stream.get("call_id") or "").strip()
+                    if call_id:
+                        self._sync_checkpoint_call_id(
+                            checkpoint, call_id)
+                    checkpoint.seq = int(stream.get("seq") or 0)
+                    checkpoint.last_event_type = kind
+                    checkpoint.resumable = bool(
+                        checkpoint.content.strip()
+                        or checkpoint.reasoning.strip()
+                        or checkpoint.continuation > 0)
+                    self._save_checkpoint_safely(
+                        checkpoint_id,
+                        force=kind not in (
+                            "reasoning_delta", "content_delta",
+                            "tool_call_delta"))
 
         return callback
 
@@ -2572,8 +3110,18 @@ class AIEOSController:
         )
 
     def _agent_stream_stop(self, stream_id: str) -> None:
+        key = str(stream_id or "")
         with self._lock:
-            self._agent_streams.pop(str(stream_id or ""), None)
+            stream = self._agent_streams.pop(key, None)
+            checkpoint_id = self._agent_checkpoint_id(key)
+        checkpoint = self.stream_checkpoints.load(checkpoint_id)
+        if checkpoint is not None:
+            checkpoint.status = "completed"
+            checkpoint.resumable = False
+            checkpoint.completed_at = _now()
+            checkpoint.last_event_type = "stream_end"
+            self._save_checkpoint_safely(checkpoint_id, force=True)
+        _ = stream
 
     def agent_streams_snapshot(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -2599,6 +3147,20 @@ class AIEOSController:
                     "content_truncated": bool(
                         stream.get("content_truncated")),
                     "continuation": int(stream.get("continuation") or 0),
+                    "continuation_tokens": int(
+                        stream.get("continuation_tokens") or 0),
+                    "continuation_cost_ai": float(
+                        stream.get("continuation_cost_ai") or 0.0),
+                    "total_cost_ai": float(
+                        stream.get("total_cost_ai") or 0.0),
+                    "truncated": bool(stream.get("truncated")),
+                    "finish_reason": str(
+                        stream.get("finish_reason") or ""),
+                    "overrun_reason": str(
+                        stream.get("overrun_reason") or ""),
+                    "call_id": str(stream.get("call_id") or ""),
+                    "checkpoint_id": str(
+                        stream.get("checkpoint_id") or ""),
                     "tool_calls": tools,
                     "updated_at": str(stream.get("updated_at") or ""),
                 })
@@ -2612,6 +3174,52 @@ class AIEOSController:
             item for item in self.agent_streams_snapshot()
             if item.get("task_id") == key
         ]
+
+    # ------------------------------------------------------------
+    # 持久化流检查点（按 call_id / checkpoint_id 查询）
+    # ------------------------------------------------------------
+    def stream_checkpoint_for_call(
+        self, call_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        item = self.stream_checkpoints.find_by_call_id(
+            str(call_id or ""))
+        return item.public_dict() if item is not None else None
+
+    def stream_checkpoints_snapshot(
+        self, *, limit: int = 20, clip: int = 0,
+        status: Optional[str] = None,
+        resumable: Optional[bool] = None,
+    ) -> List[Dict[str, Any]]:
+        try:
+            items = self.stream_checkpoints.list_checkpoints(
+                status=status, resumable=resumable)
+        except Exception:                                     # noqa: BLE001
+            return []
+        items = sorted(
+            items,
+            key=lambda item: (item.updated_at, item.checkpoint_id),
+            reverse=True)
+        max_items = max(0, int(limit or 0))
+        if max_items:
+            items = items[:max_items]
+        result: List[Dict[str, Any]] = []
+        for item in items:
+            data = item.public_dict()
+            if clip and int(clip) > 0:
+                for key in ("content", "reasoning"):
+                    value = str(data.get(key) or "")
+                    if len(value) > int(clip):
+                        data[key] = value[:int(clip)] + "…"
+                        data[f"{key}_chars"] = len(value)
+            result.append(data)
+        return result
+
+    def resumable_stream_checkpoints(self) -> List[Dict[str, Any]]:
+        return self.stream_checkpoints_snapshot(
+            limit=50, clip=0, resumable=True)
+
+    def cleanup_stream_checkpoints(self, *, keep_completed: int = 200) -> int:
+        return self.stream_checkpoints.prune(keep_completed=keep_completed)
 
     def _max_output_tokens_for_agent(self, agent_id: str) -> int:
         """当前 Agent 模型 profile 的单次有效输出上限。"""
@@ -2633,8 +3241,40 @@ class AIEOSController:
         max_output = self._max_output_tokens_for_agent(agent_id)
         return max_output * 2 if max_output > 0 else 0
 
+    def _consumable_front_checkpoint(
+        self, job: Any,
+    ) -> Optional[Dict[str, Any]]:
+        """找到进程重启前遗留、且与当前输入匹配的可续写 Front 检查点。"""
+        human_text = str(getattr(job, "human_text", "") or "").strip()
+        if not human_text:
+            return None
+        try:
+            items = self.stream_checkpoints.list_checkpoints(
+                status="interrupted", resumable=True)
+        except Exception:                                     # noqa: BLE001
+            return None
+        for item in reversed(items):
+            if item.kind != "front":
+                continue
+            metadata = item.metadata if isinstance(item.metadata, Mapping) else {}
+            if str(metadata.get("human_text") or "").strip() != human_text:
+                continue
+            data = item.to_dict()
+            # 立即标记已消费，避免后续同文本提交无限重放旧检查点。
+            item.status = "resumed"
+            item.resumable = False
+            item.metadata = {
+                **dict(metadata),
+                "resumed_by_job": str(getattr(job, "job_id", "") or ""),
+            }
+            self._save_checkpoint_safely(item.checkpoint_id, force=True)
+            return data
+        return None
+
     def _front_runtime(
         self, project_root: str = "",
+        checkpoint_id: str = "",
+        resume_checkpoint: Optional[Mapping[str, Any]] = None,
     ) -> Optional[FrontAgentRuntime]:
         agent = self._agent(self.front_agent)
         if agent is None or not getattr(agent, "has_brain", False):
@@ -2757,6 +3397,10 @@ class AIEOSController:
             think_messages=_front_think_messages,
             stream_callback=self._front_stream_delta,
             last_response_fn=lambda: getattr(agent, "last_response", None),
+            last_usage_fn=lambda: getattr(agent, "last_usage", None),
+            checkpoint_store=self.stream_checkpoints,
+            checkpoint_id=str(checkpoint_id or ""),
+            resume_checkpoint=resume_checkpoint,
             think_retries=2,
             front_mode=self.front_mode,
             timezone=self.timezone,
@@ -6073,6 +6717,8 @@ class AIEOSController:
                 "activity_unread": int(activity_unread),
                 "front_stream": self.front_stream_snapshot(),
                 "agent_streams": self.agent_streams_snapshot(),
+                "stream_checkpoints": self.stream_checkpoints_snapshot(
+                    limit=10, clip=500),
                 "running_jobs": sum(
                     1 for job in self._jobs.values()
                     if job.status in (
@@ -7873,7 +8519,10 @@ class AIEOSController:
     def _run_front_wakeup(self, job: WorkJob) -> WakeupResult:
         prompt_log.bind_job(job.job_id)
         try:
-            front = self._front_runtime("")
+            front = self._front_runtime(
+                "",
+                self._front_checkpoint_id(job.job_id),
+            )
             if front is None:
                 self._fail(job, "Front Agent 没有可用的 Brain")
                 return WakeupResult(
@@ -7884,12 +8533,15 @@ class AIEOSController:
             with self._front_lock:
                 started = time.perf_counter()
                 self._front_stream_start(job.job_id)
+                front_completed = False
+                front_error = ""
                 try:
                     try:
                         turn = self._front_turn(
                             front, job, active, completed,
                             wakeup=job.wakeup_event)
                     except FrontUnavailableError as exc:
+                        front_error = str(exc)
                         job.front_ms = max(0, int(
                             (time.perf_counter() - started) * 1000))
                         self._fail(job, str(exc))
@@ -7897,12 +8549,15 @@ class AIEOSController:
                             outcome="failed", summary=str(exc),
                             job_id=job.job_id,
                             detail={"error": str(exc), "calls": []})
+                    front_completed = True
                     job.front_ms = max(0, int(
                         (time.perf_counter() - started) * 1000))
                     job.front_thinking = self._thinking_for(
                         self.front_agent, "decision")
                 finally:
-                    self._front_stream_stop(job.job_id)
+                    self._front_stream_stop(
+                        job.job_id, completed=front_completed,
+                        error=front_error)
             calls = self._wakeup_calls(turn)
             decisions = list(turn.decisions or [])
             if not decisions:

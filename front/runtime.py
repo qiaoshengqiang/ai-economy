@@ -21,7 +21,7 @@ Front 可以对话、使用自己的私有空间 / 草稿，并输出 Decision /
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 from core.identity import format_agent_identity, format_agent_label
 from core.timezones import DEFAULT_TIMEZONE, normalize_timezone, render_now
@@ -111,6 +111,9 @@ FRONT_MAX_CONTINUATIONS = 40
 #: 生产 Controller 会按当前模型 effective max_output_tokens × 2 传入。
 FRONT_MAX_CONTINUATION_TOKENS = 16384
 
+#: 单次生成链的续写成本上限（AIC）；0 = 不额外限制。
+FRONT_MAX_CONTINUATION_COST_AI = 5.0
+
 #: 续写时追加给模型的 user 消息（只在 finish_reason=length 时出现）。
 FRONT_CONTINUE_PROMPT = (
     "你上一轮的输出因 token 上限被截断。"
@@ -160,8 +163,13 @@ class FrontAgentRuntime:
         stream_callback: Optional[
             Callable[[Dict[str, Any]], None]] = None,
         last_response_fn: Optional[Callable[[], Any]] = None,
+        last_usage_fn: Optional[Callable[[], Any]] = None,
+        checkpoint_store: Optional[Any] = None,
+        checkpoint_id: str = "",
+        resume_checkpoint: Optional[Mapping[str, Any]] = None,
         max_continuations: int = FRONT_MAX_CONTINUATIONS,
         max_continuation_tokens: int = FRONT_MAX_CONTINUATION_TOKENS,
+        max_continuation_cost_ai: float = FRONT_MAX_CONTINUATION_COST_AI,
         max_steps: int = 12,
         think_retries: int = 1,
         front_mode: str = "autonomous",
@@ -178,13 +186,29 @@ class FrontAgentRuntime:
         self._stream_callback = stream_callback
         #: 最近一次 LLMResponse 读取器（判断 finish_reason）。
         self._last_response_fn = last_response_fn
+        #: 最近一次调用的进程内 usage 读取器（取续写成本 cost_ai）。
+        self._last_usage_fn = last_usage_fn
+        #: 持久化流检查点（可选）。
+        self.checkpoint_store = checkpoint_store
+        self.checkpoint_id = str(checkpoint_id or "")
+        #: 进程重启后由 Controller 注入的待续写检查点。
+        self.resume_checkpoint: Optional[Dict[str, Any]] = (
+            dict(resume_checkpoint)
+            if isinstance(resume_checkpoint, Mapping) else None)
         self.max_continuations = max(0, int(max_continuations))
         self.max_continuation_tokens = max(
             0, int(max_continuation_tokens))
+        self.max_continuation_cost_ai = max(
+            0.0, float(max_continuation_cost_ai or 0.0))
         #: 最近一次 think 触发的自动续写次数（观测用）。
         self.last_continuations = 0
+        self.last_continuation_tokens = 0
+        self.last_continuation_cost_ai = 0.0
+        self.last_total_cost_ai = 0.0
         #: 最近一次 think 返回时是否仍处于截断状态（续写预算耗尽）。
         self.last_truncated = False
+        self.last_finish_reason = ""
+        self.last_overrun_reason = ""
         #: 只读 inspect 能力：task_id → 事实（dict/str）。None = 不可用。
         self._inspect_fn = inspect_fn
         #: Front 可见的 Worker 角色目录（id/name/description）。
@@ -283,7 +307,12 @@ class FrontAgentRuntime:
         self.last_raw_output = ""
         self.last_attempts = []
         self.last_continuations = 0
+        self.last_continuation_tokens = 0
+        self.last_continuation_cost_ai = 0.0
+        self.last_total_cost_ai = 0.0
         self.last_truncated = False
+        self.last_finish_reason = ""
+        self.last_overrun_reason = ""
         for _step in range(self.max_steps):
             prompt = self._prompt(
                 human_text, active, completed, conversation=history,
@@ -527,18 +556,84 @@ class FrontAgentRuntime:
         except Exception:                                     # noqa: BLE001
             pass
 
-    def _last_response_truncated(self) -> bool:
+    def _last_response_finish_reason(self) -> str:
         if not callable(self._last_response_fn):
-            return False
+            return ""
         try:
             response = self._last_response_fn()
         except Exception:                                     # noqa: BLE001
-            return False
+            return ""
         if response is None:
-            return False
-        reason = str(
+            return ""
+        return str(
             getattr(response, "finish_reason", "") or "").strip().lower()
-        return reason == "length"
+
+    def _last_response_truncated(self) -> bool:
+        return self._last_response_finish_reason() == "length"
+
+    def _last_usage_cost_ai(self) -> float:
+        if not callable(self._last_usage_fn):
+            return 0.0
+        try:
+            usage = self._last_usage_fn()
+        except Exception:                                     # noqa: BLE001
+            return 0.0
+        if not isinstance(usage, Mapping):
+            return 0.0
+        try:
+            return max(0.0, float(usage.get("cost_ai") or 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _load_resume_state(self) -> Optional[Dict[str, Any]]:
+        """从持久化检查点读取可续写的半截状态。"""
+        if self.checkpoint_store is None or not self.checkpoint_id:
+            return None
+        try:
+            checkpoint = self.checkpoint_store.load(self.checkpoint_id)
+        except Exception:                                     # noqa: BLE001
+            return None
+        if checkpoint is None:
+            return None
+        data = (
+            checkpoint.to_dict()
+            if hasattr(checkpoint, "to_dict") else None)
+        if not isinstance(data, Mapping):
+            return None
+        if not str(data.get("content") or "").strip():
+            return None
+        return dict(data)
+
+    def _checkpoint_update(self, **fields: Any) -> None:
+        """更新持久化检查点的审计/续写字段（content 等由调用方明确给出）。"""
+        if self.checkpoint_store is None or not self.checkpoint_id:
+            return
+        try:
+            if hasattr(self.checkpoint_store, "get_or_create"):
+                checkpoint = self.checkpoint_store.get_or_create(
+                    self.checkpoint_id,
+                    stream_id=self.checkpoint_id,
+                    kind="front",
+                )
+                allowed = set(type(checkpoint).__dataclass_fields__)
+                for name, value in fields.items():
+                    if name in allowed and name not in (
+                            "checkpoint_id", "created_at"):
+                        setattr(checkpoint, name, value)
+                self.checkpoint_store.save(checkpoint)
+            else:
+                self.checkpoint_store.update(
+                    self.checkpoint_id, **fields)
+        except Exception:                                     # noqa: BLE001
+            pass
+
+    def _checkpoint_budget_fields(self) -> Dict[str, Any]:
+        return {
+            "max_continuations": int(self.max_continuations),
+            "max_continuation_tokens": int(self.max_continuation_tokens),
+            "max_continuation_cost_ai": float(
+                self.max_continuation_cost_ai),
+        }
 
     @staticmethod
     def _content_with_images(
@@ -600,20 +695,63 @@ class FrontAgentRuntime:
     def _continue_truncated(
         self, prompt: str, accumulated: str,
         images: Optional[List[Dict[str, Any]]] = None,
+        *,
+        initial_continuations: int = 0,
+        initial_tokens: int = 0,
+        initial_cost_ai: float = 0.0,
+        initial_total_cost_ai: float = 0.0,
+        force_first: bool = False,
     ) -> str:
         """finish_reason=length 时把已输出部分回喂给模型继续生成。"""
-        continuations = 0
-        continuation_tokens = 0
+        continuations = max(0, int(initial_continuations))
+        continuation_tokens = max(0, int(initial_tokens))
+        continuation_cost_ai = max(0.0, float(initial_cost_ai))
+        total_cost_ai = max(0.0, float(initial_total_cost_ai))
+        resume_mode = bool(force_first)
+        entry_truncated = self._last_response_truncated()
+        did_continue = False
         empty_streak = 0
         max_empty_streak = max(0, self.think_retries) + 1
+        overrun_reason = ""
+        self.last_continuations = continuations
+        self.last_continuation_tokens = continuation_tokens
+        self.last_continuation_cost_ai = continuation_cost_ai
+        self.last_total_cost_ai = total_cost_ai
+        self._checkpoint_update(
+            content=accumulated,
+            status="active",
+            resumable=bool(accumulated.strip()),
+            continuation=continuations,
+            continuation_tokens=continuation_tokens,
+            continuation_cost_ai=continuation_cost_ai,
+            total_cost_ai=total_cost_ai,
+            overrun_reason="",
+            **self._checkpoint_budget_fields(),
+        )
         while (
             continuations < self.max_continuations
-            and continuation_tokens < self.max_continuation_tokens
-            and self._last_response_truncated()
+            and (
+                self.max_continuation_tokens <= 0
+                or continuation_tokens < self.max_continuation_tokens)
+            and (
+                self.max_continuation_cost_ai <= 0
+                or continuation_cost_ai < self.max_continuation_cost_ai)
+            and (force_first or self._last_response_truncated())
         ):
+            force_first = False
+            did_continue = True
             continuations += 1
             self._emit_stream({
-                "type": "continuation", "count": continuations})
+                "type": "continuation",
+                "count": continuations,
+                "continuation": continuations,
+                "continuation_tokens": continuation_tokens,
+                "continuation_cost_ai": continuation_cost_ai,
+                "max_continuations": self.max_continuations,
+                "max_continuation_tokens": self.max_continuation_tokens,
+                "max_continuation_cost_ai": (
+                    self.max_continuation_cost_ai),
+            })
             if self._think_messages is not None:
                 messages = self._continuation_messages(
                     prompt, accumulated, images)
@@ -629,24 +767,146 @@ class FrontAgentRuntime:
                         self._image_think(combined, list(images)) or "")
                 else:
                     addition = str(self._think(combined) or "")
+            output_tokens = self._last_response_output_tokens(addition)
+            cost_ai = self._last_usage_cost_ai()
+            continuation_tokens += output_tokens
+            continuation_cost_ai += cost_ai
+            total_cost_ai += cost_ai
             self.last_continuations = continuations
-            continuation_tokens += self._last_response_output_tokens(
-                addition)
+            self.last_continuation_tokens = continuation_tokens
+            self.last_continuation_cost_ai = continuation_cost_ai
+            self.last_total_cost_ai = total_cost_ai
+            self.last_finish_reason = self._last_response_finish_reason()
+            self._emit_stream({
+                "type": "continuation_result",
+                "continuation": continuations,
+                "continuation_tokens": continuation_tokens,
+                "continuation_cost_ai": continuation_cost_ai,
+                "total_cost_ai": total_cost_ai,
+                "output_tokens": output_tokens,
+                "cost_ai": cost_ai,
+                "truncated": self._last_response_truncated(),
+                "finish_reason": self.last_finish_reason,
+                "max_continuations": self.max_continuations,
+                "max_continuation_tokens": self.max_continuation_tokens,
+                "max_continuation_cost_ai": (
+                    self.max_continuation_cost_ai),
+            })
+            self._checkpoint_update(
+                continuation=continuations,
+                continuation_tokens=continuation_tokens,
+                continuation_cost_ai=continuation_cost_ai,
+                total_cost_ai=total_cost_ai,
+                finish_reason=self.last_finish_reason,
+                truncated=bool(self._last_response_truncated()),
+                **self._checkpoint_budget_fields(),
+            )
             if not addition.strip():
                 # 推理模型在极小预算下可能只输出 reasoning、没有正文。
                 # 允许连续空响应重试若干次，超过后停止避免空转。
                 empty_streak += 1
                 if empty_streak > max_empty_streak:
+                    overrun_reason = "empty_output"
                     break
                 continue
             empty_streak = 0
             merged = _merge_continuation(accumulated, addition)
             if merged == accumulated:
                 # 模型重复上一段、没有产生新内容：停止，避免空转。
+                overrun_reason = "duplicate_output"
                 break
             accumulated = merged
-        self.last_truncated = self._last_response_truncated()
+            self._checkpoint_update(content=accumulated)
+        if did_continue:
+            self.last_truncated = self._last_response_truncated()
+        else:
+            self.last_truncated = bool(entry_truncated or resume_mode)
+        if self.last_truncated and not overrun_reason:
+            if continuations >= self.max_continuations:
+                overrun_reason = "max_continuations"
+            elif (self.max_continuation_tokens > 0
+                  and continuation_tokens >= self.max_continuation_tokens):
+                overrun_reason = "token_budget"
+            elif (self.max_continuation_cost_ai > 0
+                  and continuation_cost_ai >= self.max_continuation_cost_ai):
+                overrun_reason = "cost_cap"
+            else:
+                overrun_reason = "truncated"
+        self.last_overrun_reason = overrun_reason
+        self._checkpoint_update(
+            content=accumulated,
+            continuation=continuations,
+            continuation_tokens=continuation_tokens,
+            continuation_cost_ai=continuation_cost_ai,
+            total_cost_ai=total_cost_ai,
+            truncated=bool(self.last_truncated),
+            finish_reason=self.last_finish_reason,
+            overrun_reason=overrun_reason,
+            resumable=bool(accumulated.strip()),
+            **self._checkpoint_budget_fields(),
+        )
         return accumulated
+
+    def _emit_generation_result(self) -> None:
+        self._emit_stream({
+            "type": "generation_result",
+            "truncated": bool(self.last_truncated),
+            "finish_reason": str(self.last_finish_reason or ""),
+            "overrun_reason": str(self.last_overrun_reason or ""),
+            "continuation": int(self.last_continuations or 0),
+            "continuation_tokens": int(
+                self.last_continuation_tokens or 0),
+            "continuation_cost_ai": float(
+                self.last_continuation_cost_ai or 0.0),
+            "total_cost_ai": float(self.last_total_cost_ai or 0.0),
+            "max_continuations": int(self.max_continuations),
+            "max_continuation_tokens": int(self.max_continuation_tokens),
+            "max_continuation_cost_ai": float(
+                self.max_continuation_cost_ai),
+        })
+
+    def _resume_from_state(
+        self, data: Mapping[str, Any], fallback_prompt: str,
+        images: Optional[List[Dict[str, Any]]],
+    ) -> str:
+        partial = str(data.get("content") or "")
+        prompt = str(data.get("prompt") or fallback_prompt or "")
+        continuations = int(data.get("continuation") or 0)
+        tokens = int(data.get("continuation_tokens") or 0)
+        cost_ai = float(data.get("continuation_cost_ai") or 0.0)
+        total_cost_ai = float(
+            data.get("total_cost_ai") or cost_ai or 0.0)
+        self._emit_stream({
+            "type": "resume_seed",
+            "prompt": prompt,
+            "content": partial,
+            "reasoning": str(data.get("reasoning") or ""),
+            "continuation": continuations,
+            "continuation_tokens": tokens,
+            "continuation_cost_ai": cost_ai,
+            "total_cost_ai": total_cost_ai,
+            "max_continuations": self.max_continuations,
+            "max_continuation_tokens": self.max_continuation_tokens,
+            "max_continuation_cost_ai": self.max_continuation_cost_ai,
+        })
+        raw = self._continue_truncated(
+            prompt, partial, images,
+            initial_continuations=continuations,
+            initial_tokens=tokens,
+            initial_cost_ai=cost_ai,
+            initial_total_cost_ai=total_cost_ai,
+            force_first=True,
+        )
+        self.last_truncated = self._last_response_truncated()
+        self.last_finish_reason = self._last_response_finish_reason()
+        self._checkpoint_update(
+            content=str(raw or ""),
+            prompt=prompt,
+            status="active",
+            resumable=bool(str(raw or "").strip()),
+        )
+        self._emit_generation_result()
+        return str(raw or "")
 
     def _think_with_retry(
         self, prompt: str,
@@ -656,33 +916,115 @@ class FrontAgentRuntime:
 
         返回非空文本但 finish_reason=length 时，自动把半截输出回喂给
         模型续写（受 FRONT_MAX_CONTINUATIONS / FRONT_MAX_CONTINUATION_TOKENS
-        约束），再返回拼接结果。
+        / FRONT_MAX_CONTINUATION_COST_AI 约束），再返回拼接结果。
+        网络中断时会从持久化检查点的半截内容继续。
         """
         attempts = self.think_retries + 1
         last: Optional[Exception] = None
         saw_empty = False
+        pending_resume: Optional[Dict[str, Any]] = None
+        if (
+            isinstance(self.resume_checkpoint, Mapping)
+            and str(self.resume_checkpoint.get("content") or "").strip()
+        ):
+            pending_resume = dict(self.resume_checkpoint)
+        self.resume_checkpoint = None
         empty_prompt = (
             prompt
             + "\n\n上一次没有输出任何内容。请基于上面的对话和动作结果，"
               "直接输出下一步：继续一个动作，或给出最终 JSON 决定。")
         for _ in range(attempts):
             current = empty_prompt if saw_empty else prompt
+            if pending_resume is not None:
+                state = pending_resume
+                pending_resume = None
+                try:
+                    raw = self._resume_from_state(state, current, images)
+                    if str(raw or "").strip():
+                        return str(raw)
+                except Exception as exc:                      # noqa: BLE001
+                    last = exc
+                    self._emit_stream({"type": "checkpoint_flush"})
+                    pending_resume = self._load_resume_state()
+                    continue
             self.last_continuations = 0
+            self.last_continuation_tokens = 0
+            self.last_continuation_cost_ai = 0.0
+            self.last_total_cost_ai = 0.0
             self.last_truncated = False
-            self._emit_stream({"type": "reset"})
+            self.last_finish_reason = ""
+            self.last_overrun_reason = ""
+            self._checkpoint_update(
+                prompt=current,
+                content="",
+                reasoning="",
+                status="active",
+                resumable=False,
+                continuation=0,
+                continuation_tokens=0,
+                continuation_cost_ai=0.0,
+                total_cost_ai=0.0,
+                truncated=False,
+                finish_reason="",
+                overrun_reason="",
+                error="",
+                **self._checkpoint_budget_fields(),
+            )
+            self._emit_stream({
+                "type": "reset",
+                "prompt": current,
+                "max_continuations": self.max_continuations,
+                "max_continuation_tokens": self.max_continuation_tokens,
+                "max_continuation_cost_ai": (
+                    self.max_continuation_cost_ai),
+            })
             try:
                 raw = self._call_think(current, images)
                 if str(raw or "").strip():
+                    initial_cost = self._last_usage_cost_ai()
+                    total_cost = initial_cost
+                    self.last_total_cost_ai = total_cost
                     if self._last_response_truncated():
                         raw = self._continue_truncated(
-                            current, str(raw), images)
+                            current, str(raw), images,
+                            initial_total_cost_ai=total_cost)
+                    else:
+                        self._checkpoint_update(content=str(raw or ""))
                     self.last_truncated = self._last_response_truncated()
+                    self.last_finish_reason = (
+                        self._last_response_finish_reason())
+                    self._checkpoint_update(
+                        content=str(raw or ""),
+                        truncated=bool(self.last_truncated),
+                        finish_reason=self.last_finish_reason,
+                        overrun_reason=self.last_overrun_reason,
+                        total_cost_ai=self.last_total_cost_ai,
+                        resumable=bool(str(raw or "").strip()),
+                        **self._checkpoint_budget_fields(),
+                    )
+                    self._emit_generation_result()
                     if str(raw or "").strip():
                         return str(raw)
             except Exception as exc:                          # noqa: BLE001
                 last = exc
+                partial_state = self._load_resume_state()
+                resumable = bool(
+                    partial_state
+                    and str(partial_state.get("content") or "").strip())
+                self._checkpoint_update(
+                    status="interrupted",
+                    resumable=resumable,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                self._emit_stream({"type": "checkpoint_flush"})
+                pending_resume = self._load_resume_state()
                 continue
             saw_empty = True
+        self._checkpoint_update(
+            status="interrupted",
+            resumable=bool(self._load_resume_state()),
+            error=(f"{type(last).__name__}: {last}" if last else ""),
+        )
         if saw_empty and last is None:
             # 空内容不是「输入无法解析」，而是上游没有返回最终文本。
             # 交给控制器按可重试的 Front 调用失败处理，不伪装成 clarify。

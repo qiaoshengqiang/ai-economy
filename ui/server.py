@@ -274,6 +274,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send_json(self.controller.state())
             return
+        if path.startswith("/api/stream-checkpoint/"):
+            call_id = path[len("/api/stream-checkpoint/"):].strip()
+            if not call_id or not re.fullmatch(r"[A-Za-z0-9_.:-]+", call_id):
+                self.send_error(400)
+                return
+            checkpoint = self.controller.stream_checkpoint_for_call(call_id)
+            if checkpoint is None:
+                self._send_json(
+                    {"ok": False, "error": "checkpoint not found"},
+                    status=404)
+                return
+            self._send_json({"ok": True, "checkpoint": checkpoint})
+            return
         if path == "/api/events":
             self._stream_events()
             return

@@ -162,6 +162,7 @@ class LLMCallRecorder:
         credential_ref: Optional[str] = None,
         credential_source: Optional[str] = None,
         credential_env: Optional[str] = None,
+        call_id: Optional[str] = None,
     ) -> str:
         """
         记录一次调用，返回 call_id。
@@ -175,7 +176,7 @@ class LLMCallRecorder:
             失败的调用可能也消耗了 token（比如输出被截断），
             而且失败率会影响 Agent 的声誉和它要不要换模型。
         """
-        call_id = new_call_id()
+        call_id = str(call_id or new_call_id())
         # 先算成本（纯函数，不碰 Strategy / Ledger）
         if response is not None:
             cost_ai, _cost_tokens, _cost_known = \
