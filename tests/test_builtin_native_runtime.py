@@ -764,3 +764,6 @@ def test_native_runtime_streams_model_callback_and_emits_end(tmp_path):
         callable(call.get("on_stream_delta"))
         for call in agent.calls
     )
+    agent.brain = SimpleNamespace(
+        settings=SimpleNamespace(max_output_tokens=65536, max_tokens=65536))
+    assert runner._max_output_tokens("agent_b") == 65536

@@ -353,6 +353,7 @@ class BuiltinNativeRuntime:
                 context_window=self._context_window(actor),
                 compact_remaining_percent=self.compact_remaining_percent,
                 stream_callback=self.stream_callback,
+                max_output_tokens=self._max_output_tokens(actor),
             )
             if current_round is not None:
                 self.task = self._reload_task() or self.task
@@ -686,6 +687,20 @@ class BuiltinNativeRuntime:
         except (TypeError, ValueError):
             value = 0
         return value if value > 0 else 600000
+
+    def _max_output_tokens(self, actor: str) -> int:
+        """当前 Agent 的单次有效输出上限（用于 ×2 续写预算）。"""
+        agent = self._agent(actor)
+        settings = getattr(getattr(agent, "brain", None), "settings", None)
+        for attr in ("max_output_tokens", "max_tokens"):
+            try:
+                value = int(getattr(settings, attr, None) or 0)
+            except (TypeError, ValueError):
+                value = 0
+            if value > 0:
+                # Provider 结构下限为 256：配置更小时实际单次上限是 256。
+                return max(value, 256)
+        return 0
 
     def _workspace_of(self, agent_id: str) -> Any:
         agent = self._agent(agent_id)

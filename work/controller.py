@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from llm import prompt_log
+from llm.openai_compatible import OpenAICompatibleProvider
 from llm.web_search import WebSearchClient, WebSearchError
 from core.alarm import WakeupEvent, WakeupResult
 from core.alarm_store import AlarmStore
@@ -2612,6 +2613,26 @@ class AIEOSController:
             if item.get("task_id") == key
         ]
 
+    def _max_output_tokens_for_agent(self, agent_id: str) -> int:
+        """当前 Agent 模型 profile 的单次有效输出上限。"""
+        agent = self._agent(str(agent_id or ""))
+        settings = getattr(getattr(agent, "brain", None), "settings", None)
+        floor = int(getattr(
+            OpenAICompatibleProvider, "MIN_COGNITIVE_BUDGET", 256))
+        for attr in ("max_output_tokens", "max_tokens"):
+            try:
+                value = int(getattr(settings, attr, None) or 0)
+            except (TypeError, ValueError):
+                value = 0
+            if value > 0:
+                # Provider 会把低于结构下限的请求抬到 MIN。
+                return max(value, floor)
+        return 0
+
+    def _continuation_token_budget(self, agent_id: str) -> int:
+        max_output = self._max_output_tokens_for_agent(agent_id)
+        return max_output * 2 if max_output > 0 else 0
+
     def _front_runtime(
         self, project_root: str = "",
     ) -> Optional[FrontAgentRuntime]:
@@ -2718,6 +2739,12 @@ class AIEOSController:
             return execute_front_actions(
                 dispatcher, actions, agent_id=self.front_agent)
 
+        continuation_kwargs: Dict[str, Any] = {}
+        continuation_budget = self._continuation_token_budget(
+            self.front_agent)
+        if continuation_budget > 0:
+            continuation_kwargs["max_continuation_tokens"] = (
+                continuation_budget)
         return FrontAgentRuntime(
             self.front_agent, _front_think,
             agent_name=self._agent_name(self.front_agent),
@@ -2732,7 +2759,8 @@ class AIEOSController:
             last_response_fn=lambda: getattr(agent, "last_response", None),
             think_retries=2,
             front_mode=self.front_mode,
-            timezone=self.timezone)
+            timezone=self.timezone,
+            **continuation_kwargs)
 
     def _pi_enabled(self, agent_id: str) -> bool:
         return str(agent_id or "") in self.pi_work_agents

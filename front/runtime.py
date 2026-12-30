@@ -107,8 +107,8 @@ _MEMORY_EXAMPLE = (
 #: 单次最大续写轮数。每轮都是一次真实的 LLM 调用，会照常计费。
 FRONT_MAX_CONTINUATIONS = 40
 
-#: 自动续写累计消耗的输出 token 预算上限。
-#: 防止在极高 max_output_tokens 或模型反复截断时无限续写。
+#: 自动续写累计消耗的输出 token 预算上限（模型配置未知时的兜底值）。
+#: 生产 Controller 会按当前模型 effective max_output_tokens × 2 传入。
 FRONT_MAX_CONTINUATION_TOKENS = 16384
 
 #: 续写时追加给模型的 user 消息（只在 finish_reason=length 时出现）。

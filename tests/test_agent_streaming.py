@@ -202,6 +202,43 @@ def test_tool_loop_continues_truncated_final_text_and_merges():
         "role": "user", "content": TRUNCATED_TEXT_CONTINUE_PROMPT}
 
 
+def test_tool_loop_continuation_budget_is_twice_max_output_tokens():
+    agent = _ScriptAgent([
+        _response("x", finish_reason="length", output_tokens=100),
+    ])
+    result = run_tool_loop(
+        agent=agent,
+        messages=[{"role": "user", "content": "做"}],
+        execute_tool=lambda name, args: {"ok": True},
+        max_turns=20,
+        max_output_tokens=100,
+    )
+
+    # 初始截断响应不占用续写预算；额外允许 100 × 2 = 200 output tokens。
+    # 每次续写输出 100：第 1 次 100 < 200，第 2 次 200 -> 停止。
+    assert result.stop_reason == "truncated"
+    assert len(agent.calls) == 3
+    assert result.final_text == "xxx"
+
+
+def test_tool_loop_initial_truncation_does_not_consume_budget():
+    agent = _ScriptAgent([
+        _response("a", finish_reason="length", output_tokens=500),
+        _response("b", finish_reason="stop", output_tokens=10),
+    ])
+    result = run_tool_loop(
+        agent=agent,
+        messages=[{"role": "user", "content": "做"}],
+        execute_tool=lambda name, args: {"ok": True},
+        max_turns=6,
+        max_output_tokens=100,
+    )
+
+    assert result.stop_reason == "final"
+    assert result.final_text == "ab"
+    assert len(agent.calls) == 2
+
+
 def test_tool_loop_empty_truncated_response_retries_with_prompt():
     agent = _ScriptAgent([
         _response("", finish_reason="length", output_tokens=100),
@@ -338,6 +375,48 @@ def test_controller_agent_stream_snapshot_reset_tools_and_task_detail(
 
         callback({"type": "stream_end"})
         assert controller.agent_streams_snapshot() == []
+    finally:
+        controller.close()
+
+
+def test_controller_continuation_budget_uses_max_output_tokens_times_two():
+    from work.controller import AIEOSController
+
+    agent = SimpleNamespace(
+        has_brain=True,
+        brain=SimpleNamespace(settings=SimpleNamespace(
+            max_output_tokens=65536, max_tokens=65536)),
+    )
+    runtime = SimpleNamespace(
+        directory=SimpleNamespace(all=lambda: [
+            SimpleNamespace(agent_id="agent_a", available=True),
+        ]),
+        economy=SimpleNamespace(agent=lambda aid: agent),
+        tasks=SimpleNamespace(list_tasks=lambda limit=50: []),
+    )
+    controller = AIEOSController(
+        runtime, front_agent="agent_a",
+        task_root=None,
+        settings_path=None,
+    )
+    try:
+        assert controller._continuation_token_budget("agent_a") == 131072
+        front = controller._front_runtime()
+        assert front is not None
+        assert front.max_continuation_tokens == 131072
+    finally:
+        controller.close()
+
+    # 低于 Provider 下限时按实际下限 256 计算。
+    agent.brain.settings.max_output_tokens = 100
+    agent.brain.settings.max_tokens = 100
+    controller = AIEOSController(
+        runtime, front_agent="agent_a",
+        task_root=None,
+        settings_path=None,
+    )
+    try:
+        assert controller._continuation_token_budget("agent_a") == 512
     finally:
         controller.close()
 

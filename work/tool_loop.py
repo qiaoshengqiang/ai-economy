@@ -30,7 +30,9 @@ DEFAULT_MAX_TOOL_RESULT_CHARS = 12_000
 
 #: 输出被 token 上限截断后的自动续写 / 重试预算。
 DEFAULT_MAX_TRUNCATION_RETRIES = 40
+#: 模型 max_output_tokens 未知时的兜底续写预算；已知时按 ×2 计算。
 DEFAULT_MAX_CONTINUATION_TOKENS = 16384
+CONTINUATION_BUDGET_MULTIPLIER = 2
 
 TRUNCATED_TOOL_CALL_PROMPT = (
     "上一次响应因 token 上限被截断，工具调用参数不完整，未执行。"
@@ -227,7 +229,8 @@ def run_tool_loop(
     compact_keep_recent_tokens: Optional[int] = None,
     stream_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     max_truncation_retries: int = DEFAULT_MAX_TRUNCATION_RETRIES,
-    max_continuation_tokens: int = DEFAULT_MAX_CONTINUATION_TOKENS,
+    max_continuation_tokens: Optional[int] = None,
+    max_output_tokens: int = 0,
 ) -> ToolLoopResult:
     """跑一轮原生 Tool Calling 循环。
 
@@ -307,9 +310,17 @@ def run_tool_loop(
             pass
 
     truncation_limit = max(0, int(max_truncation_retries))
-    continuation_budget = max(0, int(max_continuation_tokens))
+    effective_max_output = max(0, int(max_output_tokens or 0))
+    if max_continuation_tokens is None:
+        continuation_budget = (
+            effective_max_output * CONTINUATION_BUDGET_MULTIPLIER
+            if effective_max_output > 0
+            else DEFAULT_MAX_CONTINUATION_TOKENS)
+    else:
+        continuation_budget = max(0, int(max_continuation_tokens))
     truncation_attempts = 0
     continuation_tokens = 0
+    in_continuation = False
     pending_text = ""
     reset_next_stream = True
 
@@ -435,7 +446,12 @@ def run_tool_loop(
 
         if truncated:
             truncation_attempts += 1
-            continuation_tokens += max(0, output_tokens)
+            # 初始被截断的响应不计入续写预算；只有后续续写响应才消耗
+            # 额外 output token 预算（默认 max_output_tokens × 2）。
+            if in_continuation:
+                continuation_tokens += max(0, output_tokens)
+            else:
+                in_continuation = True
             _emit({
                 "type": "truncated",
                 "turn": turn_no,
@@ -448,6 +464,7 @@ def run_tool_loop(
             exhausted = (
                 truncation_attempts > truncation_limit
                 or (continuation_budget > 0
+                    and in_continuation
                     and continuation_tokens >= continuation_budget)
             )
             if exhausted:
@@ -484,6 +501,8 @@ def run_tool_loop(
                 reset_next_stream = True
             continue
 
+        in_continuation = False
+        continuation_tokens = 0
         content = pending_text + content
         pending_text = ""
 
