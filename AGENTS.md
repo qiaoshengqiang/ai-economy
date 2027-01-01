@@ -29,7 +29,7 @@
 | | |
 |---|---|
 | **阶段** | **`v0.3.2`** · Workspace Core V1 已冻结 · Agent Core V1 · Tool Runtime V1 · Vision V1 · Demand Entry V1 · 统一工作目录 · 学习资产（私有 workspace）· 工作讨论统一能力 · Front 结构化提问窗口 / 任务摘要 · 角色资料库只读查看 · Builtin Native Tool Calling · 统一 Agent Inbox · Mac 桌面客户端（推荐入口）· 观察实验 |
-| **测试基线** | 以 `./dev.sh test` 当前输出为准（最近：**6176 passed, 2 skipped, 30 deselected**；11 项既有配置 / 模型 profile / 未跟踪产物基线失败） |
+| **测试基线** | 以 `./dev.sh test` 当前输出为准（最近：**6177 passed, 2 skipped, 30 deselected**；11 项既有配置 / 模型 profile / 未跟踪产物基线失败） |
 | **经济能力** | **尚未闭环**：Wallet / Ledger / LLM 成本 / 转账 / 开放任务预算已有；通用 Task Payment / Escrow / Settlement 未实现（`FUTURE`） |
 | **协议版本** | `protocol_version = "1"` |
 | **命令数 / 数据库表** | 25（`./dev.sh` 查看全部） / **36** |

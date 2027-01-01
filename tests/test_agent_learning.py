@@ -31,9 +31,13 @@ def test_learning_scaffold_creates_dirs_and_templates(tmp_path):
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert "agent_x" in readme
     assert "学习资产" in readme
+    assert "knowledge/heuristics/" in readme
+    assert "启发式规则" in readme
     assert "index.md" in readme
     index = (root / "index.md").read_text(encoding="utf-8")
     assert "学习资产索引" in index and "## 工具" in index
+    assert "## 启发式规则" in index
+    assert "## 原则" in index
 
     (root / "index.md").write_text(
         "# 我的索引\n\n- 自定义条目\n", encoding="utf-8")
@@ -43,9 +47,40 @@ def test_learning_scaffold_creates_dirs_and_templates(tmp_path):
     again = ensure_learning_scaffold(root, agent_id="agent_x")
     assert again["created_index"] is False
     assert again["created_readme"] is False
+    assert again["updated_readme"] is False
     assert (root / "index.md").read_text(encoding="utf-8") == (
         "# 我的索引\n\n- 自定义条目\n")
     assert asset.read_text(encoding="utf-8") == "我的经验"
+
+
+def test_existing_readme_gets_learning_section_without_overwriting(tmp_path):
+    root = tmp_path / "agent_old" / "workspace"
+    root.mkdir(parents=True)
+    old_readme = "# 私有 workspace\n\n我自己写的说明\n- 保留这一行\n"
+    (root / "README.md").write_text(old_readme, encoding="utf-8")
+    old_index = "# 我的旧索引\n\n- 原有资产条目\n"
+    (root / "index.md").write_text(old_index, encoding="utf-8")
+    asset = root / "notes" / "keep.md"
+    asset.parent.mkdir(parents=True)
+    asset.write_text("原有资产不能动", encoding="utf-8")
+
+    out = ensure_learning_scaffold(root, agent_id="agent_old")
+    assert out["created_readme"] is False
+    assert out["updated_readme"] is True
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert readme.startswith(old_readme)
+    assert "我自己写的说明" in readme
+    assert "## 学习资产" in readme
+    assert "knowledge/heuristics/" in readme
+    assert "QuickLook 预览不能作为公式缺失的证据" in readme
+    # 已有 index 与资产文件保持原样
+    assert (root / "index.md").read_text(encoding="utf-8") == old_index
+    assert asset.read_text(encoding="utf-8") == "原有资产不能动"
+    # 再次执行不会重复追加
+    again = ensure_learning_scaffold(root, agent_id="agent_old")
+    assert again["updated_readme"] is False
+    assert (root / "README.md").read_text(encoding="utf-8").count(
+        "## 学习资产") == 1
 
 
 def test_learning_service_injects_index_and_reflection_rules(tmp_path):
@@ -57,6 +92,10 @@ def test_learning_service_injects_index_and_reflection_rules(tmp_path):
     assert (root / "index.md").is_file()
     assert "私有学习资产" in context
     assert "学习资产索引" in context
+    assert "knowledge/heuristics/" in context
+    assert "启发式规则" in context
+    assert "优先怎么做" in context
+    assert "QuickLook" in context
 
     (root / "index.md").write_text(
         "# 索引\n\n- tools/scripts/hello.py — 输出 hello\n",
@@ -78,6 +117,8 @@ def test_learning_service_injects_index_and_reflection_rules(tmp_path):
         status="COMPLETED", summary="已完成")
     assert "任务结束反思" in prompt
     assert "没有值得保留的内容：直接结束，不要新增" in prompt
+    assert "knowledge/heuristics/" in prompt
+    assert "「启发式规则」分区" in prompt
     assert "反例" in prompt and "history/" in prompt
     assert "tools/scripts/hello.py — 输出 hello" in prompt
 

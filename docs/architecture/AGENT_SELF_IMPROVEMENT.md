@@ -34,7 +34,21 @@ agents/<agent_id>/workspace/
 
 - 用户通过设置新增 Agent 时，配置校验并写入成功后立即建立目录与模板；
 - `Workspace` 初始化时幂等补齐缺失目录/模板（启动恢复或 `Economy.create_agent`）；
-- 只补缺失项，不覆盖已有 `README.md`、`index.md` 或资产文件。
+- 已存在的旧 `README.md` 若缺少「学习资产」说明，只在末尾追加该说明段，
+  不覆盖已有内容；已有 `index.md` 和 Agent 自己产生的资产文件不迁移、不改写；
+- `index.md` 模板将「启发式规则」与「原则」拆成独立分区，仅用于新创建的索引。
+
+### 2.1 目录语义
+
+| 目录 | 语义 |
+|---|---|
+| `knowledge/experiences/` | 具体任务经历 / 案例复盘（发生了什么、做法、结果） |
+| `knowledge/heuristics/` | 从经验提炼的启发式规则：遇到什么情况时优先怎么做 / 先检查什么；写明适用条件、例外与验证来源 |
+| `knowledge/principles/` | 更稳定的原则与判断依据（为什么这样判断） |
+| `workflows/` | 可复用步骤流程 |
+| `tools/` | 可执行脚本与工具 |
+| `experiments/` | 实验与评估记录 |
+| `history/` | 资产旧版本留档 |
 
 Front 同样使用自己的私有 workspace 和学习资产：Front 每轮决策的首个步骤
 会收到学习资产目录与 `index.md` 全文，可以读写其中的经验、工具说明和代码文件，
@@ -63,9 +77,12 @@ Pi 在每轮任务的首个 phase 注入一次；Builtin 在 `_initial_prompt` �
 - Builtin：任务完成后追加一次只包含私有资产工具（以及可选 `run_tool`）的
   reflection tool loop，不提供修改任务工作目录的工具。
 
-反思提示允许“无值得保留内容就不新增”，并提醒：反例先修订适用条件或例外、
-工具旧版本保留到 `history/`、同步更新 `index.md`。反思失败不影响任务结果与
-任务状态；额外 tokens 计入 `WorkResult.tokens`，并新增 `learning` 调用用途标记。
+反思提示允许“无值得保留内容就不新增”，并提醒：若经验可抽象为
+「遇到什么情况时优先怎么做 / 先检查什么」的快速判断规则，写入
+`knowledge/heuristics/` 并同步更新 `index.md` 的「启发式规则」分区；
+反例先修订适用条件或例外、工具旧版本保留到 `history/`、同步更新 `index.md`。
+反思失败不影响任务结果与任务状态；额外 tokens 计入 `WorkResult.tokens`，
+并新增 `learning` 调用用途标记。
 
 ## 5. 已知限制
 

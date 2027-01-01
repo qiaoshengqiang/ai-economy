@@ -63,6 +63,14 @@ class LearningService:
             "knowledge/principles/、workflows/、tools/scripts/、"
             "tools/utilities/、experiments/records/、"
             "experiments/evaluations/、history/。",
+            "目录职责：",
+            "- knowledge/experiences/：具体任务经历 / 案例复盘（发生了什么、结果）；",
+            "- knowledge/heuristics/：从经验提炼的启发式规则——遇到什么情况时"
+            "优先怎么做 / 先检查什么，写明适用条件与例外；",
+            "  例：交付 WPS/Word docx 公式时，先检查是否原生 OMML；"
+            "QuickLook 预览不能作为公式缺失的证据；",
+            "- knowledge/principles/：更稳定的原则与判断依据（为什么这样判断）；",
+            "- workflows/：可复用步骤流程；tools/：可执行脚本/工具。",
             f"目录说明见 {root / 'README.md'}，索引见 {root / 'index.md'}。",
             "",
             "你可以在自己的 workspace 内创建和更新学习资产；",
@@ -115,8 +123,12 @@ class LearningService:
                 "当前 index.md 内容：\n" + index_text,
             ])
         parts.extend([
-            "请检查是否有值得保留的经验、启发、原则、流程或工具：",
+            "请检查是否有值得保留的经验、启发式规则、原则、流程或工具：",
             "- 有：按 README 约定创建或更新对应目录中的资产文件，并同步更新 index.md；",
+            "- 若本次经验可抽象为「遇到什么情况时优先怎么做 / 先检查什么」的"
+            "快速判断规则（heuristic），写入 knowledge/heuristics/，"
+            "写明适用条件、例外与来源/验证，并同步更新 index.md 的"
+            "「启发式规则」分区；",
             "- 没有值得保留的内容：直接结束，不要新增；",
             "- 遇到反例时先修订适用条件或例外，不要直接删除规则；",
             "- 更新或替换工具时保留旧版本到 history/；",
