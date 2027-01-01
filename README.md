@@ -7,6 +7,7 @@
 **当前版本：`v0.3.2`**
 **最佳入口：macOS 桌面客户端（`desktop/`，Electron + 本地 Python 引擎）**
 **当前最佳工作方式：Human → Front Agent → Worker Agent（Pi / 内置）→ 在真实工作目录中工作**
+**经济能力状态：尚未闭环**（已有 Wallet / Ledger / LLM 成本入账 / Agent 间转账 / 开放任务预算托管与领取结算；完整 Task Payment / Escrow / Settlement 尚未实现）
 **测试基线：`6163 passed, 2 skipped, 30 deselected`**
 
 > - v0.3.2 更新说明：[`docs/RELEASE_NOTES_v0.3.2.md`](docs/RELEASE_NOTES_v0.3.2.md)
@@ -75,7 +76,7 @@
 | UI | AIEOS 界面 · Front / Worker 提问弹窗 · 任务卡片摘要 · 角色资料库只读查看 · Agent 状态 · Task 卡片（状态色 / 筛选 / 归档 / 删除）· 可复用确认弹窗 | `CURRENT` |
 | 启动器 | `./aieos`：启动 / 停止 / 重启 / 状态 / 参数 / 日志 / doctor（浏览器备用入口） | `CURRENT`（Phase 1） |
 | Agent 管理 | 中文名（canonical `agents.name`）· 新增 Agent（写配置 + 重启）· 归档 / 恢复 · 启停与引擎 | `CURRENT` |
-| 经济 | Wallet · Ledger · 余额推导 · LLM 成本入账 · 对账 | `CURRENT` |
+| 经济 | Wallet · Ledger · 余额推导 · LLM 成本入账 · Agent 间转账 · 开放任务预算托管/领取结算 · 对账 | `CURRENT`（经济闭环尚未完成） |
 | 平台 | macOS `CURRENT` · Linux `UNVERIFIED` · Windows 适配层骨架 `DESIGNED` | — |
 
 > 这不是完整清单。完整状态表、推荐配置和已知限制见
@@ -317,10 +318,15 @@ LLM 调用是真实经营成本，会记 `LLM_COST` 并进入 Ledger。
 
 ### 当前边界
 
+> ⚠️ **当前版本 Agent 的经济能力尚未闭环。**
+> 已具备的是局部机制：钱包 / 账本 / LLM 成本入账 / Agent 间转账 /
+> 开放任务预算托管与领取结算；尚未形成“任务报价 → 成交 → 执行 → 验收 →
+> 自动付款 / 结算 → 退款 / 争议处理”的完整经济闭环。
+
 - **`COMPLETE` 不移动钱**：任务完成只结束生命周期，不做结算。
 - **`Agreement ≠ Payment`**：成交价是协议事实，不等于付款事实。
-- `ESCROW_LOCK / RELEASE / REFUND` 目前是**预留常量**，
-  没有托管 / 结算流程；`FEE` 同样是预留。
+- **Task Payment / Escrow / Settlement 尚未实现**：`ESCROW_LOCK / RELEASE / REFUND`
+  目前是**预留常量**（局部开放任务流程除外），没有通用托管 / 结算流程；`FEE` 同样是预留。
 
 ---
 

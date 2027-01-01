@@ -3,6 +3,7 @@
 > **版本：`v0.3.2`**
 > **日期：2027-01-01**
 > **阶段：开发中 / 观察实验**
+> **经济能力状态：尚未闭环**
 > **协议版本：`1`**
 
 本文记录**当前真实可用能力、推荐工作方式、已知限制和后续方向**。
@@ -17,6 +18,9 @@
 >
 > **当前最佳入口：macOS 桌面客户端（`desktop/`）** —— Electron 原生窗口，
 > 自动托管 / 复用本地 Python 引擎；浏览器入口保留为调试备用。
+>
+> **经济能力尚未闭环**：已有 Wallet / Ledger / LLM 成本入账 / Agent 间转账 /
+> 开放任务预算托管与领取结算；完整 Task Payment / Escrow / Settlement 尚未实现。
 >
 > 只有一个「工作目录」概念：用户没有选择目录时使用系统默认
 > `<项目根>/workspace/`；用户想改其他目录时在输入区选择。
@@ -139,7 +143,8 @@ Work 执行：统一链路 + 可选工作讨论（不再区分自主 / 讨论模
 
 | 能力 | 状态 |
 |---|---|
-| Agent 身份 / Wallet / Ledger / Economy | `CURRENT` |
+| Agent 身份 / Wallet / Ledger / Economy 基础 | `CURRENT` |
+| **Agent 经济闭环（完整 Task Payment / Escrow / Settlement、自动结算与退款）** | **未闭环（`FUTURE`）** |
 | Life 层 Agent 转账（`transfer`）/ 人类充值入口（`TOP_UP`） | `CURRENT` |
 | Life 唤醒 / 委托闹钟 / 生活日志（列表 + 详情） | `CURRENT` |
 | Task Core / 状态机 / 执行记录 | `CURRENT` |
@@ -177,6 +182,7 @@ manifest/交付清单、旧任务残留、Pi workflow 阶段模式、旧 Builtin
 
 ## 5. 已知限制
 
+- **⚠️ 当前版本 Agent 经济能力尚未闭环**：已有钱包 / 账本 / LLM 成本入账 / Agent 间转账 / 开放任务预算托管与领取结算；但任务完成本身不自动付款或结算，通用 Task Payment / Escrow / Settlement、验收后自动结算、失败退款 / 争议处理、信誉与完整生存经济闭环尚未实现（`FUTURE`）。
 - **旧 Team 模式已移除**：历史 `mode=TEAM` 任务只能作为只读记录查看，不能继续或返工；新的协作编程通过多个 SOLO 任务 + `message_send` / 讨论区完成。
 - **内置引擎**：使用原生 Tool Calling + 受控 `run_tool`，不提供任意 bash；当前未接入图片回喂（视觉主要经由 Pi `read` / Front `project_read_image` / 讨论成员）。
 - **同一目录串行**：默认所有任务都在 `workspace/`，因此同一时间只能跑一个任务；

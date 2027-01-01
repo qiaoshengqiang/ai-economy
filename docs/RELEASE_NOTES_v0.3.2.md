@@ -77,7 +77,20 @@ agents/<agent_id>/workspace/
 
 ---
 
-## 3. 升级与兼容
+## 3. 已知边界：Agent 经济能力尚未闭环
+
+> **当前版本 `v0.3.2` 的 Agent 经济能力仍未闭环。**
+
+- **已有**：Wallet · Ledger · 余额推导 · LLM 成本入账 · Agent 间 `transfer` ·
+  开放任务 Front 定价与预算托管 / 领取结算 / 取消 / 过期退款（ADR-0068）· 对账；
+- **尚未实现**：通用 Task Payment / Escrow / Settlement；任务完成后自动向 Worker
+  付款 / 结算；验收失败退款、争议处理、平台费与完整经济闭环；信誉 / 排名 /
+  自动最优定价等长期经济机制也为 `FUTURE`；
+- **边界**：`COMPLETE` 只结束任务生命周期，不移动钱；`Agreement ≠ Payment`。
+
+---
+
+## 4. 升级与兼容
 
 - **协议版本保持 `1`**，无破坏性协议变更；
 - **现有配置无需迁移**：`work_mode`、旧任务、旧讨论数据保持兼容；
@@ -87,7 +100,7 @@ agents/<agent_id>/workspace/
 
 ---
 
-## 4. 测试
+## 5. 测试
 
 全量测试（`./dev.sh test`）：
 
