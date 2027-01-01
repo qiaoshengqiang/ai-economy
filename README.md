@@ -4,10 +4,12 @@
 >
 > **Agent 是独立的经济主体，不是被调用的函数。**
 
-**当前版本：`v0.3.1`（开发中）**
+**当前版本：`v0.3.2`**
+**最佳入口：macOS 桌面客户端（`desktop/`，Electron + 本地 Python 引擎）**
 **当前最佳工作方式：Human → Front Agent → Worker Agent（Pi / 内置）→ 在真实工作目录中工作**
-**测试基线：`6142 passed, 2 skipped, 30 deselected`**
+**测试基线：`6163 passed, 2 skipped, 30 deselected`**
 
+> - v0.3.2 更新说明：[`docs/RELEASE_NOTES_v0.3.2.md`](docs/RELEASE_NOTES_v0.3.2.md)
 > - 当前真实能力、推荐模式与已知限制：[`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)
 > - 架构长期 Source of Truth：[`ARCHITECTURE_CONSTITUTION.md`](docs/architecture/ARCHITECTURE_CONSTITUTION.md)
 > - Step 1 → Workspace Phase 0 历史记录：[`docs/HISTORY.md`](docs/HISTORY.md)
@@ -53,24 +55,25 @@
 
 ---
 
-## 当前能力（v0.3.1）
+## 当前能力（v0.3.2）
 
 | 领域 | 当前能力 | 状态 |
 |---|---|---|
+| **macOS 桌面客户端** | **推荐入口**：Electron 桌面壳 · 托管 Python 引擎 · SSE 事件流 · 原生通知 / Dock badge · 原生目录选择 · 菜单与托盘 · 讨论区 / 生活日志独立窗口 | `CURRENT`（源码运行，未打包） |
 | Agent Core | Actions · Cognition · Experience · Reflection · Self Model · Stage · Budget · Delegation | `CURRENT` |
+| 学习资产 | 私有 workspace 学习目录（`index.md` / knowledge / workflows / tools / experiments / history）· 任务初始注入 · 任务结束后反思更新（Pi / Builtin · ADR-0075） | `CURRENT` |
 | Task Core | 状态机 · 议价 · `TaskAgreement` · 执行 / 提交 / 验收 / 完成 · 幂等 · 乐观锁 | `CURRENT` |
 | Shared Context | 持久化 · 修订历史 · Alignment · 乐观锁 | `CURRENT` |
 | Workspace Core v1 | 资源树 · Controller · Explicit/Effective Lock · Revision · Audit · Event · Gateway | `CURRENT`（已冻结） |
 | Tool Runtime | python / pytest / node / playwright · 公共只读工具库 · 独立 run 目录 · 超时与输出上限 | `CURRENT` |
 | Vision | 原生读图 · 截图回喂 · Playwright smoke gate | `CURRENT` |
-| Work | Front `autonomous` / `relay` · Pi `autonomous` / `discussion` · 内置 Native Tool Calling · 讨论区（生活区 / 工作区）· 恢复 / Reopen | `CURRENT` |
+| Work | Front `autonomous` / `relay` · 统一 Work 执行链路（不再区分 autonomous / discussion）· 可选工作讨论（Builtin 原生工具 / Pi outbox · 懒创建 · 角色）· Builtin Native Tool Calling · 讨论区（生活区 / 工作区）· 恢复 / Reopen | `CURRENT` |
 | Communication | 统一 Agent Inbox（内置 / Pi / Front）· 被动消息 · @ 通知 · Message Journal | `CURRENT` |
-| Life | 生活日志 · 周期唤醒 / 委托闹钟 · Agent 转账 / 人类充值 | `CURRENT` |
-| Front | 多步动作 · 讨论区生活区发帖 / 工作区只读 · 只读生活日志 · 消息 / 私有空间 / 草稿 | `CURRENT` |
-| 桌面端 | macOS Electron 桌面壳 Phase 0（托管引擎 / SSE / 原生通知 / 菜单与托盘） | `CURRENT`（未打包） |
+| Life | 生活日志 · 周期唤醒 / 委托闹钟（可读写自己的私有空间文件与私有记忆）· Agent 转账 / 人类充值 | `CURRENT` |
+| Front | 多步动作 · 结构化提问窗口（`clarify` + 选项 / 自由文本）· handoff 任务摘要 · 讨论区生活区发帖 / 工作区只读 · 只读生活日志 · 消息 / 私有空间 / 草稿 | `CURRENT` |
 | 工作目录 | 统一工作目录（默认 `workspace/`，可选择其他目录直接工作） | `CURRENT` |
-| UI | AIEOS 浏览器界面 · Agent 状态 · Task 卡片（状态色 / 筛选 / 归档 / 删除）· 可复用确认弹窗 | `CURRENT` |
-| 启动器 | `./aieos`：启动 / 停止 / 重启 / 状态 / 参数 / 日志 / doctor | `CURRENT`（Phase 1） |
+| UI | AIEOS 界面 · Front / Worker 提问弹窗 · 任务卡片摘要 · 角色资料库只读查看 · Agent 状态 · Task 卡片（状态色 / 筛选 / 归档 / 删除）· 可复用确认弹窗 | `CURRENT` |
+| 启动器 | `./aieos`：启动 / 停止 / 重启 / 状态 / 参数 / 日志 / doctor（浏览器备用入口） | `CURRENT`（Phase 1） |
 | Agent 管理 | 中文名（canonical `agents.name`）· 新增 Agent（写配置 + 重启）· 归档 / 恢复 · 启停与引擎 | `CURRENT` |
 | 经济 | Wallet · Ledger · 余额推导 · LLM 成本入账 · 对账 | `CURRENT` |
 | 平台 | macOS `CURRENT` · Linux `UNVERIFIED` · Windows 适配层骨架 `DESIGNED` | — |
@@ -89,6 +92,7 @@
 - Windows 原生 / WSL —— **未支持**；适配步骤见
   [`PLATFORM_COMPATIBILITY.md`](docs/architecture/PLATFORM_COMPATIBILITY.md) §0
 - Python 3.11+（推荐 3.13）
+- Node.js >= 22.12（macOS 桌面客户端与 Pi CLI）
 - 不需要 Docker、不需要数据库服务器
 
 ### 1. 创建虚拟环境
@@ -124,7 +128,25 @@ cp .env.example .env
 配置权威在 `config/config.yaml` + `config/llm.yaml`；
 secret 只从 `.env` / 环境变量读取。
 
-### 4. 启动 AIEOS（推荐）
+### 4. 启动 AIEOS（推荐：macOS 桌面客户端）
+
+**最佳入口是 macOS 桌面客户端**：无浏览器地址栏，自动托管 / 复用本地 Python 引擎，
+支持原生通知、Dock badge、原生工作目录选择、菜单栏托盘、SSE 事件驱动刷新，
+以及讨论区 / 生活日志独立窗口。
+
+```bash
+cd desktop
+npm install
+npm run dev
+```
+
+- 如果 `./aieos` 已经在运行，桌面客户端会优先连接已有引擎，避免重复启动；
+- 否则会自动启动一个本地 Python 引擎并在退出时优雅关闭；
+- 详细说明与事件流 / 原生能力桥见 [`desktop/README.md`](desktop/README.md)。
+
+### 5. 备用入口：启动器 / 浏览器
+
+仍然保留浏览器入口，适合调试或没有 Node 环境时使用：
 
 ```bash
 ./aieos start
@@ -150,7 +172,7 @@ http://127.0.0.1:8000/
 详见 [`START_AIEOS.md`](START_AIEOS.md) 和
 [`docs/architecture/AIEOS_CLI.md`](docs/architecture/AIEOS_CLI.md)。
 
-### 5. 命令行入口
+### 6. 命令行入口
 
 ```bash
 ./dev.sh run          # 启动 CLI（不启动 UI）
@@ -167,7 +189,8 @@ http://127.0.0.1:8000/
 
 | 目的 | 命令 |
 |---|---|
-| 启动 / 停止 UI | `./aieos start` / `stop` / `restart` / `status` |
+| **启动 macOS 桌面客户端（推荐）** | `cd desktop && npm run dev` |
+| 启动 / 停止浏览器 UI 与引擎 | `./aieos start` / `stop` / `restart` / `status` |
 | 修改启动参数 | `./aieos config show` · `./aieos config set port 8001` |
 | 查看日志 | `./aieos logs -f` |
 | 前台启动 UI | `./dev.sh ui` |
@@ -189,11 +212,11 @@ http://127.0.0.1:8000/
 Human
   │
   ▼
-AIEOS UI（ui/）
-  │
+macOS 桌面客户端（desktop/，推荐入口）/ 浏览器 UI（ui/）
+  │  aieos://app/ + /api/*（桌面端代理）或浏览器轮询 / SSE
   ▼
 Front Agent（front/ + work/front_actions.py）
-  │  handoff / task_text
+  │  handoff / summary / task_text
   ▼
 Worker Agent（work/pi_runtime.py / work/builtin_native_runtime.py）
   │  Pi：read / write / edit / bash / grep / find / ls
@@ -236,8 +259,8 @@ ai-economy/
 ├── start_aieos.sh          ← UI 启停脚本
 ├── dev.sh                  ← 开发命令入口
 │
-├── ui/                     ← AIEOS 浏览器界面（首页 / 讨论区 / 生活日志 / 设置）
-├── desktop/                ← macOS Electron 桌面壳（Phase 0）
+├── ui/                     ← AIEOS 浏览器界面（备用入口；首页 / 讨论区 / 生活日志 / 设置）
+├── desktop/                ← macOS Electron 桌面客户端（推荐入口）
 ├── work/                   ← Controller · Front / Pi / Builtin runtime · 讨论区 · Inbox · Life
 ├── front/                  ← Front Agent
 ├── demand/                 ← Human Demand 入口
@@ -329,7 +352,7 @@ LLM 调用是真实经营成本，会记 `LLM_COST` 并进入 Ledger。
 ./dev.sh test tests/test_ledger.py -k x    # 单个测试
 ```
 
-当前基线：**6058 passed, 2 skipped, 30 deselected**（本机另有 7 项既有配置 / 模型 profile 测试失败）。
+当前基线：**6163 passed, 2 skipped, 30 deselected**（本机另有 11 项既有配置 / 模型 profile / 未跟踪产物基线失败）。
 
 另有 30 个真实 API 测试，需要 Key 且会产生费用，单独运行：
 
@@ -427,7 +450,9 @@ Capital Market    资本市场
 
 | 文档 | 作用 | 什么时候读 |
 |---|---|---|
+| [`docs/RELEASE_NOTES_v0.3.2.md`](docs/RELEASE_NOTES_v0.3.2.md) | **v0.3.2 版本变更与升级说明** | 想了解本版本新增能力时 |
 | [`docs/INSTALL.md`](docs/INSTALL.md) | **源码安装 / 朋友安装 / AI 协助配置** | 第一次安装或换机器时 |
+| [`desktop/README.md`](desktop/README.md) | **macOS 桌面客户端（推荐入口）** | 启动 / 打包 / 调试桌面端时 |
 | [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | **服务商接入（OpenCode / DeepSeek / 豆包 / 百炼）** | 新增或排查模型服务商时 |
 | [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | **当前版本真实状态、推荐模式、已知限制** | 想知道「现在到底能做什么」 |
 | [`AGENTS.md`](AGENTS.md) | **Developer Context / 入口** | 开始工作前 |

@@ -105,6 +105,36 @@ def test_role_library_has_no_write_api():
         assert forbidden not in methods, forbidden
 
 
+def test_controller_role_library_overview_and_readonly(tmp_path):
+    from work.controller import AIEOSController
+    from work.worker_roles import WorkerRoleStore
+
+    controller = AIEOSController.__new__(AIEOSController)
+    controller.worker_roles = WorkerRoleStore(tmp_path / "worker_roles.yaml")
+    controller.role_library = RoleLibrary()
+
+    overview = controller.role_library_overview()
+    assert overview["ok"] is True
+    roles = {item["role_id"]: item for item in overview["roles"]}
+    assert roles["game_developer"]["has_library"] is True
+    assert roles["game_developer"]["doc_count"] >= 2
+    assert "game_developer" in overview["available"]
+
+    listed = controller.role_library_docs("game_developer")
+    assert listed["ok"] is True
+    doc = controller.role_library_doc("game_developer", "index.md")
+    assert doc["ok"] is True
+    found = controller.role_library_search("game_developer", "繁殖")
+    assert found["ok"] is True and found["count"] >= 1
+
+    # 只读访问器与 controller 都没有资料库写入入口。
+    for forbidden in (
+        "role_library_write", "role_library_save", "role_library_delete",
+        "role_library_create",
+    ):
+        assert not hasattr(controller, forbidden)
+
+
 def test_native_toolbox_exposes_role_help_only_with_role(tmp_path):
     from work.native_tools import NativeToolbox
     from work.work_environment import WorkEnvironment

@@ -137,6 +137,9 @@ class LLMCallRecorder:
     #: Life 层唤醒（回复消息 / 处理闹钟）；不是 Work / Task 认知。
     PURPOSE_LIFE = "life"
 
+    #: 任务结束后的学习反思（回顾并更新私有学习资产）；不是任务执行本身。
+    PURPOSE_LEARNING = "learning"
+
     #: 调用方没有声明用途。
     #:
     #: 🔴 这是一个**遥测错误标记**，不是正常值（§5.3）：
@@ -145,7 +148,8 @@ class LLMCallRecorder:
     PURPOSE_UNSPECIFIED = "unspecified"
 
     ALL_PURPOSES = frozenset({PURPOSE_COGNITION, PURPOSE_UTILITY,
-                              PURPOSE_LIFE, PURPOSE_UNSPECIFIED})
+                              PURPOSE_LIFE, PURPOSE_LEARNING,
+                              PURPOSE_UNSPECIFIED})
 
     def record(
         self,

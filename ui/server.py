@@ -293,6 +293,48 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             self._send_json(self.controller.settings_snapshot())
             return
+        if path == "/api/role-library":
+            self._send_json(self.controller.role_library_overview())
+            return
+        if path.startswith("/api/role-library/"):
+            rest = path[len("/api/role-library/"):].split("/")
+            role_id = rest[0].strip() if rest else ""
+            if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", role_id):
+                self._send_json(
+                    {"ok": False, "code": "invalid_role_id",
+                     "error": "invalid role_id"},
+                    status=400)
+                return
+            if len(rest) == 2 and rest[1] == "docs":
+                payload = self.controller.role_library_docs(role_id)
+                self._send_json(
+                    payload,
+                    status=self._role_library_status(payload))
+                return
+            if len(rest) == 2 and rest[1] == "doc":
+                query = parse_qs(parsed.query)
+                doc = str((query.get("path") or [""])[0] or "").strip()
+                payload = self.controller.role_library_doc(role_id, doc)
+                self._send_json(
+                    payload,
+                    status=self._role_library_status(payload))
+                return
+            if len(rest) == 2 and rest[1] == "search":
+                query = parse_qs(parsed.query)
+                needle = str((query.get("q") or [""])[0] or "").strip()
+                try:
+                    limit = int(
+                        str((query.get("limit") or ["10"])[0]) or "10")
+                except (TypeError, ValueError):
+                    limit = 10
+                payload = self.controller.role_library_search(
+                    role_id, needle, max_results=limit)
+                self._send_json(
+                    payload,
+                    status=self._role_library_status(payload))
+                return
+            self.send_error(404)
+            return
         if path == "/api/economy/balances":
             self._send_json(self.controller.economy_balances())
             return
@@ -441,6 +483,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    @staticmethod
+    def _role_library_status(payload):
+        if not isinstance(payload, dict) or payload.get("ok"):
+            return 200
+        code = str(payload.get("code") or "")
+        if code in ("no_role_library", "not_found"):
+            return 404
+        if code == "read_failed":
+            return 500
+        return 400
+
     # ------------------------------------------------------------
     # POST
     # ------------------------------------------------------------
@@ -509,11 +562,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(result)
                 return
             if path == "/api/answer":
+                question_id = str(
+                    payload.get("question_id") or "").strip()
                 task_id = str(payload.get("task_id") or "").strip()
                 answer = str(payload.get("answer") or "").strip()
                 option_id = str(payload.get("option_id") or "").strip()
-                job_id = self.controller.answer_question(
-                    task_id, answer, option_id=option_id)
+                if question_id:
+                    job_id = self.controller.answer_front_question(
+                        question_id, answer, option_id=option_id)
+                else:
+                    job_id = self.controller.answer_question(
+                        task_id, answer, option_id=option_id)
                 self._send_json({"ok": True, "job_id": job_id})
                 return
             if path == "/api/memory/delete":

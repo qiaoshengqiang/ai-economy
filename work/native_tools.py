@@ -61,6 +61,10 @@ class NativeToolbox:
         role_id: str = "",
         role_ids: Optional[List[str]] = None,
         role_library: Any = None,
+        discussion_service: Any = None,
+        discussion_thread_id: str = "",
+        discussion_agents: Any = (),
+        discussion_roles: Any = (),
     ) -> None:
         self.env = env
         self.agent_id = str(agent_id)
@@ -70,6 +74,19 @@ class NativeToolbox:
         self.complete_fn = complete_fn
         self.drafts = drafts
         self.message_send_fn = message_send_fn
+        self.discussion_service = discussion_service
+        self.discussion_thread_id = str(discussion_thread_id or "")
+        self.discussion_agents = tuple(
+            str(item) for item in (discussion_agents or ()) if str(item))
+        self.discussion_roles = [
+            dict(item) for item in (discussion_roles or ())
+            if isinstance(item, Mapping)
+        ]
+        self.discussion_role_ids = {
+            str(item.get("id") or "") for item in self.discussion_roles
+            if str(item.get("id") or "")
+        }
+        self.discussion_wait_requested = False
         raw_role_ids: List[Any] = []
         if isinstance(role_ids, (list, tuple)):
             raw_role_ids = list(role_ids)
@@ -197,6 +214,51 @@ class NativeToolbox:
                 },
                 ["to", "text"],
             ))
+        if self.discussion_service is not None:
+            role_ids = ", ".join(sorted(self.discussion_role_ids)) or "无"
+            schemas.extend([
+                _tool_schema(
+                    "discussion_read",
+                    "读取当前任务的工作讨论区（成员与帖子）；未发起时返回空状态",
+                    {"limit": {"type": "integer", "minimum": 1}},
+                ),
+                _tool_schema(
+                    "discussion_invite",
+                    "邀请一个 Agent 参与当前任务讨论；首次调用会创建讨论区。"
+                    f"可用角色 id：{role_ids}",
+                    {
+                        "agent_id": {"type": "string"},
+                        "roles": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "maxItems": 3,
+                        },
+                    },
+                    ["agent_id"],
+                ),
+                _tool_schema(
+                    "discussion_post",
+                    "在当前任务讨论区发帖；可 @ 成员（首次调用会创建讨论区）",
+                    {
+                        "content": {"type": "string"},
+                        "mentions": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                    },
+                    ["content"],
+                ),
+                _tool_schema(
+                    "discussion_wait",
+                    "发帖后等待讨论回复：本轮结束并暂停任务，有新回复时自动恢复",
+                    {"reason": {"type": "string"}},
+                ),
+                _tool_schema(
+                    "discussion_close",
+                    "关闭当前任务讨论区；任务继续执行，不会完成任务",
+                    {},
+                ),
+            ])
         if self.drafts is not None:
             schemas.extend([
                 _tool_schema(
@@ -516,6 +578,223 @@ class NativeToolbox:
             "ok": False,
             "code": "complete_failed",
             "message": "complete_fn 返回了非对象",
+        }
+
+    # ------------------------------------------------------------
+    # 工作讨论区（懒创建）
+    # ------------------------------------------------------------
+    def _discussion_ensure_thread(self) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            raise ValueError("discussion_unavailable")
+        if self.discussion_thread_id:
+            thread = service.get_thread(self.discussion_thread_id)
+            if thread is not None:
+                return thread
+        title = "任务讨论"
+        if self.task is not None:
+            raw = str(getattr(self.task, "description", "") or "").strip()
+            first = (raw.splitlines() or [""])[0].strip()
+            if first:
+                title = first[:80]
+        thread = service.ensure_task_thread(
+            self.task_id, self.agent_id, title=title)
+        self.discussion_thread_id = str(thread.get("thread_id") or "")
+        return thread
+
+    def _tool_discussion_read(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        if not self.discussion_thread_id:
+            return {
+                "ok": True, "thread": None, "members": [], "posts": [],
+                "message": "尚未发起讨论；首次 discussion_invite / discussion_post 会创建",
+            }
+        thread = service.get_thread(self.discussion_thread_id)
+        if thread is None:
+            return {
+                "ok": True, "thread": None, "members": [], "posts": [],
+                "message": "尚未发起讨论",
+            }
+        limit = max(1, min(int(args.get("limit") or 30), 100))
+        stats = service.post_stats(self.discussion_thread_id)
+        return {
+            "ok": True,
+            "thread": {**thread, **stats},
+            **stats,
+            "members": service.list_members(self.discussion_thread_id),
+            "posts": service.list_posts(
+                self.discussion_thread_id, after_seq=0, limit=limit),
+        }
+
+    def _tool_discussion_invite(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        agent_id = str(args.get("agent_id") or "").strip()
+        if not agent_id:
+            return {
+                "ok": False, "code": "missing_agent_id",
+                "message": "discussion_invite 需要 agent_id",
+            }
+        if agent_id == self.agent_id:
+            return {
+                "ok": False, "code": "self_invite",
+                "message": "不能邀请自己（Owner 已在讨论区）",
+            }
+        if agent_id not in self.discussion_agents:
+            return {
+                "ok": False, "code": "agent_unavailable",
+                "message": f"Agent {agent_id} 不在可邀请列表中",
+                "available": list(self.discussion_agents),
+            }
+        raw_roles = args.get("roles")
+        if raw_roles is None:
+            raw_roles = []
+        if isinstance(raw_roles, str):
+            raw_roles = [raw_roles]
+        if not isinstance(raw_roles, list):
+            return {
+                "ok": False, "code": "bad_roles",
+                "message": "roles 必须是角色 id 数组",
+            }
+        roles: List[str] = []
+        for item in raw_roles:
+            value = str(item or "").strip()
+            if value and value not in roles:
+                roles.append(value)
+        if len(roles) > 3:
+            return {
+                "ok": False, "code": "too_many_roles",
+                "message": "一次最多指定 3 个讨论角色",
+            }
+        unknown = [rid for rid in roles if rid not in self.discussion_role_ids]
+        if unknown:
+            return {
+                "ok": False, "code": "unknown_roles",
+                "message": f"未知或已归档的角色：{unknown}",
+            }
+        thread = self._discussion_ensure_thread()
+        member = service.add_member(
+            str(thread["thread_id"]), agent_id,
+            actor=self.agent_id,
+            role_id=roles[0] if roles else "",
+            role_ids=roles,
+        )
+        return {
+            "ok": True,
+            "thread_id": str(thread["thread_id"]),
+            "member": member,
+        }
+
+    def _tool_discussion_post(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        content = str(args.get("content") or "").strip()
+        if not content:
+            return {
+                "ok": False, "code": "empty_content",
+                "message": "discussion_post 需要 content",
+            }
+        raw_mentions = args.get("mentions")
+        if raw_mentions is None:
+            raw_mentions = []
+        if not isinstance(raw_mentions, list):
+            return {
+                "ok": False, "code": "bad_mentions",
+                "message": "mentions 必须是 agent_id 数组",
+            }
+        mentions: List[str] = []
+        unavailable: List[str] = []
+        for item in raw_mentions:
+            value = str(item or "").strip()
+            if not value or value == self.agent_id or value in mentions:
+                continue
+            if value not in self.discussion_agents:
+                unavailable.append(value)
+                continue
+            mentions.append(value)
+        if unavailable:
+            return {
+                "ok": False, "code": "agents_unavailable",
+                "message": f"不可 @ 的 Agent：{unavailable}",
+                "available": list(self.discussion_agents),
+            }
+        thread = self._discussion_ensure_thread()
+        stats = service.post_stats(str(thread["thread_id"]))
+        if stats["is_full"]:
+            return {
+                "ok": False, "code": "thread_posts_full",
+                "message": (
+                    f"讨论区帖子已满（{stats['post_count']}/"
+                    f"{stats['max_posts']}），不能再发帖"),
+                **stats,
+            }
+        post = service.post(
+            str(thread["thread_id"]), self.agent_id, content,
+            mentions=mentions)
+        return {
+            "ok": True,
+            "thread_id": str(thread["thread_id"]),
+            "post": post,
+        }
+
+    def _tool_discussion_wait(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        if not self.discussion_thread_id:
+            return {
+                "ok": False, "code": "no_discussion_thread",
+                "message": "尚未发起讨论，不能等待讨论回复",
+            }
+        thread = service.get_thread(self.discussion_thread_id)
+        if thread is None:
+            return {
+                "ok": False, "code": "thread_not_found",
+                "message": "讨论区不存在",
+            }
+        if str(thread.get("status") or "") != "open":
+            return {
+                "ok": False, "code": "discussion_not_open",
+                "message": f"讨论区当前状态：{thread.get('status')}",
+            }
+        others = [
+            member for member in service.list_members(self.discussion_thread_id)
+            if str(member.get("state") or "") == "active"
+            and str(member.get("agent_id") or "") != self.agent_id
+        ]
+        if not others:
+            return {
+                "ok": False, "code": "no_other_members",
+                "message": "还没有其他讨论成员；请先 discussion_invite 或发帖 @ 成员",
+            }
+        self.discussion_wait_requested = True
+        return {
+            "ok": True,
+            "thread_id": self.discussion_thread_id,
+            "message": str(args.get("reason") or "等待讨论回复"),
+        }
+
+    def _tool_discussion_close(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        service = self.discussion_service
+        if service is None:
+            return {"ok": False, "error": "discussion_unavailable"}
+        if not self.discussion_thread_id:
+            return {"ok": True, "closed": False, "message": "尚未发起讨论"}
+        thread = service.get_thread(self.discussion_thread_id)
+        if thread is None:
+            return {"ok": True, "closed": False, "message": "讨论区不存在"}
+        if str(thread.get("status") or "") == "closed":
+            return {"ok": True, "closed": False, "message": "讨论区已关闭"}
+        service.close_thread(
+            self.discussion_thread_id, actor=self.agent_id)
+        return {
+            "ok": True,
+            "closed": True,
+            "thread_id": self.discussion_thread_id,
         }
 
     # ------------------------------------------------------------

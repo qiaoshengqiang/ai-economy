@@ -21,7 +21,8 @@
 
 | 文档 | 长度 | 作用 | 什么时候读 |
 |---|---|---|---|
-| [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md) | 中 | **当前版本 `v0.3.1` 的真实状态、推荐模式、已知限制** | 想知道「现在到底能做什么 / 不能用什么」时 |
+| [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md) | 中 | **当前版本 `v0.3.2` 的真实状态、推荐模式、已知限制** | 想知道「现在到底能做什么 / 不能用什么」时 |
+| [`AGENT_SELF_IMPROVEMENT.md`](AGENT_SELF_IMPROVEMENT.md) | 中 | **Agent 学习资产（私有 workspace V1）** —— 目录 / index 注入 / 任务后反思（`CURRENT`，ADR-0075） | 做 Agent 学习 / 自我改进 / 私有 workspace 资产时 |
 | [AGENT_CORE_MODEL_V1.md](AGENT_CORE_MODEL_V1.md) | **高** | **Agent 是什么 · World · Gateway · Capability · Cognitive Substrate**（上层架构地图，全部标 `CONFIRMED` / `PROVISIONAL` / `OPEN`） | **讨论任何新概念之前先读** —— Autonomous Agent / Tool / Browser / Game / Multi-World / 生产资料 |
 | [`../../AGENTS.md`](../../AGENTS.md) | 短 | **Developer Context** —— 导航与入口 | **每次开始工作前** |
 | [AIEOS_CLI.md](AIEOS_CLI.md) | 中 | **AIEOS Launcher CLI** —— 启动 / 停止 / 重启 / 参数 / 日志 / doctor（Phase 1 `CURRENT`） | 启动服务或修改启动参数时 |
@@ -47,7 +48,7 @@
 | [TRUNCATION_CONTINUATION_IMPROVEMENTS.md](TRUNCATION_CONTINUATION_IMPROVEMENTS.md) | 中 | **截断与续写改进（`FUTURE` 待改进项）** —— 截断分类、预算升级、reasoning-only、Front JSON、DeepSeek prefix completion 与主流 harness 调研 | 做截断续写策略改进时 |
 | [OUTPUT_COMMIT.md](OUTPUT_COMMIT.md) | 短 | **已移除（`REMOVED`）**：历史 Output Commit 设计 | 仅查历史时 |
 | [PROJECT_WORKDIR.md](PROJECT_WORKDIR.md) | 短 | **工作目录模型（简化版 `CURRENT`）**：默认 workspace/ 或用户选择目录 | 做工作目录 / 目录锁时 |
-| [DISCUSSION_MODE.md](DISCUSSION_MODE.md) | 中 | **讨论模式：生活区 / 工作区 + 安全 Markdown + @ 唤醒 + Front 权限**（`CURRENT`） | 做讨论模式 / 唤醒 / 帖子渲染时 |
+| [DISCUSSION_MODE.md](DISCUSSION_MODE.md) | 中 | **工作讨论区：生活区 / 工作区 + 懒创建 + 安全 Markdown + @ 唤醒 + Front 权限**（`CURRENT`） | 做讨论区 / 工作讨论 / 唤醒 / 帖子渲染时 |
 | [ROLE_LIBRARY.md](ROLE_LIBRARY.md) | 短 | **专家角色资料库：只读资料、按需查阅、来源与维护约定**（`CURRENT`） | 给角色补充资料 / 调整查询方式时 |
 | [PLATFORM_COMPATIBILITY.md](PLATFORM_COMPATIBILITY.md) | 中 | **平台支持矩阵 · PlatformAdapter 适配指南 · Windows 待办**（POSIX `CURRENT` / Windows `DESIGNED`） | 做 Windows / WSL 移植时 |
 | [PROMPT_WRITING_GUIDELINES.md](PROMPT_WRITING_GUIDELINES.md) | 短 | **Prompt 编写约定 · 事实边界优先 · 硬边界 / 软启发 · 变更流程**（`CURRENT`） | 写 / 改任何注入 LLM 的 prompt 时 |
@@ -98,14 +99,14 @@ ADR            ← 单个决策的历史与理由（中）
 
 | | |
 |---|---|
-| **版本** | **`v0.3.1`**（当前状态见 [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md)） |
-| **阶段** | Agent Core V1 · Tool Runtime V1 · 统一工作目录 · Pi Work（autonomous / discussion）· Builtin Native Tool Calling · 讨论区（生活区 / 工作区）· 统一 Agent Inbox 已实现 |
-| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6142 passed, 2 skipped, 30 deselected；7 项既有配置 / 模型 profile 基线失败） |
+| **版本** | **`v0.3.2`**（当前状态见 [`../PROJECT_STATUS.md`](../PROJECT_STATUS.md)） |
+| **阶段** | Agent Core V1 · Tool Runtime V1 · 统一工作目录 · 统一 Work 执行链路（可选工作讨论）· Builtin Native Tool Calling · 讨论区（生活区 / 工作区）· 学习资产（私有 workspace）· Front 结构化提问窗口 / 任务摘要 · 统一 Agent Inbox · macOS 桌面客户端（推荐入口）已实现 |
+| **测试** | 以 `./dev.sh test` 当前输出为准（最近：6163 passed, 2 skipped, 30 deselected；11 项既有配置 / 模型 profile / 未跟踪产物基线失败） |
 | **协议** | v1 |
 | **Memory 四层** | **Layer 1 `CURRENT`** · **Layer 2 `CURRENT`** · Layer 3/4 `FUTURE`（见 AGENTS.md §4） |
 | **Task Workspace** | `TaskWorkspaceRef` 仍是纯引用；**Workspace Core v1 已实现**（资源树 / 锁 / 版本，ADR-0029） |
 | **Tool Runtime** | **V1 `CURRENT`**：公共只读工具库 python/pytest/node/playwright；独立 run 目录（ADR-0040） |
-| **下一步** | 任务详情页改版 + 独立客户端 + API 流式输出 · 观察实验闭环 · Change Pipeline Patch（见 [`AGENTS.md`](../../AGENTS.md) §2） |
+| **下一步** | 任务详情页改版 + macOS 桌面客户端打包 + API 流式输出 · 观察实验闭环 · Change Pipeline Patch（见 [`AGENTS.md`](../../AGENTS.md) §2） |
 
 ---
 

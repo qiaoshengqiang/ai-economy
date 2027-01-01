@@ -324,7 +324,6 @@ def main(argv=None) -> int:
                                 or "generalist"),
                     "work_profile": str(
                         getattr(decision, "work_profile", "") or "standard"),
-                    "work_mode": "autonomous",
                     "workdir": workdir,
                 },
                 note=f"demand_run:{run_id}",

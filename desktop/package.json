@@ -1,6 +1,6 @@
 {
   "name": "aieos-desktop",
-  "version": "0.1.0",
+  "version": "0.3.2",
   "private": true,
   "description": "AIEOS macOS desktop shell (Electron + local Python engine)",
   "main": "dist/main/main.js",

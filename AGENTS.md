@@ -28,8 +28,8 @@
 
 | | |
 |---|---|
-| **阶段** | **`v0.3.1`** · Workspace Core V1 已冻结 · Agent Core V1 · Tool Runtime V1 · Vision V1 · Demand Entry V1 · 统一工作目录 · 讨论区（生活区 / 工作区）· Builtin Native Tool Calling · 统一 Agent Inbox · 观察实验 |
-| **测试基线** | 以 `./dev.sh test` 当前输出为准（最近：**6142 passed, 2 skipped, 30 deselected**；7 项既有配置 / 模型 profile 基线失败） |
+| **阶段** | **`v0.3.2`** · Workspace Core V1 已冻结 · Agent Core V1 · Tool Runtime V1 · Vision V1 · Demand Entry V1 · 统一工作目录 · 学习资产（私有 workspace）· 工作讨论统一能力 · Front 结构化提问窗口 / 任务摘要 · 角色资料库只读查看 · Builtin Native Tool Calling · 统一 Agent Inbox · Mac 桌面客户端（推荐入口）· 观察实验 |
+| **测试基线** | 以 `./dev.sh test` 当前输出为准（最近：**6163 passed, 2 skipped, 30 deselected**；11 项既有配置 / 模型 profile / 未跟踪产物基线失败） |
 | **协议版本** | `protocol_version = "1"` |
 | **命令数** | 25（`./dev.sh` 查看全部） |
 | **数据库表** | **36** |
@@ -51,13 +51,13 @@ Workspace v1  资源树 · Controller · Explicit/Effective Lock · Revision · 
 Change Pipeline  Phase 1 WorktreeManager · hello-demo（真实 LLM 端到端）
 Agent Core    Actions（14 执行器）· Cognition · Experience · Reflection · Self Model · Stage · Budget · Delegation
 Tool Runtime  V1 · 公共只读工具库（python/pytest/node/playwright）· 独立 run 目录 · 受控执行（ADR-0040）· 认知预算自主（ADR-0045）
-Work/UI      统一工作目录（默认 workspace/ + 自定义）· Pi autonomous/discussion · Builtin Native Tool Calling（ADR-0067）· 讨论区生活区/工作区 + Front 发帖/只读生活日志 · 统一 Agent Inbox / 被动消息 / Work 期 message_send · 生活日志/唤醒/委托闹钟/转账 · Electron 桌面壳 Phase 0
+Work/UI      统一工作目录（默认 workspace/ + 自定义）· 统一 Work 执行链路（可选工作讨论，Builtin 原生工具 / Pi outbox，懒创建）· Builtin Native Tool Calling（ADR-0067）· 讨论区生活区/工作区 + Front 发帖/只读生活日志 · 统一 Agent Inbox / 被动消息 / Work 期 message_send · 生活日志/唤醒/委托闹钟/转账 · 学习资产（ADR-0075）· Front 结构化提问窗口 / handoff 任务摘要 · 角色资料库只读查看 · macOS 桌面客户端（推荐入口）
 实验线        Pi 自主工作观察 · Human Demand → Agent 自主分工（`experiments/`）  ← 当前工作重心
 ```
 
 ### 下一步
 
-> **下一步**：① 任务详情页改版 + 独立客户端 + API 流式输出；② 观察与收敛（Pi / Builtin / Front relay，[现状](docs/PROJECT_STATUS.md)）；③ 冻结路线图 —— Change Pipeline Patch（[设计](docs/architecture/implementation/CHANGE_PIPELINE_V1_DESIGN.md)）。
+> **下一步**：① 任务详情页改版 + macOS 桌面客户端打包 + API 流式输出；② 观察与收敛（Pi / Builtin / Front relay，[现状](docs/PROJECT_STATUS.md)）；③ 冻结路线图 —— Change Pipeline Patch（[设计](docs/architecture/implementation/CHANGE_PIPELINE_V1_DESIGN.md)）。
 
 ---
 
@@ -305,7 +305,7 @@ Shared Context 可以**引用、解释、总结、补充**共同知识；
 
 **V1 已实现**：Agent Core · Task Core · Shared Context · Workspace Core v1 ·
 Worktree Manager · **Tool Runtime V1** · **Vision Perception V1**（ADR-0041）· **Demand Entry V1**（ADR-0042）· **Workspace Read/Edit V1**（ADR-0043）· **Workspace Search V1**（ADR-0044）·
-**统一工作目录**（默认 `workspace/` + 自定义目录）· **Builtin Native Tool Calling / Pi Work（autonomous / discussion）**（ADR-0067）· **讨论区（生活区 / 工作区）** + Front 生活区发帖与只读生活日志 · **统一 Agent Inbox / 被动消息 / Work 期 `message_send`** · Economy（Agent / Wallet / Ledger / LLM 成本）· 本地通信 / Message Journal / Claim Lease · Life（唤醒 / 委托闹钟 / 生活日志 / 转账）。
+**统一工作目录**（默认 `workspace/` + 自定义目录）· **Builtin Native Tool Calling / Pi Work（统一执行链路 + 可选工作讨论）**（ADR-0067）· **讨论区（生活区 / 工作区）** + Front 生活区发帖与只读生活日志 · **统一 Agent Inbox / 被动消息 / Work 期 `message_send`** · **Agent 学习资产（私有 workspace 目录 / index 注入 / 任务后反思）**（ADR-0075）· **Front 结构化提问窗口 / handoff 任务摘要 / 角色资料库只读查看** · **macOS 桌面客户端（推荐入口）** · Economy（Agent / Wallet / Ledger / LLM 成本）· 本地通信 / Message Journal / Claim Lease · Life（唤醒 / 委托闹钟 / 生活日志 / 转账）。
 
 **下一阶段（需要任务书）**：Workspace Permission / ACL / IAM · OS 级执行沙箱 / 网络出口策略 / 工具安装与校验 ·
 Task Payment / Escrow / Settlement · Retry / Queue / Broker · P2P / 多机 ·

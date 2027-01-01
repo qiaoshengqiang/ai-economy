@@ -272,6 +272,32 @@ def test_front_turn_marks_truncated_prose_fallback():
     assert turn.to_dict()["truncated"] is True
 
 
+def test_front_emits_retry_event_after_failed_attempt():
+    calls = []
+    events = []
+
+    def think(_prompt):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("stream idle timeout")
+        return '{"intent":"direct_reply","reply":"好了"}'
+
+    runtime = FrontAgentRuntime(
+        "front", think,
+        stream_callback=events.append,
+        think_retries=1,
+    )
+    turn = runtime.decide_turn("你好")
+
+    assert turn.primary.reply == "好了"
+    retries = [item for item in events if item.get("type") == "retry"]
+    assert len(retries) == 1
+    assert retries[0]["attempt"] == 1
+    assert retries[0]["next_attempt"] == 2
+    assert retries[0]["max_attempts"] == 2
+    assert "stream idle timeout" in retries[0]["error"]
+
+
 def test_controller_warns_when_front_reply_still_truncated(tmp_path):
     from front.contracts import FrontDecision, FrontTurn
     from work.controller import AIEOSController, WorkJob
@@ -365,12 +391,23 @@ def test_controller_front_stream_snapshot_reset_and_cap(tmp_path):
         assert snapshot["status"] == "continuing"
         assert snapshot["continuation"] == 1
 
+        controller._front_stream_delta({
+            "type": "retry", "attempt": 1, "max_attempts": 3,
+            "error": "LLMTimeoutError: 流式输出空闲超时"})
+        snapshot = controller.front_stream_snapshot()
+        assert snapshot["status"] == "retrying"
+        assert snapshot["retry_attempt"] == 1
+        assert snapshot["retry_max_attempts"] == 3
+        assert "超时" in snapshot["last_error"]
+
         controller._front_stream_delta({"type": "reset"})
         snapshot = controller.front_stream_snapshot()
         assert snapshot["reasoning"] == ""
         assert snapshot["content"] == ""
         assert snapshot["continuation"] == 0
         assert snapshot["status"] == "thinking"
+        assert snapshot["retry_attempt"] == 0
+        assert snapshot["last_error"] == ""
 
         controller._front_stream_delta({
             "type": "content_delta",
@@ -457,6 +494,9 @@ def test_front_live_panel_wired_in_ui():
     assert "EventSource" in app
     assert "仅显示最近内容" in app
     assert "等待上一条 Front 请求结束" in app
+    assert "上次响应超时" in app
+    assert "正在重试" in app
+    assert "等待模型响应" in app
     assert "content_chars" in app
     assert ".front-live" in style
     assert '"front_stream"' in server or "front_stream" in server

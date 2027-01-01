@@ -22,11 +22,20 @@
 装好后的日常入口：
 
 ```bash
+# 推荐：macOS 桌面客户端（自动托管 / 复用本地引擎）
+cd desktop
+npm install
+npm run dev
+
+# 备用：浏览器入口 / 启动器
 ./aieos start
 ./aieos status
 ./aieos stop
 ./aieos logs -f
 ```
+
+> 当前推荐使用 macOS 桌面客户端；浏览器入口保留用于调试或没有 Node 环境时。
+> 桌面端详细说明见 [`../desktop/README.md`](../desktop/README.md) 与 [`RELEASE_NOTES_v0.3.2.md`](RELEASE_NOTES_v0.3.2.md)。
 
 ---
 

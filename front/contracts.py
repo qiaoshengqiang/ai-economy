@@ -74,6 +74,8 @@ class FrontBrief:
 
     goal: str
     brief_id: str = ""
+    #: 给人类看的任务卡片摘要（一句话目标 + 交付物）；不替代 task_text。
+    summary: str = ""
     human_text: str = ""
     #: 交给 Work Agent 的任务文本。可以是 Human 原文，也可以是 Front
     #: 判断后做的忠实重述；必须保持原意。所有需求 / 约束 / 验收都应
@@ -110,6 +112,12 @@ class FrontBrief:
         self.human_text = str(self.human_text or "").strip()
         self.task_text = str(
             self.task_text or self.goal or self.human_text).strip()
+        summary = " ".join(str(self.summary or "").split()).strip()
+        if not summary:
+            summary = " ".join(
+                (self.goal or self.task_text or self.human_text).split()
+            ).strip()
+        self.summary = summary[:120]
         self.front_notes = str(self.front_notes or "").strip()
         self.brief_id = str(self.brief_id or f"brief_{uuid.uuid4().hex[:12]}")
         self.created_at = str(self.created_at or utc_now_iso())
@@ -125,6 +133,7 @@ class FrontBrief:
         return {
             "brief_id": self.brief_id,
             "goal": self.goal,
+            "summary": self.summary,
             "human_text": self.human_text,
             "task_text": self.task_text,
             "front_notes": self.front_notes,
@@ -145,6 +154,7 @@ class FrontBrief:
         return cls(
             goal=str(data.get("goal") or ""),
             brief_id=str(data.get("brief_id") or ""),
+            summary=str(data.get("summary") or ""),
             human_text=str(data.get("human_text") or ""),
             task_text=str(data.get("task_text") or ""),
             front_notes=str(data.get("front_notes") or ""),
@@ -173,8 +183,12 @@ class FrontDecision:
     brief: Optional[FrontBrief] = None
     #: rework / follow_up
     task_id: str = ""
-    #: clarify
+    #: clarify：可选结构化提问窗口；reply 中仍然可以直接向人类提问。
     question: str = ""
+    #: clarify：可选选项（最多 5 个）；空 = 自由文本回答。
+    options: List[str] = field(default_factory=list)
+    #: clarify：是否允许自由文本补充；没有选项时始终允许。
+    allow_free_text: bool = True
     #: handoff：给 Work Agent / 最终回复的格式要求（不是任务需求）
     reply_style: str = ""
     #: handoff：Human 显式指定的执行者（路由约束，不是任务内容）。
@@ -248,6 +262,19 @@ class FrontDecision:
         if self.intent == FrontIntent.CLARIFY:
             if not str(self.question or "").strip():
                 self.question = "我需要再确认一下你的目标，能具体说明吗？"
+            clean_options: List[str] = []
+            raw_options = self.options
+            if isinstance(raw_options, (list, tuple)):
+                for item in raw_options:
+                    value = " ".join(str(item or "").split()).strip()
+                    if value and value not in clean_options:
+                        clean_options.append(value[:80])
+                    if len(clean_options) >= 5:
+                        break
+            self.options = clean_options
+            self.allow_free_text = bool(self.allow_free_text)
+            if not self.options:
+                self.allow_free_text = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -259,6 +286,8 @@ class FrontDecision:
             "front_notes": self.brief.front_notes if self.brief else "",
             "task_id": self.task_id,
             "question": self.question,
+            "options": list(self.options),
+            "allow_free_text": bool(self.allow_free_text),
             "reply_style": self.reply_style,
             "preferred_agent": self.preferred_agent,
             "budget": self.budget,

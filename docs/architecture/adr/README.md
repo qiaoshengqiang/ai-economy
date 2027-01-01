@@ -98,6 +98,7 @@
 | [0072](0072-all-agent-streaming-and-tool-truncation-guard.md) | **所有 Agent 的流式输出与工具截断保护** | Accepted（**V1 已实现**） | Worker / Life / Pi 无实时输出、截断 tool call 可能被执行 | Work / Life / LLM / UI |
 | [0073](0073-continuation-budget-scales-with-max-output-tokens.md) | **续写预算改为 `max_output_tokens × 2`** | Accepted（**V1 已实现**） | 固定 16384 小于 65536 单次上限且 Front / Tool Loop 口径不一致 | LLM / Front / Work |
 | [0074](0074-stream-checkpoints-resumability-and-audit.md) | **流式输出检查点、断点续写与成本审计** | Accepted（**V1 已实现**） | 流缓冲只在内存 / 中断从头来 / 续写成本无上限无审计 | LLM / Front / Work |
+| [0075](0075-agent-learning-assets-in-private-workspace.md) | **Agent 学习资产放在私有 workspace，由 Agent 自己维护** | Accepted（**V1 已实现**） | 私有目录本可读写 / 强校验学习服务过重 | Agent / Workspace / Work |
 | [0028](0028-read-visibility-and-native-communication.md) | **Read 靠 Task Participation；Communication 是 Agent 基础能力** | Accepted（实现为 FUTURE） | Read / Visibility / Communication | Workspace / Communication |
 
 ---

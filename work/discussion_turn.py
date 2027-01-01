@@ -448,6 +448,21 @@ class PiDiscussionOutbox:
     def has_pending(self) -> bool:
         return self.pending.is_dir() and any(self.pending.glob("*.json"))
 
+    def pending_actions(self) -> List[str]:
+        out: List[str] = []
+        if not self.pending.is_dir():
+            return out
+        for path in sorted(self.pending.glob("*.json")):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:                                 # noqa: BLE001
+                continue
+            if isinstance(payload, dict):
+                action = str(payload.get("action") or "").strip().lower()
+                if action:
+                    out.append(action)
+        return out
+
     def drain(
         self,
         service: Any,
@@ -637,6 +652,14 @@ class PiDiscussionOutbox:
                         item["post_id"] = post["post_id"]
                         item["seq"] = post["seq"]
                     elif action == "wait":
+                        others = [
+                            member for member in service.list_members(thread_id)
+                            if str(member.get("state") or "") == "active"
+                            and str(member.get("agent_id") or "") != str(actor)
+                        ]
+                        if not others:
+                            raise ValueError(
+                                "还没有其他讨论成员，不能等待讨论回复")
                         outcome["wait"] = True
                         item["ok"] = True
                     elif action == "close":

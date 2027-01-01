@@ -618,7 +618,7 @@ def test_controller_builtin_solo_task_uses_real_workdir_and_blocks_busy(
         task = store.get(created["task_id"])
         assert task.acceptance["workdir"] == str(project.resolve())
         assert task.acceptance["brief"]["goal"] == "修改项目"
-        assert task.acceptance["work_mode"] == "autonomous"
+        assert "work_mode" not in task.acceptance
         assert job.workdir == str(project.resolve())
 
         # 同一真实工作目录的未完成任务占用中 → 拒绝新建

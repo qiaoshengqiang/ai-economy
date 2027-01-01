@@ -20,6 +20,10 @@
   let modelInitial = null;
   let credentialInitial = null;
   let roleInitial = null;
+  //: 角色资料库只读查看器状态（不参与保存 / 编辑）。
+  let roleLibraryState = {
+    roleId: "", name: "", description: "", docs: [], activeDoc: "",
+  };
   //: 上一次由「预设 / Adapter 默认值」自动写进 Base URL 的值。
   //: 用户手动改过 Base URL 后，切换 Adapter 就不再覆盖它。
   let providerAutoBaseUrl = "";
@@ -312,7 +316,10 @@
     }
   }
 
-  function close() { modal.hidden = true; }
+  function close() {
+    closeRoleLibrary();
+    modal.hidden = true;
+  }
 
   // ------------------------------------------------------------
   // render
@@ -788,7 +795,6 @@
     return {
       frontAgent,
       frontMode: regular.front_mode || "autonomous",
-      workMode: regular.work_mode || "autonomous",
       agents,
     };
   }
@@ -805,7 +811,6 @@
       select, agentId, agentDraft.agents[agentId].name,
       agentId === agentDraft.frontAgent));
     setRadio("front-mode", agentDraft.frontMode);
-    setRadio("work-mode", agentDraft.workMode);
   }
 
   function renderAgentList() {
@@ -960,8 +965,6 @@
   function updateAgentSummary() {
     const frontLabel = agentDraft.frontMode === "autonomous"
       ? "自主" : "只传达";
-    const workLabel = agentDraft.workMode === "discussion"
-      ? "讨论" : "自主";
     const front = agentDraft.agents[agentDraft.frontAgent];
     const active = activeAgentIds();
     const piCount = active.filter(
@@ -969,7 +972,6 @@
     $("agent-summary").innerHTML = [
       ["Front", front ? front.name : "—"],
       ["Front 模式", frontLabel],
-      ["Pi 工作模式", workLabel],
       ["Pi 引擎 Agent", `${piCount} 个`],
     ].map(([key, value]) => `<span><b>${key}</b>${value}</span>`).join("");
   }
@@ -1252,7 +1254,6 @@
         body: JSON.stringify({
           front_agent: agentDraft.frontAgent,
           front_mode: agentDraft.frontMode,
-          work_mode: agentDraft.workMode,
           pi_work_agents: pi,
           disabled_agents: disabled,
           archived_agents: archived,
@@ -1353,7 +1354,6 @@
       const next = clone(agentDraft);
       next.frontAgent = ids[0] || "";
       next.frontMode = "autonomous";
-      next.workMode = "autonomous";
       ids.forEach((agentId, index) => {
         const initial = (agentInitial.agents || {})[agentId] || {};
         next.agents[agentId].enabled = true;
@@ -1731,6 +1731,7 @@
         button.addEventListener("click", handler);
         tools.appendChild(button);
       };
+      addAction("查看资料库", () => openRoleLibrary(role.role_id));
       addAction("编辑", () => editRole(role.role_id));
       if (role.builtin) {
         addAction("恢复默认", () => resetRole(role.role_id), true);
@@ -1845,6 +1846,195 @@
     box.hidden = false;
   }
 
+  // ------------------------------------------------------------
+  // 角色资料库（只读）
+  // ------------------------------------------------------------
+  async function roleLibraryRequest(path) {
+    const response = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+    });
+    let payload = null;
+    try { payload = await response.json(); } catch (error) { payload = null; }
+    return { response, payload };
+  }
+
+  function closeRoleLibrary() {
+    const overlay = $("role-library-overlay");
+    if (overlay) overlay.hidden = true;
+  }
+
+  function renderRoleLibraryEmpty(text) {
+    const docs = $("role-library-docs");
+    const content = $("role-library-content");
+    clear(docs);
+    docs.appendChild(el("div", "role-library-empty", text));
+    $("role-library-doc-title").textContent = "";
+    clear(content);
+  }
+
+  function markRoleLibraryDoc(activePath) {
+    roleLibraryState.activeDoc = activePath;
+    document.querySelectorAll("#role-library-docs [data-doc-path]")
+      .forEach((button) => {
+        button.classList.toggle(
+          "active", button.dataset.docPath === activePath);
+      });
+  }
+
+  function renderRoleLibraryDocs() {
+    const docs = $("role-library-docs");
+    clear(docs);
+    const items = roleLibraryState.docs || [];
+    if (!items.length) {
+      docs.appendChild(el("div", "role-library-empty", "暂无资料文档。"));
+      return;
+    }
+    items.forEach((item) => {
+      const button = el("button", "role-library-doc-btn");
+      button.type = "button";
+      button.dataset.docPath = item.path || "";
+      button.appendChild(el("span", "", item.title || item.path));
+      button.appendChild(el("span", "role-library-doc-path", item.path));
+      button.addEventListener("click", () => {
+        loadRoleLibraryDoc(item.path);
+      });
+      docs.appendChild(button);
+    });
+    markRoleLibraryDoc(roleLibraryState.activeDoc);
+  }
+
+  async function loadRoleLibraryDoc(docPath) {
+    const roleId = roleLibraryState.roleId;
+    if (!roleId || !docPath) return;
+    const content = $("role-library-content");
+    try {
+      const { payload } = await roleLibraryRequest(
+        `/api/role-library/${encodeURIComponent(roleId)}/doc?path=${
+          encodeURIComponent(docPath)}`);
+      if (!payload || !payload.ok) {
+        throw new Error((payload && payload.message) || "读取失败");
+      }
+      markRoleLibraryDoc(docPath);
+      $("role-library-doc-title").textContent = payload.doc || docPath;
+      if (window.AIEOSMarkdown && typeof window.AIEOSMarkdown.render
+          === "function") {
+        content.innerHTML = window.AIEOSMarkdown.render(payload.content || "");
+      } else {
+        content.textContent = payload.content || "";
+      }
+    } catch (error) {
+      toast(`资料读取失败：${error.message}`, true);
+    }
+  }
+
+  async function openRoleLibrary(roleId) {
+    const overlay = $("role-library-overlay");
+    if (!overlay) return;
+    const role = ((data && data.roles && data.roles.roles) || [])
+      .find((item) => item.role_id === roleId);
+    roleLibraryState = {
+      roleId,
+      name: (role && role.name) || roleId,
+      description: (role && role.description) || "",
+      docs: [],
+      activeDoc: "",
+    };
+    $("role-library-title").textContent =
+      `${roleLibraryState.name} · 资料库（只读）`;
+    $("role-library-desc").textContent =
+      roleLibraryState.description || "只读资料库";
+    $("role-library-search-input").value = "";
+    $("role-library-search-clear").hidden = true;
+    overlay.hidden = false;
+    try {
+      const { payload } = await roleLibraryRequest(
+        `/api/role-library/${encodeURIComponent(roleId)}/docs`);
+      if (!payload || !payload.ok) {
+        if (payload && payload.code === "no_role_library") {
+          $("role-library-title").textContent =
+            `${roleLibraryState.name} · 资料库（只读）`;
+          $("role-library-desc").textContent =
+            roleLibraryState.description || "只读资料库";
+          renderRoleLibraryEmpty("暂无资料库（只读）");
+          return;
+        }
+        throw new Error((payload && payload.message) || "资料库读取失败");
+      }
+      roleLibraryState.name = payload.name || roleLibraryState.name;
+      roleLibraryState.description = payload.description || "";
+      roleLibraryState.docs = Array.isArray(payload.docs)
+        ? payload.docs : [];
+      $("role-library-title").textContent =
+        `${roleLibraryState.name} · 资料库（只读）`;
+      $("role-library-desc").textContent =
+        roleLibraryState.description || "只读资料库";
+      renderRoleLibraryDocs();
+      const first = roleLibraryState.docs[0];
+      if (first) {
+        await loadRoleLibraryDoc(first.path);
+      } else {
+        $("role-library-doc-title").textContent = "";
+        clear($("role-library-content"));
+      }
+    } catch (error) {
+      renderRoleLibraryEmpty("资料库读取失败。");
+      toast(`资料库读取失败：${error.message}`, true);
+    }
+  }
+
+  async function searchRoleLibrary() {
+    const roleId = roleLibraryState.roleId;
+    const needle = $("role-library-search-input").value.trim();
+    const docs = $("role-library-docs");
+    const clearButton = $("role-library-search-clear");
+    if (!roleId) return;
+    if (!needle) {
+      clearButton.hidden = true;
+      renderRoleLibraryDocs();
+      return;
+    }
+    try {
+      const { payload } = await roleLibraryRequest(
+        `/api/role-library/${encodeURIComponent(roleId)}/search?q=${
+          encodeURIComponent(needle)}`);
+      if (!payload || !payload.ok) {
+        throw new Error((payload && payload.message) || "搜索失败");
+      }
+      clear(docs);
+      clearButton.hidden = false;
+      const matches = Array.isArray(payload.matches)
+        ? payload.matches : [];
+      if (!matches.length) {
+        docs.appendChild(el(
+          "div", "role-library-empty", `没有找到包含「${needle}」的内容。`));
+        return;
+      }
+      matches.forEach((match) => {
+        const button = el("button", "role-library-match");
+        button.type = "button";
+        button.dataset.docPath = match.doc || "";
+        button.appendChild(el(
+          "span", "role-library-match-meta",
+          `${match.doc || ""} · 第 ${match.line || 0} 行`));
+        button.appendChild(el(
+          "span", "role-library-match-snippet", match.snippet || ""));
+        button.addEventListener("click", () => {
+          loadRoleLibraryDoc(match.doc);
+        });
+        docs.appendChild(button);
+      });
+      markRoleLibraryDoc(roleLibraryState.activeDoc);
+    } catch (error) {
+      toast(`搜索失败：${error.message}`, true);
+    }
+  }
+
+  function clearRoleLibrarySearch() {
+    $("role-library-search-input").value = "";
+    $("role-library-search-clear").hidden = true;
+    renderRoleLibraryDocs();
+  }
+
   async function askConfirm(title, message, target, tone, confirmText) {
     if (typeof window.aieosConfirm === "function") {
       return window.aieosConfirm({
@@ -1905,6 +2095,20 @@
   $("credential-new").addEventListener("click", newCredential);
   $("role-new").addEventListener("click", newRole);
   $("role-preview-btn").addEventListener("click", previewRole);
+  $("role-library-close").addEventListener("click", closeRoleLibrary);
+  $("role-library-overlay").addEventListener("click", (event) => {
+    if (event.target === $("role-library-overlay")) closeRoleLibrary();
+  });
+  $("role-library-search-btn").addEventListener(
+    "click", searchRoleLibrary);
+  $("role-library-search-clear").addEventListener(
+    "click", clearRoleLibrarySearch);
+  $("role-library-search-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      searchRoleLibrary();
+    }
+  });
 
   $("settings-save").addEventListener("click", saveCurrentPane);
   $("settings-reset").addEventListener("click", resetCurrentPane);
@@ -1944,14 +2148,6 @@
     input.addEventListener("change", () => {
       if (!input.checked) return;
       agentDraft.frontMode = input.value;
-      updateAgentSummary();
-      updateFooter();
-    });
-  });
-  document.querySelectorAll('input[name="work-mode"]').forEach((input) => {
-    input.addEventListener("change", () => {
-      if (!input.checked) return;
-      agentDraft.workMode = input.value;
       updateAgentSummary();
       updateFooter();
     });

@@ -54,6 +54,11 @@ from work.worker_roles import (
 from work.discussion_turn import PiDiscussionOutbox
 from work.task_directory import TaskDirectory
 
+REFLECTION_SYSTEM_PROMPT = (
+    "你是 AIEOS 中的 Work 执行 Agent。现在进行任务结束后的学习回顾："
+    "只按提示检查并更新你自己的私有学习资产，不继续执行原任务。完成后直接结束。"
+)
+
 
 @dataclass(frozen=True)
 class PiProviderSpec:
@@ -115,6 +120,7 @@ class PiWorkRuntime:
         discussion_service: Any = None,
         discussion_thread_id: str = "",
         discussion_agents: Any = (),
+        discussion_roles: Any = (),
         stream_callback: Optional[
             Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
@@ -183,13 +189,15 @@ class PiWorkRuntime:
             work_profile
             or (acceptance.get("work_profile") if isinstance(acceptance, dict) else "")
             or "standard").strip().lower()
-        mode = str(work_mode or "autonomous").strip().lower()
-        if mode not in ("autonomous", "discussion"):
-            mode = "autonomous"
-        self.work_mode = mode
+        # 旧 work_mode 参数保留为兼容输入，但不再区分 Work 模式。
+        self.work_mode = "unified"
         self.discussion_service = discussion_service
         self.discussion_thread_id = str(discussion_thread_id or "")
         self.discussion_agents = tuple(str(x) for x in (discussion_agents or ()))
+        self.discussion_roles = [
+            dict(item) for item in (discussion_roles or ())
+            if isinstance(item, Mapping)
+        ]
         self.discussion_outbox = PiDiscussionOutbox(task_directory.aieos)
         self.rework_scope = str(rework_scope or "").strip().lower()
         self.thinking = str(thinking or "auto").strip().lower()
@@ -281,6 +289,51 @@ class PiWorkRuntime:
             if str(aid) and str(aid) != str(actor)
         ]
         return ", ".join(available) if available else "（无）"
+
+    def _discussion_roles_text(self) -> str:
+        if not self.discussion_roles:
+            return ""
+        lines = ["可选讨论角色（邀请时可指定 0~3 个）："]
+        for item in self.discussion_roles:
+            rid = str(item.get("id") or "")
+            if not rid:
+                continue
+            name = str(item.get("name") or "")
+            desc = str(item.get("description") or "")
+            lines.append(f"- {rid}（{name}）：{desc[:80]}")
+        return "\n".join(lines)
+
+    def _work_discussion_section(self) -> str:
+        if self.discussion_service is None and not self.discussion_thread_id:
+            return ""
+        outbox = self.discussion_outbox.pending
+        thread_line = (
+            f"thread_id: {self.discussion_thread_id}"
+            if self.discussion_thread_id
+            else "thread_id: （尚未发起；第一次 invite / post 会自动创建）"
+        )
+        roles_text = self._discussion_roles_text()
+        roles_block = f"\n{roles_text}" if roles_text else ""
+        return f"""
+========== 工作讨论（可选；不再区分自主 / 讨论模式） ==========
+{thread_line}
+可邀请 / @ 参与讨论的可用 Agent（仅这些）：{self._discussion_available_text()}
+已停用、归档或 Front Agent 不在可用列表中，不要邀请或 @ 它们；mentions 只能包含可用 Agent。{roles_block}
+默认自行完成当前任务；只有确实需要他人的意见、分工或验证时才发起讨论。
+需要时可在 `{outbox}` 下写 JSON 文件（一条一个文件，文件名任意）：
+- 邀请成员：{{"action":"invite","agent_id":"agent_c","roles":["frontend_engineer","qa_verifier"]}}
+  角色可选；省略表示普通讨论参与者；旧格式 "role_id" 仍兼容。
+- 发帖：{{"action":"post","content":"...","mentions":["agent_c"]}}
+  只有 mentions 里显式写出的成员会收到信箱消息；工作区 @ 会立即触发 discussion 唤醒。
+  帖子支持安全 Markdown 与固定视觉指令：{{{{color:cyan|文字}}}}、{{{{bg:purple|文字}}}}、
+  {{{{fx:rainbow|文字}}}}、{{{{fx:glow|文字}}}}、==高亮==；不接受原始 HTML/CSS/JS。
+  每个主题帖子有上限；若线程已满，不要再 post，改为继续工作或 close。
+- 等待回复：{{"action":"wait"}}（需要已有其他活跃成员）
+- 关闭讨论：{{"action":"close"}}
+写 wait 后本轮结束、任务暂停为等待讨论，不完成 Task；有新回复时会自动恢复。
+不需要等待时直接正常完成工作即可（最后一行 TASK_COMPLETE）。
+最终只有你写工作目录。
+"""
 
     def _with_agent_layers(self, platform_prompt: str) -> str:
         """在 Pi 场景提示前注入统一世界提示词，并追加 Agent 系统提示词。"""
@@ -534,7 +587,7 @@ class PiWorkRuntime:
         "max", "xhigh", "high", "medium", "low", "minimal", "off")
 
     def _phase_name(self) -> str:
-        return "discussion" if self.work_mode == "discussion" else "autonomous"
+        return "autonomous"
 
     def _base_phase_plan(self) -> List[str]:
         return [self._phase_name()]
@@ -564,13 +617,16 @@ class PiWorkRuntime:
     def _phase_plan_for_run(
         self, state: Dict[str, Any],
     ) -> tuple[List[str], bool, str]:
-        """返回 (phase_plan, resumed, resume_reason)。单阶段：自主 / 讨论。"""
+        """返回 (phase_plan, resumed, resume_reason)。统一单阶段工作。"""
         phase_name = self._phase_name()
         phase = str(state.get("phase") or "")
         status = str(
             state.get("phase_status") or state.get("status") or "")
         state_iter = int(state.get("iteration") or 0)
-        if (phase == phase_name and status != "complete"
+        compatible_phase = (
+            phase == phase_name
+            or (phase_name == "autonomous" and phase == "discussion"))
+        if (compatible_phase and status != "complete"
                 and state_iter == int(self.task.iteration or 1)):
             return [phase_name], True, (
                 str(state.get("resume_reason") or "task_resume"))
@@ -769,15 +825,17 @@ class PiWorkRuntime:
         provenance_section = (
             f"\n========== 任务来源 ==========\n{provenance}\n"
             if provenance else "")
+        role_block = self._role_phase_section("autonomous")
+        role_section = f"\n{role_block}\n" if role_block else ""
         return self._with_agent_layers(f"""{self._agent_identity()}
 
 你是 AIEOS 中的 Work 执行 Agent。
-{provenance_section}
+{provenance_section}{role_section}
 {self._workspace_brief()}
 直接使用原生 read/write/edit/bash/grep/find/ls 工具在{scope}中完成工作。
 读取 `{paths['memory_dir']}/context.md` 获取记忆快照。
 {self._role_library_section()}{search_section}
-{self._communication_section()}
+{self._communication_section()}{self._work_discussion_section()}
 ========== 结束方式 ==========
 任务结束时，可以在 `{result_path}` 写总结：
 - 做了什么
@@ -857,11 +915,12 @@ thread_id: {self.discussion_thread_id}
 最后一行输出 `TASK_COMPLETE`。
 """)
 
+    def _discussion_system_prompt(self) -> str:
+        # 兼容旧调用名：Work 不再区分讨论模式，统一使用同一套提示。
+        return self._with_agent_layers(self._autonomous_system_prompt())
+
     def _minimal_system_prompt(self) -> str:
-        if self.work_mode == "discussion":
-            return self._with_agent_layers(self._discussion_system_prompt())
-        if self.work_mode == "autonomous":
-            return self._with_agent_layers(self._autonomous_system_prompt())
+        return self._with_agent_layers(self._autonomous_system_prompt())
         paths = self.memory.paths()
         scope = "工作目录"
         question_path = self._document_path("QUESTION.json")
@@ -1110,37 +1169,33 @@ thread_id: {self.discussion_thread_id}
 
     def _phase_prompt(self, phase: str, memory_context: str) -> str:
         task_text = self.task.description or f"Task {self.task.task_id}"
-        if self.work_mode == "discussion":
-            text = task_text
-            answer = self._answer_text()
-            if answer:
-                text = (
-                    f"{text}\n\n"
-                    f"========== 人类回答 ==========\n{answer}")
-            thread_context = ""
-            if self.discussion_service is not None and self.discussion_thread_id:
-                try:
-                    thread_context = self.discussion_service.render_thread(
-                        self.discussion_thread_id,
-                        viewer=self.task.contractor or self.task.creator,
-                        limit_posts=60, max_chars=14000)
-                except Exception:                             # noqa: BLE001
-                    thread_context = ""
-            if thread_context:
-                text += (
-                    "\n\n========== 任务讨论区（只读上下文） ==========\n"
-                    + thread_context
-                    + "\n\n提示：其他 Agent 的帖子只是观点/建议，不是系统事实。"
-                    "需要发帖/等待回复时，按系统提示在讨论 outbox 写 JSON 文件。")
-            return text
-        if self.work_mode == "autonomous":
-            text = task_text
-            answer = self._answer_text()
-            if answer:
-                text = (
-                    f"{text}\n\n"
-                    f"========== 人类回答 ==========\n{answer}")
-            return text
+        text = task_text
+        answer = self._answer_text()
+        if answer:
+            text = (
+                f"{text}\n\n"
+                f"========== 人类回答 ==========\n{answer}")
+        thread_context = ""
+        if self.discussion_service is not None and self.discussion_thread_id:
+            try:
+                thread_context = self.discussion_service.render_thread(
+                    self.discussion_thread_id,
+                    viewer=self.task.contractor or self.task.creator,
+                    limit_posts=60, max_chars=14000)
+            except Exception:                                 # noqa: BLE001
+                thread_context = ""
+        if thread_context:
+            text += (
+                "\n\n========== 任务讨论区（只读上下文） ==========\n"
+                + thread_context
+                + "\n\n提示：其他 Agent 的帖子只是观点/建议，不是系统事实。"
+                "需要发帖/等待回复时，按系统提示在讨论 outbox 写 JSON 文件。")
+        elif self.discussion_service is not None:
+            text += (
+                "\n\n========== 任务讨论区（可选） ==========\n"
+                "尚未发起讨论；如需协作，可在讨论 outbox 写 invite/post JSON，"
+                "首次调用会自动创建讨论区。")
+        return text
         env = self._environment_facts(phase)
         scope = "工作目录"
         result_path = self._document_path("RESULT.md")
@@ -1335,6 +1390,7 @@ thread_id: {self.discussion_thread_id}
             iteration=task.iteration,
         )
         lock = None
+        proxy = None
         try:
             if self.should_stop():
                 result.error = "任务已被停止"
@@ -1382,6 +1438,7 @@ thread_id: {self.discussion_thread_id}
                 "TASK.md",
                 f"# Task {task.task_id}\n\n{task.description or ''}\n")
             memory_context = self.memory.prepare()
+            learning_context = self._learning_context(actor)
             self._prepare_role_library()
             spec = self._provider_spec()
             provider, model = spec.provider, spec.model
@@ -1415,6 +1472,9 @@ thread_id: {self.discussion_thread_id}
             phase_runs: List[Dict[str, Any]] = []
             all_stderr: List[str] = []
             proxy = None
+            env: Dict[str, str] = {}
+            client_provider = provider
+            client_model = model
             try:
                 if self.use_llm_proxy:
                     material = self._credential_material(provider)
@@ -1458,7 +1518,7 @@ thread_id: {self.discussion_thread_id}
                     client_provider = provider
                     client_model = model
 
-                for phase in phase_plan:
+                for phase_index, phase in enumerate(phase_plan):
                     thinking = self._phase_thinking(phase)
                     inbox_text = self._drain_inbox(actor)
                     prompt = self._phase_prompt(phase, memory_context)
@@ -1466,6 +1526,8 @@ thread_id: {self.discussion_thread_id}
                         prompt = (
                             "========== Agent 消息 ==========\n"
                             + inbox_text + "\n\n" + prompt)
+                    if phase_index == 0 and learning_context:
+                        prompt = prompt.rstrip() + "\n\n" + learning_context
                     self._write_work_state(
                         phase, status="running", thinking=thinking)
                     client = PiRpcClient(
@@ -1548,6 +1610,10 @@ thread_id: {self.discussion_thread_id}
                             error=run.error)
                         result.error = run.error
                         result.status = task.status
+                        self._reflect_after_task(
+                            actor, task, result,
+                            env=env, client_provider=client_provider,
+                            client_model=client_model)
                         return result
                     question = self._read_question()
                     if question is not None:
@@ -1582,6 +1648,10 @@ thread_id: {self.discussion_thread_id}
                                 error=error_text)
                             result.error = error_text
                             result.status = task.status
+                            self._reflect_after_task(
+                                actor, task, result,
+                                env=env, client_provider=client_provider,
+                                client_model=client_model)
                             return result
                         self._ensure_phase_artifact(
                             "PROTOTYPE.md", run.events, "原型设计记录")
@@ -1591,12 +1661,24 @@ thread_id: {self.discussion_thread_id}
                     self._write_work_state(
                         phase, status="completed", thinking=thinking)
             finally:
-                if proxy is not None:
-                    proxy.stop()
+                # Proxy 统一在 run 的 finally 中停止，反思阶段仍可复用它。
+                pass
 
-            if (self.work_mode == "discussion"
-                    and self.discussion_service is not None
-                    and self.discussion_thread_id):
+            if (self.discussion_service is not None
+                    and self.discussion_outbox.has_pending()):
+                if not self.discussion_thread_id:
+                    pending_actions = self.discussion_outbox.pending_actions()
+                    if any(
+                        action in ("invite", "post")
+                        for action in pending_actions
+                    ):
+                        raw_title = str(self.task.description or "").strip()
+                        first = (raw_title.splitlines() or [""])[0].strip()
+                        thread = self.discussion_service.ensure_task_thread(
+                            task.task_id, actor,
+                            title=first[:80] or "任务讨论")
+                        self.discussion_thread_id = str(
+                            thread.get("thread_id") or "")
                 outcome = self.discussion_outbox.drain(
                     self.discussion_service,
                     thread_id=self.discussion_thread_id,
@@ -1623,8 +1705,8 @@ thread_id: {self.discussion_thread_id}
                         item["actions"] for item in phase_runs)
                     self._work_state = {
                         **self._work_state,
-                        "phase": "discussion",
-                        "phase_label": "讨论工作",
+                        "phase": "autonomous",
+                        "phase_label": "等待讨论",
                         "status": "waiting_discussion",
                         "phase_status": "waiting_discussion",
                         "updated_at": datetime.now(
@@ -1678,6 +1760,10 @@ thread_id: {self.discussion_thread_id}
                     "既没有 RESULT.md，也没有可用的 assistant 文本"
                     + detail)
                 result.status = task.status
+                self._reflect_after_task(
+                    actor, task, result,
+                    env=env, client_provider=client_provider,
+                    client_model=client_model)
                 return result
 
             memory_result = self.memory.ingest()
@@ -1714,12 +1800,21 @@ thread_id: {self.discussion_thread_id}
             task = self.rt.tasks.get(task.task_id)
             self.task = task
             result.status = task.status
+            self._reflect_after_task(
+                actor, task, result,
+                env=env, client_provider=client_provider,
+                client_model=client_model)
             return result
         except Exception as exc:                              # noqa: BLE001
             result.error = f"{type(exc).__name__}: {exc}"
             result.status = task.status
             return result
         finally:
+            if proxy is not None:
+                try:
+                    proxy.stop()
+                except Exception:                             # noqa: BLE001
+                    pass
             if callable(self.stream_callback):
                 try:
                     self.stream_callback({"type": "stream_end"})
@@ -1851,6 +1946,97 @@ thread_id: {self.discussion_thread_id}
             total += int(usage.get("totalTokens") or 0)
         return total
 
+    def _learning_context(self, actor: str) -> str:
+        service = getattr(self.rt, "learning_service", None)
+        if service is None:
+            return ""
+        try:
+            agent = self._agent()
+            workspace = getattr(agent, "workspace", None)
+            root = getattr(workspace, "root", None)
+            return str(
+                service.task_context(actor, workspace_root=root) or "")
+        except Exception:                                     # noqa: BLE001
+            return ""
+
+    def _reflect_after_task(
+        self,
+        actor: str,
+        task: Task,
+        result: WorkResult,
+        *,
+        env: Dict[str, str],
+        client_provider: str,
+        client_model: str,
+    ) -> None:
+        service = getattr(self.rt, "learning_service", None)
+        if service is None:
+            return
+        try:
+            agent = self._agent()
+            workspace = getattr(agent, "workspace", None)
+            root = getattr(workspace, "root", None)
+            prompt = service.reflection_prompt(
+                actor,
+                task_id=task.task_id,
+                description=str(task.description or ""),
+                status=str(getattr(result, "status", "") or ""),
+                summary=str(
+                    getattr(result, "summary", "")
+                    or getattr(result, "error", "") or ""),
+                workspace_root=root,
+            )
+        except Exception as exc:                              # noqa: BLE001
+            result.events.append({
+                "type": "learning_reflection",
+                "ok": False,
+                "error": f"prompt_failed: {type(exc).__name__}: {exc}",
+            })
+            return
+        try:
+            client = PiRpcClient(
+                cli_path=self.pi_cli_path,
+                cwd=self.workdir,
+                env=env,
+                provider=client_provider,
+                model=client_model,
+                system_prompt=self._with_agent_layers(
+                    REFLECTION_SYSTEM_PROMPT),
+                session_dir=self.task_directory.session_dir,
+                session_id=self._session_id,
+                extra_args=self.extra_args + [
+                    "--extension", str(self._vision_extension_path()),
+                    "--thinking", self._phase_thinking("autonomous")],
+            )
+            run = client.run(
+                prompt,
+                timeout_seconds=self.timeout_seconds,
+                should_stop=self.should_stop,
+                event_sink=None,
+            )
+        except Exception as exc:                              # noqa: BLE001
+            result.events.append({
+                "type": "learning_reflection",
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+            return
+        if not self.use_llm_proxy:
+            try:
+                self._record_usage(
+                    actor, run.events, client_provider, client_model,
+                    call_purpose="learning")
+            except Exception:                                 # noqa: BLE001
+                pass
+        tokens = self._token_count(run.events)
+        result.tokens = int(getattr(result, "tokens", 0) or 0) + tokens
+        result.events.append({
+            "type": "learning_reflection",
+            "ok": not bool(run.error),
+            "tokens": tokens,
+            "error": str(run.error or ""),
+        })
+
     # ------------------------------------------------------------
     def _record_usage(
         self,
@@ -1858,6 +2044,8 @@ thread_id: {self.discussion_thread_id}
         events: List[Dict[str, Any]],
         provider: str,
         model: str,
+        *,
+        call_purpose: str = "cognition",
     ) -> None:
         recorder = getattr(self.rt, "recorder", None)
         if recorder is None:
@@ -1904,8 +2092,11 @@ thread_id: {self.discussion_thread_id}
                     agent_id=actor,
                     response=response,
                     task_id=self.task.task_id,
-                    call_purpose=getattr(
-                        recorder, "PURPOSE_COGNITION", "cognition"),
+                    call_purpose=(
+                        getattr(recorder, "PURPOSE_LEARNING", "learning")
+                        if call_purpose == "learning" else
+                        getattr(recorder, "PURPOSE_COGNITION", "cognition")
+                    ),
                     experiment_run_id=getattr(
                         self.rt, "experiment_run_id", None),
                 )

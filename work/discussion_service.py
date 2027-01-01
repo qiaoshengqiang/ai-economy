@@ -500,7 +500,12 @@ class DiscussionService:
             else:
                 assignments = []
                 args = []
-                if final_roles and not existing_roles:
+                # Owner 显式邀请并给出角色时，允许补充 / 更新讨论角色；
+                # 仅 @ 提及（incoming_roles 为空）不会清除已有角色。
+                if incoming_roles and incoming_roles != existing_roles:
+                    final_roles = list(incoming_roles)
+                    final_primary = final_roles[0] if final_roles else ""
+                    final_json = json.dumps(final_roles, ensure_ascii=False)
                     assignments.extend(["role_id = ?", "role_ids_json = ?"])
                     args.extend([final_primary, final_json])
                 if recap_pending:

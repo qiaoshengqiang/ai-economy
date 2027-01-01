@@ -36,6 +36,7 @@ from core.paths import (
     ENV_FILE, GLOBAL_CONFIG_FILE, GLOBAL_LLM_CONFIG_FILE,
 )
 from core.platform_support import default_platform
+from learning.scaffold import ensure_learning_scaffold_for_agent
 from llm.router import adapter_specs
 from work.life_policy import LifePolicy
 from core.system_prompt import DEFAULT_WORLD_PROMPT, world_prompt as normalize_world_prompt
@@ -673,9 +674,15 @@ class SystemConfigAdmin:
         _atomic_write(self.config_path, updated)
         try:
             self._validate(llm)
-        except Exception:
+            # 新增 Agent 时立即建立私有 workspace 学习目录与模板；
+            # 重启后 Workspace 初始化仍会幂等补齐，不覆盖已有内容。
+            ensure_learning_scaffold_for_agent(agent_id)
+        except Exception as exc:
             _atomic_write(self.config_path, original)
-            raise
+            if isinstance(exc, SettingsAdminError):
+                raise
+            raise SettingsAdminError(
+                f"创建 Agent 学习资产目录失败：{exc}") from exc
         self.restart_required = True
         result = self.snapshot()
         result["created_agent"] = agent_id

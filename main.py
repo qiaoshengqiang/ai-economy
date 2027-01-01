@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AI Economy OS v0.3.1 —— 启动入口 & 命令行工具
+AI Economy OS v0.3.2 —— 启动入口 & 命令行工具
 ============================================================
 
 【基本运行】
@@ -247,6 +247,9 @@ class Runtime:
     # 🔒 公共工具库只读；Agent 没有安装 / 下载 / 改写入口。
     tool_library: ToolLibrary
     tool_runner: ToolRunner
+
+    #: Agent 私有学习资产：目录脚手架、索引注入、任务结束反思。
+    learning_service: Any = None
 
     def agent(self, agent_id: str):
         return self.economy.agent(agent_id)
@@ -1395,6 +1398,10 @@ def build_runtime(
         platform=platform_adapter,
     )
 
+    from learning import LearningService
+
+    learning_service = LearningService()
+
     return Runtime(
         resolved_config=resolved,
         economy=economy,
@@ -1425,6 +1432,7 @@ def build_runtime(
         worktree_manager=worktree_manager,
         tool_library=tool_library,
         tool_runner=tool_runner,
+        learning_service=learning_service,
     )
 
 
@@ -1454,7 +1462,7 @@ def cmd_start(runtime: Runtime, args: argparse.Namespace) -> int:
         return 0
 
     system_name = str(economy.config.get("system.name", "AI Economy OS"))
-    system_version = str(economy.config.get("system.version", "0.3.1"))
+    system_version = str(economy.config.get("system.version", "0.3.2"))
 
     print_banner(system_name, system_version)
     print_agents(economy)
@@ -1963,7 +1971,7 @@ def cmd_demo(runtime: Runtime, args: argparse.Namespace) -> int:
     effective_provider = override or brain.provider
 
     banner_name = str(economy.config.get("system.name", "AI Economy OS"))
-    banner_version = str(economy.config.get("system.version", "0.3.1"))
+    banner_version = str(economy.config.get("system.version", "0.3.2"))
 
     print()
     print("=" * BANNER_WIDTH)
@@ -2161,7 +2169,7 @@ async def _communication_demo_async(
     receiver = economy.agent(receiver_id)
 
     banner_name = str(economy.config.get("system.name", "AI Economy OS"))
-    version = str(economy.config.get("system.version", "0.3.1"))
+    version = str(economy.config.get("system.version", "0.3.2"))
 
     print()
     print("=" * BANNER_WIDTH)
@@ -2689,7 +2697,7 @@ def cmd_task_demo(runtime: Runtime, args: argparse.Namespace) -> int:
 
     print()
     print("=" * 64)
-    print("        AI Economy OS v0.3.1")
+    print("        AI Economy OS v0.3.2")
     print("        Step 4A — Task Core Demo")
     print("=" * 64)
     print()
@@ -2979,7 +2987,7 @@ def cmd_capability_demo(runtime: Runtime, args: argparse.Namespace) -> int:
 
     print()
     print("=" * 66)
-    print("        AI Economy OS v0.3.1")
+    print("        AI Economy OS v0.3.2")
     print("        Step 4B — Capability & Delegation Demo")
     print("=" * 66)
     print()
@@ -3324,7 +3332,7 @@ def cmd_negotiation_demo(runtime: Runtime, args: argparse.Namespace) -> int:
 
     print()
     print("=" * 68)
-    print("        AI Economy OS v0.3.1")
+    print("        AI Economy OS v0.3.2")
     print("        Step 4C — Negotiation Demo")
     print("=" * 68)
     print()
@@ -3616,7 +3624,7 @@ def cmd_task_4d_demo(runtime: Runtime, args: argparse.Namespace) -> int:
 
     print()
     print("=" * 72)
-    print("        AI Economy OS v0.3.1")
+    print("        AI Economy OS v0.3.2")
     print("        Step 4D — Task Execution / Submission / Verification")
     print("=" * 72)
     print()
@@ -3974,7 +3982,7 @@ def cmd_reliability_demo(runtime: Runtime, args: argparse.Namespace) -> int:
 
     print()
     print("=" * 74)
-    print("        AI Economy OS v0.3.1")
+    print("        AI Economy OS v0.3.2")
     print("        Step 4D.1 — Reliability / Concurrency Hardening")
     print("=" * 74)
     print()
@@ -6896,7 +6904,7 @@ def cmd_reliability_multiprocess_demo(
 
     print()
     print("=" * 76)
-    print("        AI Economy OS v0.3.1")
+    print("        AI Economy OS v0.3.2")
     print("        Workspace Phase 0 — Multiprocess / Claim Lease")
     print("=" * 76)
     print()
@@ -7219,7 +7227,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="AI Economy OS v0.3.1 —— Agent 经济系统",
+        description="AI Economy OS v0.3.2 —— Agent 经济系统",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         parents=[shared],
         epilog="""

@@ -130,9 +130,15 @@ def _brief_from(payload: Dict[str, Any], human_text: str) -> Optional[FrontBrief
     front_notes = str(
         payload.get("front_notes")
         or raw.get("front_notes") or "").strip()
+    summary = str(
+        payload.get("summary")
+        or raw.get("summary")
+        or raw.get("goal")
+        or "").strip()
     try:
         return FrontBrief(
             goal=goal,
+            summary=summary,
             human_text=human_text,
             task_text=task_text or goal,
             front_notes=front_notes,
@@ -277,9 +283,11 @@ def parse_front_decision(
                 task_text = str(human_text or "").strip()
             if not task_text:
                 return None, "handoff_missing_task_text"
+            summary = str(payload.get("summary") or "").strip()
             if brief is None:
                 brief = FrontBrief(
                     goal=task_text,
+                    summary=summary,
                     human_text=human_text,
                     task_text=task_text,
                     front_notes=front_notes,
@@ -288,6 +296,8 @@ def parse_front_decision(
             else:
                 brief.human_text = str(human_text or brief.human_text)
                 brief.task_text = task_text
+                if summary:
+                    brief.summary = summary[:120]
                 brief.front_notes = front_notes or brief.front_notes
                 brief.reply_style = reply_style or brief.reply_style
             role, roles = _roles_from_payload(payload)
@@ -416,8 +426,17 @@ def parse_front_decision(
 
         if raw_intent == FrontIntent.CLARIFY:
             question = str(payload.get("question") or "").strip()
+            raw_options = payload.get("options")
+            if isinstance(raw_options, str):
+                raw_options = [raw_options]
+            options = raw_options if isinstance(raw_options, list) else []
+            allow_free_text = payload.get("allow_free_text", True)
             return FrontDecision(
                 intent=raw_intent, question=question,
+                options=options,
+                allow_free_text=(
+                    allow_free_text
+                    if isinstance(allow_free_text, bool) else True),
                 confidence=confidence,
                 reason=str(payload.get("reason") or "")), ""
 

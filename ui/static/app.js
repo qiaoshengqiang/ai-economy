@@ -5,7 +5,6 @@
   const $ = (id) => document.getElementById(id);
   const els = {
     frontBadge: $("front-badge"),
-    workModeBadge: $("work-mode-badge"),
     frontTiming: $("front-timing"),
     frontTimingText: document.querySelector("#front-timing .timing-text"),
     runningBadge: $("running-badge"),
@@ -73,6 +72,7 @@
     tasksCount: $("tasks-count"),
     taskFilters: $("task-filters"),
     questionModal: $("question-modal"),
+    questionTitle: $("question-title"),
     questionAgent: $("question-agent"),
     questionText: $("question-text"),
     questionOptions: $("question-options"),
@@ -114,6 +114,7 @@
   let taskFilter = "all";
   let activeQuestion = null;
   let lastQuestionKey = "";
+  const dismissedQuestionKeys = new Set();
   let audioContext = null;
   let pendingFront = null;
   let activityOpen = false;
@@ -188,16 +189,40 @@
     }
   }
 
-  function maybeQuestionSound(agents) {
-    const question = (agents || []).find((agent) => agent.question);
-    const key = question ? `${question.question.task_id}:${question.question.asked_at || ""}:${question.question.question || ""}` : "";
+  function questionKey(question) {
+    if (!question || typeof question !== "object") return "";
+    if (question.question_id) return `front|${question.question_id}`;
+    return [
+      question.task_id || "",
+      question.asked_at || "",
+      question.question || "",
+    ].join("|");
+  }
+
+  function maybeQuestionSound(agents, frontQuestions) {
+    const keys = [];
+    (agents || []).forEach((agent) => {
+      if (agent && agent.question) keys.push(questionKey(agent.question));
+    });
+    (frontQuestions || []).forEach((question) => {
+      const key = questionKey(question);
+      if (key) keys.push(key);
+    });
+    const key = keys.filter(Boolean).join("&&");
     if (key && key !== lastQuestionKey) playQuestionSound();
     lastQuestionKey = key;
   }
 
   function openQuestion(question) {
     activeQuestion = question;
-    els.questionAgent.textContent = question.task_id || "";
+    const isFrontQuestion = question.source === "front" || !!question.question_id;
+    if (els.questionTitle) {
+      els.questionTitle.textContent = isFrontQuestion
+        ? "Front 需要确认" : "Agent 需要确认";
+    }
+    els.questionAgent.textContent = isFrontQuestion
+      ? `${question.agent_name || "Front"}（Front 提问）`
+      : (question.task_id || "");
     els.questionText.textContent = question.question || "";
     els.questionOptions.innerHTML = "";
     (question.options || []).forEach((label, index) => {
@@ -221,9 +246,24 @@
     els.questionModal.hidden = false;
   }
 
-  function closeQuestion() {
+  function closeQuestion(dismiss = true) {
+    if (dismiss && activeQuestion) {
+      const key = questionKey(activeQuestion);
+      if (key) dismissedQuestionKeys.add(key);
+    }
     els.questionModal.hidden = true;
     activeQuestion = null;
+  }
+
+  function maybeOpenFrontQuestion() {
+    const questions = (
+      state && Array.isArray(state.front_questions)
+        ? state.front_questions : []
+    );
+    if (!questions.length || !els.questionModal.hidden) return;
+    const next = questions.find(
+      (question) => !dismissedQuestionKeys.has(questionKey(question)));
+    if (next) openQuestion(next);
   }
 
   async function submitQuestion() {
@@ -236,18 +276,25 @@
       showToast("请选择一个选项或输入回答", true);
       return;
     }
+    const isFrontQuestion = (
+      activeQuestion.source === "front" || !!activeQuestion.question_id);
     els.questionSubmit.disabled = true;
     try {
+      const payload = { answer, option_id: optionId };
+      if (isFrontQuestion) {
+        payload.question_id = activeQuestion.question_id || "";
+      } else {
+        payload.task_id = activeQuestion.task_id || "";
+      }
       await api("/api/answer", {
         method: "POST",
-        body: JSON.stringify({
-          task_id: activeQuestion.task_id,
-          answer,
-          option_id: optionId,
-        }),
+        body: JSON.stringify(payload),
       });
-      closeQuestion();
-      showToast("回答已提交，Agent 将继续");
+      closeQuestion(false);
+      showToast(
+        isFrontQuestion
+          ? "回答已提交，Front 将继续处理"
+          : "回答已提交，Agent 将继续");
       await refresh();
     } catch (error) {
       showToast(`提交失败：${error.message}`, true);
@@ -425,17 +472,28 @@
       stream.continuation,
       stream.reasoning_truncated,
       stream.content_truncated,
+      stream.retry_attempt,
+      stream.retry_max_attempts,
+      stream.last_error,
       reasoning.length,
       content.length,
     ]);
     const changed = signature !== liveStreamSignature;
     liveStream = stream;
     els.frontLive.hidden = false;
-    if (!changed) return;
-    liveStreamSignature = signature;
     const statusParts = [];
     if (stream.status === "queued") {
       statusParts.push("等待上一条 Front 请求结束…");
+    } else if (stream.status === "retrying") {
+      const attempt = Number(stream.retry_attempt || 0);
+      const maxAttempts = Number(stream.retry_max_attempts || 0);
+      const errorText = String(stream.last_error || "").toLowerCase();
+      const reason = errorText.includes("timeout")
+        ? "上次响应超时" : "上次响应失败";
+      statusParts.push(
+        attempt && maxAttempts
+          ? `${reason}，正在重试（${attempt}/${maxAttempts}）`
+          : `${reason}，正在重试`);
     } else if (stream.status === "continuing") {
       statusParts.push("截断续写中");
     } else {
@@ -454,14 +512,28 @@
         || content.length;
       statusParts.push(`输出仅显示最近内容（共 ${total} 字符）`);
     }
+    if (stream.status === "thinking" && stream.updated_at) {
+      const updatedMs = Date.parse(String(stream.updated_at));
+      if (Number.isFinite(updatedMs)) {
+        const idleSeconds = Math.floor((Date.now() - updatedMs) / 1000);
+        if (idleSeconds >= 15) {
+          statusParts.push(`等待模型响应（已 ${idleSeconds} 秒未更新）`);
+        }
+      }
+    }
     const hasReasoning = !!reasoning;
     const hasContent = !!content;
-    els.frontLiveStatus.textContent = (
-      stream.status === "queued"
+    const statusText = (
+      stream.status === "queued" || stream.status === "retrying"
         ? statusParts.join(" · ")
         : (hasReasoning || hasContent
           ? statusParts.join(" · ")
           : "等待模型输出…"));
+    if (els.frontLiveStatus.textContent !== statusText) {
+      els.frontLiveStatus.textContent = statusText;
+    }
+    if (!changed) return;
+    liveStreamSignature = signature;
     els.frontLiveReasoningWrap.hidden = !hasReasoning;
     if (els.frontLiveReasoning.textContent !== reasoning) {
       els.frontLiveReasoning.textContent = reasoning;
@@ -1188,13 +1260,16 @@
     const list = (agents || []).filter((agent) => !agent.archived);
     const settings = (state && state.settings) || {};
     const frontMode = settings.front_mode === "relay" ? "只传达" : "自主";
-    const workMode = settings.work_mode === "discussion" ? "讨论" : "自主";
     const taskMap = new Map((tasks || []).map((task) => [task.task_id, task]));
     const key = JSON.stringify({
       agents: list,
       front_mode: settings.front_mode || "autonomous",
-      work_mode: settings.work_mode || "autonomous",
-      tasks: (tasks || []).map((task) => [task.task_id, task.description]),
+      front_questions: (
+        state && Array.isArray(state.front_questions)
+          ? state.front_questions.map(questionKey) : []
+      ),
+      tasks: (tasks || []).map(
+        (task) => [task.task_id, task.summary || task.description]),
     });
     if (key === lastAgentsKey && els.agents.childElementCount) return;
     lastAgentsKey = key;
@@ -1248,8 +1323,8 @@
         tag.className = "tag front";
         tag.textContent = `Front · ${frontMode}`;
       } else {
-        tag.className = `tag ${workMode === "自主" ? "auto" : "flow"}`;
-        tag.textContent = `Work · ${workMode}`;
+        tag.className = "tag auto";
+        tag.textContent = "Work";
       }
       mode.appendChild(tag);
       row.appendChild(mode);
@@ -1258,11 +1333,14 @@
       task.className = "agent-task";
       if (agent.task_id) {
         const ref = taskMap.get(agent.task_id);
-        const desc = ref && ref.description
-          ? ` · ${ref.description.slice(0, 26)}`
+        const refText = ref
+          ? String(ref.summary || ref.description || "")
           : "";
+        const desc = refText ? ` · ${refText.slice(0, 26)}` : "";
         task.textContent = `${agent.task_id}${desc}`;
-        task.title = ref && ref.description ? ref.description : agent.task_id;
+        task.title = ref
+          ? (ref.summary || ref.description || agent.task_id)
+          : agent.task_id;
       } else {
         task.textContent = agent.has_brain ? "IDLE · ready" : "no brain";
       }
@@ -1313,16 +1391,27 @@
         row.appendChild(thinking);
       }
 
-      if (agent.question) {
+      const frontQuestion = (
+        isFront && state && Array.isArray(state.front_questions)
+          ? state.front_questions[0] : null
+      );
+      if (agent.question || frontQuestion) {
         const bubble = document.createElement("button");
         bubble.type = "button";
         bubble.className = "agent-question-bubble";
         bubble.textContent = "?";
-        bubble.title = "Agent 需要你的确认，点击回答";
-        bubble.setAttribute("aria-label", "回答 Agent 的问题");
+        const question = frontQuestion || {
+          ...agent.question,
+          task_id: agent.question.task_id || agent.task_id,
+        };
+        bubble.title = frontQuestion
+          ? "Front 需要你的确认，点击回答"
+          : "Agent 需要你的确认，点击回答";
+        bubble.setAttribute("aria-label", "回答问题");
         bubble.addEventListener("click", (event) => {
           event.stopPropagation();
-          openQuestion({ ...agent.question, task_id: agent.question.task_id || agent.task_id });
+          dismissedQuestionKeys.delete(questionKey(question));
+          openQuestion(question);
         });
         row.appendChild(bubble);
       }
@@ -1509,14 +1598,6 @@
         ? "Front 只传达"
         : (task.front_mode === "autonomous" ? "Front 自主" : "Front —");
       modes.appendChild(front);
-      const work = document.createElement("span");
-      work.className = task.work_mode === "autonomous"
-        ? "tag auto"
-        : (task.work_mode === "discussion" ? "tag flow" : "tag");
-      work.textContent = task.work_mode === "autonomous"
-        ? "Work 自主"
-        : (task.work_mode === "discussion" ? "Work 讨论" : "Work 默认");
-      modes.appendChild(work);
       const iteration = document.createElement("span");
       iteration.className = "tag";
       iteration.textContent = `迭代 ${task.iteration || 1}`;
@@ -1525,7 +1606,8 @@
 
       const desc = document.createElement("div");
       desc.className = "task-desc";
-      desc.textContent = task.description || "";
+      desc.textContent = task.summary || task.description || "";
+      if (task.description) desc.title = task.description;
       card.appendChild(desc);
 
       const meta = document.createElement("div");
@@ -2178,15 +2260,11 @@
     if (!state) return;
     const settings = state.settings || {};
     const frontMode = settings.front_mode === "relay" ? "只传达" : "自主";
-    const workAuto = settings.work_mode !== "discussion";
     const frontAgent = (state.agents || []).find(
       (agent) => agent.agent_id === state.front_agent);
     const frontLabel = (frontAgent && frontAgent.name) || state.front_agent || "—";
     els.frontBadge.textContent = `Front: ${frontLabel} · ${frontMode}`;
     els.frontBadge.classList.toggle("front-relay", frontMode === "只传达");
-    els.workModeBadge.textContent = `Work: ${workAuto ? "自主" : "讨论"}`;
-    els.workModeBadge.classList.toggle("work-auto", workAuto);
-    els.workModeBadge.classList.toggle("work-flow", !workAuto);
     els.runningBadge.textContent = `Running: ${state.running_jobs || 0}`;
     const unread = Number(state.activity_unread || 0);
     els.activityBadge.textContent = String(unread);
@@ -2214,10 +2292,11 @@
     }
     // 有选区时冻结列表重绘；用户点掉选区后，下一次轮询会补上最新数据。
     if (hasActiveTextSelection()) return;
-    maybeQuestionSound(state.agents || []);
+    maybeQuestionSound(state.agents || [], state.front_questions || []);
     renderMessages(state.messages || []);
     renderAgents(state.agents, state.tasks);
     renderTasks(state.tasks);
+    maybeOpenFrontQuestion();
   }
 
   async function refresh() {

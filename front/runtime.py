@@ -264,6 +264,7 @@ class FrontAgentRuntime:
         max_inspect: int = 4,
         wakeup: Optional[Dict[str, Any]] = None,
         memory_facts: str = "",
+        learning_context: str = "",
     ) -> FrontTurn:
         """
         识别 Human 意图。
@@ -320,7 +321,9 @@ class FrontAgentRuntime:
                 action_history=action_history,
                 context=context, project_context=project_context,
                 wakeup=wakeup, memory_facts=memory_facts,
-                max_inspect=max_inspect, previous_error=last_error)
+                max_inspect=max_inspect, previous_error=last_error,
+                learning_context=(
+                    learning_context if _step == 0 else ""))
             try:
                 raw = self._think_with_retry(
                     prompt, images=pending_images or None)
@@ -933,7 +936,7 @@ class FrontAgentRuntime:
             prompt
             + "\n\n上一次没有输出任何内容。请基于上面的对话和动作结果，"
               "直接输出下一步：继续一个动作，或给出最终 JSON 决定。")
-        for _ in range(attempts):
+        for attempt_index in range(1, attempts + 1):
             current = empty_prompt if saw_empty else prompt
             if pending_resume is not None:
                 state = pending_resume
@@ -946,6 +949,14 @@ class FrontAgentRuntime:
                     last = exc
                     self._emit_stream({"type": "checkpoint_flush"})
                     pending_resume = self._load_resume_state()
+                    if attempt_index < attempts:
+                        self._emit_stream({
+                            "type": "retry",
+                            "attempt": attempt_index,
+                            "next_attempt": attempt_index + 1,
+                            "max_attempts": attempts,
+                            "error": f"{type(exc).__name__}: {exc}",
+                        })
                     continue
             self.last_continuations = 0
             self.last_continuation_tokens = 0
@@ -1018,8 +1029,24 @@ class FrontAgentRuntime:
                 )
                 self._emit_stream({"type": "checkpoint_flush"})
                 pending_resume = self._load_resume_state()
+                if attempt_index < attempts:
+                    self._emit_stream({
+                        "type": "retry",
+                        "attempt": attempt_index,
+                        "next_attempt": attempt_index + 1,
+                        "max_attempts": attempts,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
                 continue
             saw_empty = True
+            if attempt_index < attempts:
+                self._emit_stream({
+                    "type": "retry",
+                    "attempt": attempt_index,
+                    "next_attempt": attempt_index + 1,
+                    "max_attempts": attempts,
+                    "error": "empty_output",
+                })
         self._checkpoint_update(
             status="interrupted",
             resumable=bool(self._load_resume_state()),
@@ -1096,6 +1123,7 @@ class FrontAgentRuntime:
         memory_facts: str = "",
         max_inspect: int = 4,
         previous_error: str = "",
+        learning_context: str = "",
     ) -> str:
         error_text = ""
         if previous_error:
@@ -1305,14 +1333,16 @@ Task 能力的事实边界（由系统强制，不靠你猜）：
 - 闹钟续期由 schedule 决定：once 触发后结束；every 按周期自动续期。
 - 本轮不能 interrupt / cancel / artifacts / set_mode。
 """
+        learning_text = str(learning_context or "").strip()
+        learning_section = (
+            f"\n\n{learning_text}\n" if learning_text else "")
         return f"""{self.agent_identity}
 
 你是面向人类的入口。
 
 请自然对话，使用人类使用的语言。你可以使用自己的私有 workspace 和草稿，
 也可以把工作交给 Work Agent。没有指定 Agent 的 handoff 会由你发布为
-开放任务（OFFERED Task）；指定 Agent 的 handoff 由 Worker 创建 Task。
-
+开放任务（OFFERED Task）；指定 Agent 的 handoff 由 Worker 创建 Task。{learning_section}
 ========== 输入方式事实 ==========
 - 用户可能使用语音输入；转写文本可能有错字、漏字、断句或同音词错误。
 - 遇到语义不顺、指代不清或明显错乱时，先结合上下文确认；
@@ -1445,6 +1475,9 @@ Role 是弱信号；work_profile 依据任务本身判断。
    字段来源：
    - human_text：Human 对 Front 的原话，不一定是需求；可能是补充、纠正、上下文或闲聊。
    - task_text：你给 Worker 的任务说明，是 Worker 执行的内容。
+   - summary：给人类看的任务卡片摘要，一句话概括目标 + 交付物；
+     不替代 task_text，不要复制整段任务说明；建议 20-60 字，最多 120 字。
+     每个 handoff 都必须生成 summary（批量 handoff 时每个任务各自生成）。
    - front_notes：你的判断 / 建议 / 取舍，Worker 能看到，但不是硬要求。
    - reply：只给人类看的回复；不要假设它已经传达给 Worker。
    Worker 依据 task_text 执行；需求、约束、验收标准、交付物写进 task_text。
@@ -1465,6 +1498,7 @@ Role 是弱信号；work_profile 依据任务本身判断。
    也不能逃逸根目录；系统会自动创建该子目录。
    brief.files 携带你准备好的文件。
    {{"intent":"handoff",
+     "summary":"一句话任务摘要（给任务卡片显示）",
      "task_text":"...",
      "front_notes":"...",
      "roles":["worker 角色 id 之一（可多个，按主次排序）"],
@@ -1509,8 +1543,15 @@ Role 是弱信号；work_profile 依据任务本身判断。
    需要展示文件内容时使用 artifact_read。
    {{"intent":"artifacts","task_id":"...","reply":"...","reason":"..."}}
 
-8. clarify —— 当选择很重要时询问人类。
-   {{"intent":"clarify","question":"...","reason":"..."}}
+8. clarify —— 可选的结构化提问窗口：当需要人类从明确选项中选择，
+   或需要阻塞等待确认后再继续时使用。系统会弹出提问窗口，收到回答后
+   你会带着上下文继续处理。
+   options：可选选项列表（最多 5 个）；allow_free_text：是否允许自由补充，
+   默认 true；没有选项时始终允许自由输入。
+   也可以在 reply 中直接用自然语言向人类提问，这不被禁止；
+   普通回复里的提问不会弹窗，人类需要再发一条消息回复。
+   {{"intent":"clarify","question":"...","options":["选项 A","选项 B"],
+     "allow_free_text":true,"reason":"..."}}
 
 9. inspect —— 只读 Task 事实；{inspect_cap_text}。
    返回 Task 的 workspace_path（工作目录路径）、状态摘要、job/rounds/files，
@@ -1522,12 +1563,11 @@ Role 是弱信号；work_profile 依据任务本身判断。
    inspect 不能和其他最终动作放在同一回合。
    {{"intent":"inspect","task_id":"...","reason":"..."}}
 
-10. set_mode —— 修改 Front / Pi 的全局模式，不创建 Task。
+10. set_mode —— 修改 Front 模式，不创建 Task。
    front_mode：autonomous | relay（可选）
-   work_mode：autonomous | discussion（可选；只影响之后创建的 Pi Task）
-   {{"intent":"set_mode","front_mode":"relay","work_mode":"autonomous",
+   {{"intent":"set_mode","front_mode":"relay",
      "reply":"...","reason":"..."}}
-   未提供的字段保持不变。修改后对新任务生效。
+   未提供的字段保持不变。Work 目前只有一种模式；是否发起工作区讨论由 Worker 自己决定。
 
 一个回合内多个动作：
 {{"decisions":[

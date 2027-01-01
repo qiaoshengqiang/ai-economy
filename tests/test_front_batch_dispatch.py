@@ -64,6 +64,29 @@ def _handoff(goal, *, preferred="", reply="", workdir=""):
     )
 
 
+def test_front_control_job_runs_when_all_worker_slots_are_full(tmp_path):
+    controller, _executor = _controller(tmp_path)
+    controller.max_parallel_teams = 1
+    controller._active_jobs = 1  # 模拟已有 1 个 Worker Task 占满并行槽位
+    controller._front_runtime = lambda *args, **kwargs: object()
+    controller._front_turn = lambda *args, **kwargs: FrontTurn(
+        decisions=[FrontDecision(
+            intent=FrontIntent.DIRECT_REPLY,
+            reply="明白，正在处理停止请求")],
+        raw_output="{}",
+    )
+    job = WorkJob(job_id="job_control", human_text="把正在做的任务停止")
+    controller._jobs[job.job_id] = job
+    controller._job_order.append(job.job_id)
+    try:
+        controller._run_job(job)
+        assert job.status == JobStatus.DIRECT_REPLY
+        assert job.summary == "明白，正在处理停止请求"
+        assert controller._active_jobs == 1, "Front 控制请求不占任务槽位"
+    finally:
+        controller.close()
+
+
 def test_batch_dispatch_uses_distinct_workdirs_and_reserves_workers(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
@@ -307,6 +330,35 @@ def test_child_job_skips_front_and_uses_assigned_worker(tmp_path):
         assert called == [("子任务", None, "agent_b")]
         assert child.status == JobStatus.COMPLETED
         assert controller.availability.state("agent_b") == "IDLE"
+    finally:
+        controller.close()
+
+
+def test_batch_child_releases_worker_assigned_during_handoff(tmp_path):
+    controller, _executor = _controller(tmp_path)
+    child = WorkJob(
+        job_id="job_batch_auto_b1",
+        human_text="子任务",
+        batch_id="job_batch_auto",
+        parent_job_id="job_batch_auto",
+        batch_index=1,
+        batch_size=1,
+        precomputed_decision=_handoff("自动分配子任务"),
+    )
+    acquired = controller.availability.try_acquire("agent_b")
+    assert acquired is True
+    controller._bind_agent("agent_b", child, "WORKER")
+    controller._bind_task_to_agents(["agent_b"], "task_auto")
+
+    def fake_handoff(job, decision, front):
+        assert job.assigned_worker == ""
+        return "agent_b", []
+
+    controller._run_handoff_solo = fake_handoff
+    try:
+        controller._run_job(child)
+        assert controller.availability.state("agent_b") == "IDLE"
+        assert "agent_b" not in controller._agent_tasks
     finally:
         controller.close()
 

@@ -1,5 +1,10 @@
 # AIEOS Desktop（macOS）
 
+> **当前推荐入口：macOS 桌面客户端（v0.3.2）**
+> 原生窗口、自动托管 / 复用本地 Python 引擎、SSE 事件流、原生通知、Dock badge、
+> 原生目录选择、菜单与托盘、讨论区 / 生活日志独立窗口。
+> 浏览器入口保留为备用 / 调试方式。
+
 Electron + TypeScript 桌面壳，继续使用仓库里的 Python AIEOS 引擎。
 它不是浏览器套壳：前端静态资源通过 `aieos://app/` 自定义协议加载，
 `/api/*` 由 Electron 主进程代理到本地回环上的 Python 引擎。

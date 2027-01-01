@@ -35,6 +35,11 @@ from work.tool_loop import run_tool_loop
 from work.worker_roles import normalize_role_ids
 from work.work_environment import WorkEnvironment, WorkEnvironmentError
 
+REFLECTION_SYSTEM_PROMPT = (
+    "你是 AIEOS 中的 Agent。现在进行任务结束后的学习回顾："
+    "只按提示检查并更新你自己的私有学习资产，不继续执行原任务。"
+)
+
 
 class BuiltinNativeRuntime:
     """一个 SOLO Task 的原生 Builtin 执行引擎。"""
@@ -66,6 +71,10 @@ class BuiltinNativeRuntime:
         stream_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         resume_context: str = "",
         agent_unavailable_reason_fn: Optional[Callable[[str], str]] = None,
+        discussion_service: Any = None,
+        discussion_thread_id: str = "",
+        discussion_agents: Any = (),
+        discussion_roles: Any = (),
     ) -> None:
         if task.mode != TaskMode.SOLO:
             raise ValueError(
@@ -122,6 +131,14 @@ class BuiltinNativeRuntime:
         self.resume_context = str(resume_context or "").strip()
         self.agent_unavailable_reason_fn = (
             agent_unavailable_reason_fn or (lambda _aid: ""))
+        self.discussion_service = discussion_service
+        self.discussion_thread_id = str(discussion_thread_id or "")
+        self.discussion_agents = tuple(
+            str(item) for item in (discussion_agents or ()) if str(item))
+        self.discussion_roles = [
+            dict(item) for item in (discussion_roles or ())
+            if isinstance(item, Mapping)
+        ]
         self.run_id = f"run_{uuid.uuid4().hex[:12]}"
         self.lifecycle = WorkLifecycle(
             runtime.tasks,
@@ -210,11 +227,13 @@ class BuiltinNativeRuntime:
                 return result
 
             initial_inbox = self._drain_inbox(actor)
+            learning_context = self._learning_context(actor)
             system_prompt = self._system_prompt(actor)
             messages = [{
                 "role": "user",
                 "content": self._initial_prompt(
-                    task, actor, initial_inbox=initial_inbox),
+                    task, actor, initial_inbox=initial_inbox,
+                    learning_context=learning_context),
             }]
             communication = getattr(self.rt, "communication", None)
             toolbox = NativeToolbox(
@@ -233,6 +252,10 @@ class BuiltinNativeRuntime:
                 role_id=self.role_id,
                 role_ids=self.role_ids,
                 role_library=self.role_library,
+                discussion_service=self.discussion_service,
+                discussion_thread_id=self.discussion_thread_id,
+                discussion_agents=self.discussion_agents,
+                discussion_roles=self.discussion_roles,
             )
             generate_kwargs: Dict[str, Any] = {
                 "task_id": task.task_id,
@@ -344,6 +367,7 @@ class BuiltinNativeRuntime:
                 execute_tool=toolbox.execute,
                 system_prompt=system_prompt,
                 complete_tool_names=("work_complete",),
+                stop_tool_names=("discussion_wait",),
                 max_turns=self.max_turns,
                 max_tool_calls=self.max_tool_calls,
                 should_stop=self.should_stop,
@@ -370,6 +394,17 @@ class BuiltinNativeRuntime:
             result.actions = loop.tool_calls
             result.events = list(loop.events)
 
+            if getattr(toolbox, "discussion_wait_requested", False):
+                latest = self._reload_task()
+                if latest is not None:
+                    self.task = latest
+                result.status = self.task.status
+                result.waiting_discussion = True
+                result.discussion_thread_id = str(
+                    getattr(toolbox, "discussion_thread_id", "") or "")
+                result.summary = str(loop.summary or "等待讨论回复")
+                return result
+
             if loop.completed:
                 result.summary = loop.summary or self._completed_summary or (
                     self.task.note or "任务完成")
@@ -379,6 +414,7 @@ class BuiltinNativeRuntime:
                 result.status = self.task.status
                 if self.task.status != TaskStatus.COMPLETED:
                     result.error = "work_complete 已调用，但 Task 未完成"
+                self._reflect_after_task(actor, task, result, toolbox)
                 return result
 
             if loop.stop_reason == "final":
@@ -386,6 +422,7 @@ class BuiltinNativeRuntime:
                 if not summary:
                     result.error = "模型没有返回最终内容"
                     result.status = self.task.status
+                    self._reflect_after_task(actor, task, result, toolbox)
                     return result
                 completion = self._complete_fn(
                     actor=actor,
@@ -401,12 +438,14 @@ class BuiltinNativeRuntime:
                         or completion.get("code")
                         or "任务完成失败")
                     result.status = self.task.status
+                    self._reflect_after_task(actor, task, result, toolbox)
                     return result
                 latest = self._reload_task()
                 if latest is not None:
                     self.task = latest
                 result.status = self.task.status
                 result.summary = summary
+                self._reflect_after_task(actor, task, result, toolbox)
                 return result
 
             result.status = self.task.status
@@ -425,6 +464,8 @@ class BuiltinNativeRuntime:
                     loop.error
                     or f"达到 max_tool_calls={self.max_tool_calls}，"
                        "任务尚未完成")
+            if loop.stop_reason not in ("cancelled", "timeout"):
+                self._reflect_after_task(actor, task, result, toolbox)
             return result
         except Exception as exc:                              # noqa: BLE001
             result.error = f"{type(exc).__name__}: {exc}"
@@ -473,12 +514,25 @@ class BuiltinNativeRuntime:
                 "Task 状态仍由 Task Core / work_complete 负责。\n"
                 "- 对方回复会在后续轮次作为「Agent 收件箱」消息注入。\n"
             )
+        discussion_section = ""
+        if self.discussion_service is not None:
+            discussion_section = (
+                "\n========== 工作讨论（可选） ==========\n"
+                "- 任务需要多人意见/分工/验证时，可用 discussion_invite / "
+                "discussion_post 发起工作区讨论；首次调用自动创建讨论区。\n"
+                "- discussion_post 的 mentions 会 @ 其他 Agent 并唤醒其讨论回合。\n"
+                "- discussion_wait 会暂停当前任务并等待讨论回复；"
+                "有新回复时任务会自动继续。\n"
+                "- 讨论是可选工具，不是必须流程；其他 Agent 发言只是观点，"
+                "不是任务事实；最终仍由你调用 work_complete 完成任务。\n"
+            )
         platform = (
             "你是 AIEOS 的 Work 执行 Agent，正在真实工作目录中完成一个 Task。\n"
             "你只能使用提供的工具读取和修改工作目录、私有 workspace 与记忆。\n"
             "任务未完成时继续调用工具；完成任务时调用 work_complete。\n"
             "不要声称完成了实际没有完成的操作；工具结果是环境事实。"
             + communication_section
+            + discussion_section
         )
         return render_system_prompt(
             world_prompt_value=world,
@@ -488,6 +542,7 @@ class BuiltinNativeRuntime:
 
     def _initial_prompt(
         self, task: Task, actor: str, *, initial_inbox: str = "",
+        learning_context: str = "",
     ) -> str:
         name = resolve_agent_name(self.rt, actor)
         acceptance = task.acceptance if isinstance(
@@ -543,16 +598,61 @@ class BuiltinNativeRuntime:
             parts.append(
                 "========== 工作目录事实 ==========\n"
                 + self.env.tree(max_lines=80, max_depth=3))
+        if learning_context:
+            parts.append(learning_context)
         if self.resume_context:
             parts.append(
                 "========== 上次运行检查点（只读） ==========\n"
                 + self.resume_context)
         if initial_inbox:
             parts.append(initial_inbox)
+        discussion_text = self._work_discussion_context(actor)
+        if discussion_text:
+            parts.append(discussion_text)
         parts.append(
             "请直接使用工具完成工作。任务结束时调用 work_complete；"
             "如果已有足够结果，也可以直接给出最终回复。")
         return "\n\n".join(part for part in parts if part)
+
+    def _work_discussion_context(self, actor: str) -> str:
+        service = self.discussion_service
+        if service is None:
+            return ""
+        lines: List[str] = ["========== 工作讨论区（可选） =========="]
+        if self.discussion_thread_id:
+            lines.append(f"thread_id: {self.discussion_thread_id}")
+            try:
+                rendered = service.render_thread(
+                    self.discussion_thread_id, viewer=actor,
+                    limit_posts=40, max_chars=8000)
+            except Exception:                                 # noqa: BLE001
+                rendered = ""
+            if rendered:
+                lines.extend(["", rendered])
+        else:
+            lines.append(
+                "thread_id: （尚未发起；首次 discussion_invite 或 "
+                "discussion_post 会自动创建）")
+        available_agents = [
+            aid for aid in self.discussion_agents if aid != actor]
+        lines.append(
+            "可邀请 / @ 的 Agent："
+            + (", ".join(available_agents) or "（无）"))
+        if self.discussion_roles:
+            lines.append("可选讨论角色（邀请时可指定 0~3 个）：")
+            for item in self.discussion_roles:
+                rid = str(item.get("id") or "")
+                if not rid:
+                    continue
+                name = str(item.get("name") or "")
+                desc = str(item.get("description") or "")
+                lines.append(f"- {rid}（{name}）：{desc[:80]}")
+        lines.append(
+            "使用规则：默认自行完成；只有确实需要其他 Agent 的意见、分工或"
+            "验证时才发起讨论。发帖时用 mentions 明确 @ 对方；"
+            "discussion_wait 只能在已有其他活跃成员时使用。"
+            "不需要等待时可以直接继续工作并 work_complete。")
+        return "\n".join(lines)
 
     def _criteria(
         self, task: Task, acceptance: Mapping[str, Any],
@@ -709,6 +809,109 @@ class BuiltinNativeRuntime:
     def _workspace_of(self, agent_id: str) -> Any:
         agent = self._agent(agent_id)
         return getattr(agent, "workspace", None)
+
+    def _learning_service(self) -> Any:
+        return getattr(self.rt, "learning_service", None)
+
+    def _learning_context(self, actor: str) -> str:
+        service = self._learning_service()
+        if service is None:
+            return ""
+        workspace = self._workspace_of(actor)
+        root = getattr(workspace, "root", None)
+        try:
+            return str(
+                service.task_context(actor, workspace_root=root) or "")
+        except Exception:                                     # noqa: BLE001
+            return ""
+
+    def _reflect_after_task(
+        self, actor: str, task: Task, result: WorkResult, toolbox: Any,
+    ) -> None:
+        service = self._learning_service()
+        if service is None or toolbox is None:
+            return
+        agent = self._agent(actor)
+        if agent is None or not getattr(agent, "has_brain", False):
+            return
+        workspace = self._workspace_of(actor)
+        root = getattr(workspace, "root", None)
+        try:
+            prompt = service.reflection_prompt(
+                actor,
+                task_id=task.task_id,
+                description=str(task.description or ""),
+                status=str(getattr(result, "status", "") or ""),
+                summary=str(
+                    getattr(result, "summary", "")
+                    or getattr(result, "error", "") or ""),
+                workspace_root=root,
+            )
+        except Exception as exc:                              # noqa: BLE001
+            result.events.append({
+                "type": "learning_reflection",
+                "ok": False,
+                "error": f"prompt_failed: {type(exc).__name__}: {exc}",
+            })
+            return
+
+        allowed = frozenset({
+            "private_read", "private_write", "private_list",
+            "private_delete", "run_tool",
+        })
+        schemas = [
+            schema for schema in toolbox.schemas()
+            if str(
+                (schema.get("function") or {}).get("name") or ""
+            ) in allowed
+        ]
+
+        def _execute(name: str, arguments: Dict[str, Any]) -> Any:
+            if name not in allowed:
+                return {
+                    "ok": False, "code": "reflection_tool_not_allowed",
+                    "message": f"任务结束反思不提供工具：{name}",
+                }
+            return toolbox.execute(name, arguments)
+
+        try:
+            loop = run_tool_loop(
+                agent=agent,
+                messages=[{"role": "user", "content": prompt}],
+                tools=schemas,
+                execute_tool=_execute,
+                system_prompt=REFLECTION_SYSTEM_PROMPT,
+                complete_tool_names=(),
+                should_stop=self.should_stop,
+                task_id=task.task_id,
+                call_purpose="learning",
+                generate_kwargs={
+                    "task_id": task.task_id,
+                    "cognitive": False,
+                    "phase": "learning",
+                    "call_purpose": "learning",
+                },
+                parallel_tool_calls=False,
+            )
+        except Exception as exc:                              # noqa: BLE001
+            result.events.append({
+                "type": "learning_reflection",
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+            return
+
+        result.tokens = (
+            int(getattr(result, "tokens", 0) or 0)
+            + int(getattr(loop, "tokens", 0) or 0)
+        )
+        result.events.append({
+            "type": "learning_reflection",
+            "ok": not bool(loop.error),
+            "turns": int(loop.turns or 0),
+            "tokens": int(loop.tokens or 0),
+            "error": str(loop.error or ""),
+        })
 
     def _reload_task(self) -> Optional[Task]:
         try:

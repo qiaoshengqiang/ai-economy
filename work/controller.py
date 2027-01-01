@@ -51,6 +51,7 @@ from services.alarm_service import AlarmService, WakeupDispatcher
 from services.wake_pool import WakePool
 from services.artifacts import MAX_READ_LINES, read_artifact
 from services.messaging import send_message_as
+from services.role_library import RoleLibrary
 from work.task_offer_service import TaskOfferService, is_expired
 from services.private_workspace import (
     delete_private,
@@ -214,6 +215,8 @@ class WorkJob:
     #: 完整的 FrontDecision（含 brief / task_text / raw_output）。
     #: 🔒 只进 job log，不进高频轮询的 state。
     front_decision: Dict[str, Any] = field(default_factory=dict)
+    #: Front 提问的回答上下文：人类回答之前 clarify 问题后继续处理。
+    answer_context: Dict[str, Any] = field(default_factory=dict)
     #: Front 本轮执行过的私有空间 / 草稿动作（含真实结果）。
     front_actions: List[Dict[str, Any]] = field(default_factory=list)
     #: 这次 Job 是否可以直接重试（Front 调用失败 / 输出不可解析）。
@@ -301,6 +304,7 @@ class AIEOSController:
         export_root: Optional[Path] = None,
         worker_roles_path: Optional[Path] = None,
         worker_roles_backup_dir: Optional[Path] = None,
+        role_library: Any = None,
         prompt_log_path: Optional[Path] = None,
         system_settings: Any = None,
         human_gateway: Any = None,
@@ -345,6 +349,11 @@ class AIEOSController:
             archive_base / "archived_tasks.json"
             if archive_base is not None else None)
         self._archived_tasks = self._load_archived_tasks()
+        self._front_questions_path = (
+            archive_base / "front_questions.json"
+            if archive_base is not None else None)
+        self._front_questions: Dict[str, Dict[str, Any]] = (
+            self._load_front_questions())
         #: 历史字段名 max_parallel_teams：现在表示“最大并行任务数”。
         self.max_parallel_teams = max(1, int(max_parallel_teams))
         #: 旧设置兼容字段：仍读写 max_builtin_turns / max_solo_turns，
@@ -400,6 +409,9 @@ class AIEOSController:
         )
         self.worker_roles = WorkerRoleStore(
             worker_roles_path, backup_dir=worker_roles_backup_dir)
+        #: 角色资料库只读访问器（设置页查看用；不提供写入入口）。
+        self.role_library = (
+            role_library if role_library is not None else RoleLibrary())
         self.prompt_log_path = (
             Path(prompt_log_path) if prompt_log_path is not None else None)
         self.prompt_log_enabled = False
@@ -928,6 +940,48 @@ class AIEOSController:
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None
+
+    def _load_front_questions(self) -> Dict[str, Dict[str, Any]]:
+        path = getattr(self, "_front_questions_path", None)
+        if path is None or not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return {}
+        items = raw.get("questions") if isinstance(raw, dict) else raw
+        if not isinstance(items, list):
+            return {}
+        out: Dict[str, Dict[str, Any]] = {}
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            qid = str(item.get("question_id") or "").strip()
+            if not qid:
+                continue
+            out[qid] = dict(item)
+        return out
+
+    def _save_front_questions(self) -> None:
+        path = getattr(self, "_front_questions_path", None)
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {"questions": self._front_question_list()},
+                    ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            tmp.replace(path)
+        except OSError:
+            pass
+
+    def _front_question_list(self) -> List[Dict[str, Any]]:
+        items = [dict(item) for item in self._front_questions.values()]
+        items.sort(key=lambda item: str(item.get("asked_at") or ""))
+        return items
 
     def _agent_name(self, agent_id: str) -> str:
         name = resolve_agent_name(self.rt, agent_id)
@@ -1692,6 +1746,70 @@ class AIEOSController:
         self._notify()
         return self.worker_roles.to_dict()
 
+    # ---- 角色资料库（只读） ----
+    def role_library_overview(self) -> Dict[str, Any]:
+        """角色配置 + 是否有只读资料库；只读、不创建任何目录。"""
+        roles = []
+        seen = set()
+        for item in self.worker_roles.to_dict().get("roles", []):
+            role_id = str(item.get("role_id") or "")
+            listed = self.role_library.list_docs(role_id)
+            has_library = bool(listed.get("ok"))
+            seen.add(role_id)
+            roles.append({
+                "role_id": role_id,
+                "name": item.get("name") or role_id,
+                "description": item.get("description") or "",
+                "builtin": bool(item.get("builtin")),
+                "archived": bool(item.get("archived")),
+                "configured": True,
+                "has_library": has_library,
+                "doc_count": int(listed.get("count") or 0)
+                if has_library else 0,
+                "library_name": str(listed.get("name") or "")
+                if has_library else "",
+                "library_description": str(
+                    listed.get("description") or "") if has_library else "",
+            })
+        # 资料库存在但角色配置里没有对应定义时也展示（只读目录事实）。
+        for role_id in self.role_library.available_roles():
+            if role_id in seen:
+                continue
+            listed = self.role_library.list_docs(role_id)
+            if not listed.get("ok"):
+                continue
+            roles.append({
+                "role_id": role_id,
+                "name": str(listed.get("name") or role_id),
+                "description": "",
+                "builtin": False,
+                "archived": False,
+                "configured": False,
+                "has_library": True,
+                "doc_count": int(listed.get("count") or 0),
+                "library_name": str(listed.get("name") or ""),
+                "library_description": str(listed.get("description") or ""),
+            })
+        return {
+            "ok": True,
+            "roles": roles,
+            "available": self.role_library.available_roles(),
+        }
+
+    def role_library_docs(self, role_id: str) -> Dict[str, Any]:
+        return self.role_library.list_docs(str(role_id or ""))
+
+    def role_library_doc(
+        self, role_id: str, doc: str = "",
+    ) -> Dict[str, Any]:
+        return self.role_library.read_doc(str(role_id or ""), doc)
+
+    def role_library_search(
+        self, role_id: str, query: str, *, max_results: int = 10,
+    ) -> Dict[str, Any]:
+        return self.role_library.search(
+            str(role_id or ""), query, max_results=max_results)
+
     # ---- 角色分配解析（任务级 / 讨论成员级） ----
     def _resolve_assignment_roles(
         self,
@@ -1749,6 +1867,7 @@ class AIEOSController:
         *,
         workdir: str = "",
         client_message_id: str = "",
+        answer_context: Optional[Mapping[str, Any]] = None,
     ) -> str:
         text = str(human_text or "").strip()
         if not text:
@@ -1776,6 +1895,7 @@ class AIEOSController:
                 human_text=text,
                 workdir=target_workdir,
                 client_message_id=client_id,
+                answer_context=dict(answer_context or {}),
                 created_at=_now(),
                 updated_at=_now(),
             )
@@ -1907,6 +2027,52 @@ class AIEOSController:
         self._executor.submit(self._run_answer_job, job)
         return job.job_id
 
+    def answer_front_question(
+        self, question_id: str, answer: str = "", *, option_id: str = "",
+    ) -> str:
+        """人类回答 Front 的 clarify 提问，并让 Front 带着上下文继续。"""
+        qid = str(question_id or "").strip()
+        free_text = str(answer or "").strip()
+        chosen = ""
+        with self._lock:
+            question = self._front_questions.get(qid)
+            if question is None:
+                raise ValueError("这个 Front 提问不存在或已回答")
+            options = question.get("options") or []
+            if option_id:
+                for index, item in enumerate(options):
+                    label = str(item)
+                    if option_id in (label, str(index), str(index + 1)):
+                        chosen = label
+                        break
+            if question.get("allow_free_text") is False:
+                if not chosen:
+                    raise ValueError("这个问题需要从选项中选择一个回答")
+                free_text = ""
+            answer_text = "\n".join(
+                item for item in (chosen, free_text) if item)
+            if not answer_text:
+                raise ValueError("回答不能为空")
+            self._front_questions.pop(qid, None)
+            self._save_front_questions()
+            context = {
+                "question_id": qid,
+                "question": str(question.get("question") or ""),
+                "options": list(options),
+                "selected_option": chosen,
+                "answer": answer_text,
+                "asked_at": str(question.get("asked_at") or ""),
+            }
+            workdir = str(question.get("workdir") or "")
+        try:
+            return self.submit(
+                answer_text, workdir=workdir, answer_context=context)
+        except Exception:
+            with self._lock:
+                self._front_questions[qid] = question
+                self._save_front_questions()
+            raise
+
     def _run_answer_job(self, job: WorkJob) -> None:
         """回答后直接恢复 Pi Work；不调用 Front。"""
         worker = ""
@@ -2006,18 +2172,25 @@ class AIEOSController:
         turn_continuations = 0
         prompt_log.bind_job(job.job_id)
         try:
-            if not self._admit_job(job):
-                return
-            admitted = True
             # 批量派发的子 Job：Front 已在本轮完成决策，直接执行 handoff。
             precomputed = getattr(job, "precomputed_decision", None)
             if precomputed is not None:
+                if not self._admit_job(job):
+                    return
+                admitted = True
                 self._set_job(job, JobStatus.RUNNING)
                 if precomputed.intent in (
                         FrontIntent.REWORK, FrontIntent.FOLLOW_UP):
-                    self._resume_or_rework(job, precomputed, None)
+                    leader, members = self._resume_or_rework(
+                        job, precomputed, None)
                 else:
-                    self._run_handoff_solo(job, precomputed, None)
+                    leader, members = self._run_handoff_solo(
+                        job, precomputed, None)
+                return
+            # Front 决策本身不占任务并行槽位：即使已有 max_parallel_teams
+            # 个 Task 在跑，人类仍能及时提交 cancel / interrupt / follow_up
+            # 等控制指令并看到 Front 思考过程；真正执行 Task 前再占位。
+            if self._closed:
                 return
             self._set_job(job, JobStatus.FRONT_ANALYZING)
             front = self._front_runtime(
@@ -2121,6 +2294,11 @@ class AIEOSController:
             if not work:
                 return
             decision = work[0]
+
+            # 单任务执行 / 续跑 / 返工需要占用一个并行任务槽位。
+            if not self._admit_job(job):
+                return
+            admitted = True
 
             if decision.intent in (
                 FrontIntent.REWORK, FrontIntent.FOLLOW_UP,
@@ -2425,6 +2603,9 @@ class AIEOSController:
                 "overrun_reason": "",
                 "call_id": "",
                 "call_ids": [],
+                "retry_attempt": 0,
+                "retry_max_attempts": 0,
+                "last_error": "",
                 "updated_at": _now(),
             }
 
@@ -2492,6 +2673,9 @@ class AIEOSController:
                 stream["truncated"] = False
                 stream["finish_reason"] = ""
                 stream["overrun_reason"] = ""
+                stream["retry_attempt"] = 0
+                stream["retry_max_attempts"] = 0
+                stream["last_error"] = ""
                 stream["status"] = "thinking"
                 if checkpoint is not None:
                     checkpoint.reasoning = ""
@@ -2665,6 +2849,17 @@ class AIEOSController:
                 changed = True
             elif kind == "checkpoint_flush":
                 changed = True
+            elif kind == "retry":
+                stream["status"] = "retrying"
+                stream["retry_attempt"] = int(
+                    delta.get("attempt") or 0)
+                stream["retry_max_attempts"] = int(
+                    delta.get("max_attempts") or 0)
+                stream["last_error"] = str(
+                    delta.get("error") or "")[:500]
+                if checkpoint is not None:
+                    checkpoint.error = stream["last_error"]
+                changed = True
             elif kind in ("reasoning_delta", "content_delta"):
                 text = delta.get("text")
                 if not isinstance(text, str) or not text:
@@ -2746,6 +2941,10 @@ class AIEOSController:
                     stream.get("overrun_reason") or ""),
                 "call_id": str(stream.get("call_id") or ""),
                 "checkpoint_id": str(stream.get("checkpoint_id") or ""),
+                "retry_attempt": int(stream.get("retry_attempt") or 0),
+                "retry_max_attempts": int(
+                    stream.get("retry_max_attempts") or 0),
+                "last_error": str(stream.get("last_error") or ""),
                 "active": True,
                 "updated_at": str(stream.get("updated_at") or ""),
             }
@@ -3638,6 +3837,31 @@ class AIEOSController:
             and aid not in self.archived_agents
         ]
 
+    def _discussion_role_catalog(self) -> List[Dict[str, Any]]:
+        return [
+            dict(item) for item in self.worker_roles.catalog()
+            if isinstance(item, Mapping)
+        ]
+
+    def _discussion_runtime_kwargs(self, task: Any) -> Dict[str, Any]:
+        """Work runtime 的讨论能力参数；讨论区由 Agent 首次发帖懒创建。"""
+        thread_id = ""
+        service = self.discussion_service
+        if service is not None and task is not None:
+            try:
+                thread = service.get_thread_for_task(
+                    str(getattr(task, "task_id", "") or ""))
+            except Exception:                                 # noqa: BLE001
+                thread = None
+            if thread is not None:
+                thread_id = str(thread.get("thread_id") or "")
+        return {
+            "discussion_service": service,
+            "discussion_thread_id": thread_id,
+            "discussion_agents": self._discussion_eligible_agents(),
+            "discussion_roles": self._discussion_role_catalog(),
+        }
+
     # ------------------------------------------------------------
     # 共享讨论区工具（LifeTools 与 Front 动作共用）
     # ------------------------------------------------------------
@@ -4320,7 +4544,8 @@ class AIEOSController:
             "开新主题，或停止讨论。",
         ]
         life_items: List[str] = []
-        work_items: List[str] = []
+        work_open_items: List[str] = []
+        work_closed_items: List[str] = []
         for thread in all_threads:
             thread_id = str(thread.get("thread_id") or "")
             if not thread_id:
@@ -4349,14 +4574,21 @@ class AIEOSController:
                     task = None
                 if task is not None:
                     task_status = str(getattr(task, "status", "") or "")
-                work_items.append(
+                line = (
                     f"- [{thread_id}] {title} · 讨论:{status}{quota}"
                     + (f" · 任务:{task_id}({task_status})" if task_id else "")
                     + (" · 已参与" if joined else " · 未参与"))
+                if status == "open":
+                    work_open_items.append(line)
+                else:
+                    work_closed_items.append(line)
         overview.append("生活区主题：")
         overview.extend(life_items[:10] or ["（暂无主题；可用 discussion_create 创建）"])
         overview.append("工作区主题：")
-        overview.extend(work_items[:10] or ["（暂无任务讨论）"])
+        work_visible = work_open_items[:10]
+        if len(work_visible) < 10:
+            work_visible += work_closed_items[:10 - len(work_visible)]
+        overview.extend(work_visible or ["（暂无任务讨论）"])
         overview.append(
             "可用动作：discussion_list(scope=all|life|work)、discussion_read(thread_id)、"
             "discussion_post(thread_id, content, mentions)、"
@@ -4640,24 +4872,50 @@ class AIEOSController:
                 "system",
                 f"{worker} 收到讨论区新回复，继续 Task {task_id}。",
                 job_id=job.job_id, task_id=task_id)
-            if not self._pi_enabled(worker):
-                self._fail(job, "讨论模式只支持 Pi Work")
-                return
             acceptance = getattr(task, "acceptance", None) or {}
             roles = self._resolve_task_roles(acceptance)
             role = roles[0] if roles else None
             role_ids = [item.role_id for item in roles]
             role_prompt = render_roles_prompt(roles) if roles else ""
-            runner = self._pi_runner(
-                task,
-                round_sink=lambda payload: self._record_round(
-                    task.task_id, payload),
-                should_stop=lambda: job.cancelled,
-                role_prompt=role_prompt,
-                role=role,
-                roles=roles,
-                role_ids=role_ids,
-            )
+            if self._pi_enabled(worker):
+                runner = self._pi_runner(
+                    task,
+                    round_sink=lambda payload: self._record_round(
+                        task.task_id, payload),
+                    should_stop=lambda: job.cancelled,
+                    role_prompt=role_prompt,
+                    role=role,
+                    roles=roles,
+                    role_ids=role_ids,
+                )
+            else:
+                brief = acceptance.get("brief")
+                if not isinstance(brief, Mapping):
+                    brief = {"goal": task.description,
+                             "task_text": task.description}
+                task_directory = self._task_directory(task)
+                runner = BuiltinWorkRuntime(
+                    self.rt, task,
+                    task_directory=task_directory,
+                    workdir=Path(task_directory.workdir),
+                    project_lock_manager=self.project_locks,
+                    brief=dict(brief),
+                    max_read_only_turns=self.max_read_only_turns,
+                    cognitive_budget=self.cognitive_budget,
+                    compact_remaining_percent=(
+                        self.builtin_compact_remaining_percent),
+                    timeout_seconds=self._pi_timeout(),
+                    role_prompt=role_prompt,
+                    role_ids=role_ids,
+                    agent_unavailable_reason_fn=(
+                        self._life_agent_unavailable_reason),
+                    should_stop=lambda: job.cancelled,
+                    round_sink=lambda payload: self._record_round(
+                        task.task_id, payload),
+                    stream_callback=self._task_stream_callback(
+                        task.task_id, worker),
+                    **self._discussion_runtime_kwargs(task),
+                )
             result = runner.run()
             if job.cancelled:
                 self._finish_cancelled(job, task.task_id)
@@ -4690,22 +4948,6 @@ class AIEOSController:
         roles: Optional[List[Any]] = None,
         role_ids: Optional[List[str]] = None,
     ) -> PiWorkRuntime:
-        acceptance = getattr(task, "acceptance", None)
-        work_mode = (
-            acceptance.get("work_mode")
-            if isinstance(acceptance, dict) else "autonomous")
-        work_mode = str(work_mode or "autonomous").strip().lower()
-        if work_mode == "workflow":
-            work_mode = "autonomous"
-        if work_mode not in ("autonomous", "discussion"):
-            work_mode = "autonomous"
-        discussion_thread_id = ""
-        discussion_service = None
-        if work_mode == "discussion":
-            discussion_service = self.discussion_service
-            thread = self._ensure_task_discussion(task)
-            if thread is not None:
-                discussion_thread_id = str(thread.get("thread_id") or "")
         role_list = list(roles or ([role] if role is not None else []))
         ids_list = list(role_ids or [])
         if not ids_list:
@@ -4736,17 +4978,35 @@ class AIEOSController:
             role_ids=ids_list,
             thinking=self._thinking_for_agent(
                 task.contractor or task.creator),
-            work_mode=work_mode,
             project_lock_manager=self.project_locks,
-            discussion_service=discussion_service,
-            discussion_thread_id=discussion_thread_id,
-            discussion_agents=self._discussion_eligible_agents(),
             available_role_ids=[
                 str(item.get("id") or "")
                 for item in self.worker_roles.catalog()
                 if item.get("id")
             ],
+            **self._discussion_runtime_kwargs(task),
         )
+
+    def _front_learning_context(self) -> str:
+        service = getattr(self.rt, "learning_service", None)
+        if service is None:
+            return ""
+        try:
+            workspace = self._workspace_of_agent(self.front_agent)
+            root = getattr(workspace, "root", None)
+            return str(service.task_context(
+                self.front_agent,
+                workspace_root=root,
+                extra_lines=(
+                    "你可以在私有 workspace 的 tools/scripts/、"
+                    "tools/utilities/ 保存自己的代码、脚本和工具说明；"
+                    "当前阶段没有执行代码的能力，写下的工具属于待验证资产。",
+                    "本轮中如果发现值得长期保留的经验、工具或流程，"
+                    "可以用 private_write 写入对应文件，并同步更新 "
+                    "index.md；没有值得保留的内容就不新增。",
+                )) or "")
+        except Exception:                                     # noqa: BLE001
+            return ""
 
     def _front_turn(
         self,
@@ -4761,8 +5021,21 @@ class AIEOSController:
         method = getattr(front, "decide_turn", None)
         context = (
             f"当前 Front 模式：{self.front_mode}\n"
-            f"当前 Pi 工作模式：{self.work_mode}（仅 Pi 引擎生效）\n"
-            "可用 set_mode 修改；修改后对新任务生效。")
+            "Worker 不需要预设工作模式：是否发起工作区讨论由 Worker Agent 自己决定。\n"
+            "可用 set_mode 修改 Front 模式；修改后对新任务生效。")
+        answer_context = getattr(job, "answer_context", None)
+        if isinstance(answer_context, Mapping) and answer_context.get("question"):
+            context += (
+                "\n\n人类正在回答你之前的 clarify 提问：\n"
+                f"问题：{answer_context.get('question')}\n"
+                + (
+                    "可选答案：" + " / ".join(
+                        str(item) for item in (answer_context.get("options") or []))
+                    + "\n"
+                    if answer_context.get("options") else ""
+                )
+                + f"人类回答：{answer_context.get('answer') or ''}"
+            )
         project_context = "当前没有可用的工作目录。"
         workdir = str(getattr(job, "workdir", "") or "").strip()
         try:
@@ -4779,6 +5052,9 @@ class AIEOSController:
             "project_context": project_context,
             "memory_facts": self._front_memory_facts(),
         }
+        learning_context = self._front_learning_context()
+        if learning_context:
+            kwargs["learning_context"] = learning_context
         if wakeup is not None:
             kwargs["wakeup"] = wakeup
         if callable(method):
@@ -4816,8 +5092,34 @@ class AIEOSController:
             return
         if intent == FrontIntent.CLARIFY:
             text = str(getattr(decision, "question", "") or "")
+            options = list(getattr(decision, "options", None) or [])
+            allow_free_text = bool(
+                getattr(decision, "allow_free_text", True))
+            if not options:
+                allow_free_text = True
+            question_id = f"fq_{uuid.uuid4().hex[:12]}"
+            record = {
+                "question_id": question_id,
+                "source": "front",
+                "agent_id": self.front_agent,
+                "agent_name": self._agent_name(self.front_agent),
+                "task_id": "",
+                "job_id": job.job_id,
+                "conversation_id": job.conversation_id,
+                "workdir": job.workdir,
+                "question": text,
+                "options": options,
+                "allow_free_text": allow_free_text,
+                "asked_at": _now(),
+            }
+            with self._lock:
+                self._front_questions[question_id] = record
+            self._save_front_questions()
+            chat_lines = [text]
+            if options:
+                chat_lines.extend(f"- {item}" for item in options)
             self._message(
-                "front", text, job_id=job.job_id,
+                "front", "\n".join(chat_lines), job_id=job.job_id,
                 duration_ms=job.front_ms,
                 thinking=job.front_thinking)
             job.status = JobStatus.CLARIFY
@@ -4843,26 +5145,24 @@ class AIEOSController:
             getattr(decision, "front_mode", "") or "").strip().lower()
         work_mode = str(
             getattr(decision, "work_mode", "") or "").strip().lower()
-        if not front_mode and not work_mode:
+        if not front_mode:
+            if work_mode:
+                self._reply_direct(
+                    job,
+                    "Work 已不再区分自主/讨论模式；是否发起工作区讨论由 "
+                    "Worker Agent 自行决定，无需切换模式。")
+                return
             self._reply_direct(
-                job, "没有指定要修改的模式；请说明 Front 或 Work 模式。")
+                job, "没有指定要修改的模式；请说明 Front 模式。")
             return
         try:
-            self.update_settings(
-                front_mode=front_mode or None,
-                work_mode=work_mode or None,
-            )
+            self.update_settings(front_mode=front_mode)
         except ValueError as exc:
             self._reply_direct(job, f"模式修改失败：{exc}")
             return
         text = str(getattr(decision, "reply", "") or "").strip()
         if not text:
-            parts = []
-            if front_mode:
-                parts.append(f"Front 模式 → {front_mode}")
-            if work_mode:
-                parts.append(f"Work 模式 → {work_mode}")
-            text = "已更新：" + "；".join(parts) + "。"
+            text = f"已更新：Front 模式 → {front_mode}。"
         self._reply_direct(job, text)
 
     def _acquire_worker(self, job: WorkJob) -> Optional[str]:
@@ -5161,7 +5461,8 @@ class AIEOSController:
         for index, item in enumerate(decisions, 1):
             brief = getattr(item, "brief", None)
             goal = str(
-                getattr(brief, "goal", "")
+                getattr(brief, "summary", "")
+                or getattr(brief, "goal", "")
                 or getattr(brief, "task_text", "")
                 or "任务"
             ).strip()
@@ -5344,10 +5645,10 @@ class AIEOSController:
         acceptance = {
             "criteria": [task_text],
             "brief": brief_dict,
+            "summary": _summary_from_brief(brief),
             "role": str(getattr(role, "role_id", "") or ""),
             "roles": list(role_ids),
             "work_profile": profile,
-            "work_mode": str(self.work_mode),
             "front_mode": str(self.front_mode),
             "workdir": workdir,
             "open_task": True,
@@ -5617,6 +5918,7 @@ class AIEOSController:
                         task.task_id, payload),
                     stream_callback=self._task_stream_callback(
                         task.task_id, worker),
+                    **self._discussion_runtime_kwargs(task),
                 )
             result = runner.run()
             if job.cancelled:
@@ -5775,6 +6077,7 @@ class AIEOSController:
                     task_id, payload),
                 stream_callback=self._task_stream_callback(
                     task_id, worker),
+                **self._discussion_runtime_kwargs(task),
             )
         result = runner.run()
         if job.cancelled:
@@ -5866,6 +6169,8 @@ class AIEOSController:
             "brief": (
                 decision.brief.to_dict()
                 if getattr(decision, "brief", None) is not None else {}),
+            "summary": _summary_from_brief(
+                getattr(decision, "brief", None)),
             "role": str(
                 getattr(decision, "role", "") or DEFAULT_ROLE),
             "roles": [
@@ -5876,7 +6181,6 @@ class AIEOSController:
             ],
             "work_profile": str(
                 getattr(decision, "work_profile", "") or "standard"),
-            "work_mode": "autonomous",
             "front_mode": str(self.front_mode),
             "workdir": workdir,
         }
@@ -5934,6 +6238,8 @@ class AIEOSController:
             "brief": (
                 decision.brief.to_dict()
                 if getattr(decision, "brief", None) is not None else {}),
+            "summary": _summary_from_brief(
+                getattr(decision, "brief", None)),
             "role": str(
                 getattr(decision, "role", "") or DEFAULT_ROLE),
             "roles": [
@@ -5944,7 +6250,6 @@ class AIEOSController:
             ],
             "work_profile": str(
                 getattr(decision, "work_profile", "") or "standard"),
-            "work_mode": str(self.work_mode),
             "front_mode": str(self.front_mode),
             "workdir": workdir,
         }
@@ -5959,9 +6264,8 @@ class AIEOSController:
             )
             task.claim_producer(worker)
             self.rt.tasks.save(task)
-            if str(acceptance.get("work_mode") or "") == "discussion":
-                self._ensure_task_discussion(task)
             # Work 只负责生产；Task 预算不再是 Pi Work 的前置约束。
+            # 工作讨论区由 Agent 首次发帖 / 邀请时懒创建。
         except Exception as exc:                              # noqa: BLE001
             return {
                 "ok": False, "code": "task_create_failed",
@@ -6188,13 +6492,15 @@ class AIEOSController:
                 job_id=job.job_id, task_id=task.task_id)
             reason = ""
 
-        # 返工（rework）与中断续跑（follow_up / resume）都保证讨论区可用：
-        # 已关闭则重新打开；本来就 open 时保留成员轮次计数。
-        if (isinstance(acceptance, dict)
-                and str(acceptance.get("work_mode") or "") == "discussion"
-                and self.discussion_service is not None):
+        # 返工（rework）与中断续跑（follow_up / resume）：
+        # 如果这个任务曾经发起过工作讨论，已关闭则重新打开；
+        # 没有讨论区时不预创建，仍由 Agent 后续按需发起。
+        if self.discussion_service is not None:
             try:
-                self.discussion_service.reopen_task_thread(task.task_id)
+                existing_thread = self.discussion_service.get_thread_for_task(
+                    task.task_id)
+                if existing_thread is not None:
+                    self.discussion_service.reopen_task_thread(task.task_id)
             except Exception:                                 # noqa: BLE001
                 logger.warning("任务讨论区重新打开失败：%s", task.task_id,
                                exc_info=True)
@@ -6243,6 +6549,7 @@ class AIEOSController:
                     task.task_id, payload),
                 stream_callback=self._task_stream_callback(
                     task.task_id, leader),
+                **self._discussion_runtime_kwargs(task),
             )
         if action == "rework":
             if isinstance(runner, PiWorkRuntime):
@@ -6732,6 +7039,7 @@ class AIEOSController:
                 "tasks": tasks,
                 "jobs": jobs,
                 "messages": messages,
+                "front_questions": self._front_question_list(),
                 "activity_unread": int(activity_unread),
                 "front_stream": self.front_stream_snapshot(),
                 "agent_streams": self.agent_streams_snapshot(),
@@ -6766,6 +7074,26 @@ class AIEOSController:
                 "agent_name": str(agent.get("name") or agent_id),
                 "task_id": task_id,
                 "question": question_text[:300],
+            })
+        for question in state.get("front_questions") or []:
+            if not isinstance(question, dict):
+                continue
+            question_id = str(question.get("question_id") or "")
+            if not question_id:
+                continue
+            question_text = str(question.get("question") or "")
+            pending_questions.append({
+                "key": f"front|{question_id}|{question_text}",
+                "source": "front",
+                "question_id": question_id,
+                "agent_id": str(question.get("agent_id") or ""),
+                "agent_name": str(
+                    question.get("agent_name") or "Front"),
+                "task_id": "",
+                "question": question_text[:300],
+                "options": list(question.get("options") or []),
+                "allow_free_text": bool(
+                    question.get("allow_free_text", True)),
             })
         jobs = []
         for job in (state.get("jobs") or [])[:12]:
@@ -6868,6 +7196,7 @@ class AIEOSController:
                     or normalize_role_ids(acceptance.get("role"))
                 ),
                 "work_profile": str(acceptance.get("work_profile") or ""),
+                "summary": _task_summary(task, acceptance),
                 "description": task.description,
                 "created_at": task.created_at,
                 "updated_at": task.updated_at,
@@ -7225,6 +7554,7 @@ class AIEOSController:
                 "status": status,
                 "mode": task.mode,
                 "iteration": task.iteration,
+                "summary": _task_summary(task, acceptance),
                 "description": (task.description or "")[:300],
                 "leader": contractor or task.creator,
                 "creator": task.creator,
@@ -7237,7 +7567,6 @@ class AIEOSController:
                     if getattr(task, "agreed_price", None) else None),
                 "expires_at": str(getattr(task, "expires_at", "") or ""),
                 "front_mode": str(acceptance.get("front_mode") or ""),
-                "work_mode": str(acceptance.get("work_mode") or ""),
                 "workdir": str(
                     acceptance.get("workdir")
                     or self.task_directories.default_workdir),
@@ -7694,7 +8023,6 @@ class AIEOSController:
                     "description": clip_text(task.description, 2000),
                     "acceptance": {
                         "workdir": str(directory.workdir),
-                        "work_mode": acceptance.get("work_mode"),
                         "front_mode": acceptance.get("front_mode"),
                         "role": acceptance.get("role"),
                         "roles": list(
@@ -8918,6 +9246,39 @@ def _task_text_from_brief(brief: Any) -> str:
 def _description_from_brief(brief: Any) -> str:
     """Task description 与 Worker prompt 都只使用 `task_text`。"""
     return _task_text_from_brief(brief)
+
+
+def _summary_from_brief(brief: Any) -> str:
+    """任务卡片摘要：一句话目标 + 交付物；不替代 Worker 的 task_text。"""
+    summary = " ".join(str(
+        getattr(brief, "summary", "")
+        or getattr(brief, "goal", "")
+        or getattr(brief, "task_text", "")
+        or getattr(brief, "human_text", "")
+        or ""
+    ).split()).strip()
+    return summary[:120]
+
+
+def _task_summary(task: Any, acceptance: Any = None) -> str:
+    """从 Task.acceptance 读取卡片摘要；旧任务回退 goal / description 首行。"""
+    data = acceptance if isinstance(acceptance, Mapping) else (
+        getattr(task, "acceptance", None) or {})
+    if not isinstance(data, Mapping):
+        data = {}
+    brief = data.get("brief")
+    brief = brief if isinstance(brief, Mapping) else {}
+    summary = " ".join(str(
+        data.get("summary") or brief.get("summary") or ""
+    ).split()).strip()
+    if summary:
+        return summary[:120]
+    goal = " ".join(str(brief.get("goal") or "").split()).strip()
+    if goal:
+        return goal[:120]
+    raw = str(getattr(task, "description", "") or "").strip()
+    first = (raw.splitlines() or [""])[0].strip()
+    return first[:120]
 
 
 def _duration_ms(start: Any, end: Any = "") -> int:

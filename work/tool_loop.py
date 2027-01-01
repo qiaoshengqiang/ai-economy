@@ -233,6 +233,7 @@ def run_tool_loop(
     execute_tool: Callable[[str, Dict[str, Any]], Any],
     system_prompt: str = "",
     complete_tool_names: Sequence[str] = ("work_complete",),
+    stop_tool_names: Sequence[str] = (),
     max_turns: Optional[int] = None,
     max_tool_calls: Optional[int] = None,
     should_stop: Optional[Callable[[], bool]] = None,
@@ -272,6 +273,8 @@ def run_tool_loop(
     result = ToolLoopResult(messages=history)
     complete_names = {
         str(name) for name in (complete_tool_names or ()) if str(name)}
+    stop_names = {
+        str(name) for name in (stop_tool_names or ()) if str(name)}
     stop_fn = should_stop or (lambda: False)
     turn_limit = (
         int(max_turns) if max_turns is not None and int(max_turns) > 0
@@ -788,6 +791,7 @@ def run_tool_loop(
             and len(batch_calls) > 1
             and not any(
                 name in complete_names
+                or name in stop_names
                 or _requires_sequential_tool(name)
                 for name in batch_names
             )
@@ -899,6 +903,15 @@ def run_tool_loop(
                         parsed_arguments.get("summary")
                         or (raw_result.get("summary")
                             if isinstance(raw_result, Mapping) else "")
+                        or "")
+                    result.messages = history
+                    return result
+                if name in stop_names and ok:
+                    result.completed = False
+                    result.stop_reason = "stopped"
+                    result.summary = str(
+                        raw_result.get("message")
+                        if isinstance(raw_result, Mapping) else ""
                         or "")
                     result.messages = history
                     return result

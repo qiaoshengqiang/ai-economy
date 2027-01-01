@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
@@ -26,6 +27,9 @@ from front import FRONT_SYSTEM_PROMPT
 
 class _FakeController:
     def __init__(self):
+        from services.role_library import RoleLibrary
+
+        self.role_library = RoleLibrary()
         self.front = "agent_a"
         self.submitted = []
         self.submitted_repo = ""
@@ -304,6 +308,30 @@ class _FakeController:
     def apply_worker_roles(self, action, payload):
         return {"action": action, "payload": payload, "roles": []}
 
+    def role_library_overview(self):
+        return {
+            "ok": True,
+            "roles": [
+                {"role_id": "game_developer", "name": "游戏开发者",
+                 "description": "", "builtin": True, "archived": False,
+                 "configured": True, "has_library": True, "doc_count": 1},
+                {"role_id": "empty_role", "name": "空角色",
+                 "description": "", "builtin": False, "archived": False,
+                 "configured": True, "has_library": False, "doc_count": 0},
+            ],
+            "available": ["game_developer"],
+        }
+
+    def role_library_docs(self, role_id):
+        return self.role_library.list_docs(role_id)
+
+    def role_library_doc(self, role_id, doc=""):
+        return self.role_library.read_doc(role_id, doc)
+
+    def role_library_search(self, role_id, query, *, max_results=10):
+        return self.role_library.search(
+            role_id, query, max_results=max_results)
+
     def task_detail(self, task_id):
         if task_id != "task_ok":
             raise ValueError("找不到 Task")
@@ -457,6 +485,80 @@ def test_settings_snapshot_and_system_roles_api(server):
     })
     assert status == 200
     assert payload["roles"]["action"] == "upsert"
+
+
+def test_role_library_readonly_api(server):
+    _fake, base = server
+
+    status, body = _get(base + "/api/role-library")
+    payload = json.loads(body)
+    assert status == 200
+    roles = {item["role_id"]: item for item in payload["roles"]}
+    assert roles["game_developer"]["has_library"] is True
+    assert roles["empty_role"]["has_library"] is False
+
+    status, body = _get(base + "/api/role-library/game_developer/docs")
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["docs"][0]["path"] == "index.md"
+
+    status, body = _get(
+        base + "/api/role-library/game_developer/doc?path=index.md")
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["content"].strip()
+
+    status, body = _get(
+        base + "/api/role-library/game_developer/search?q="
+        + urllib.parse.quote("繁殖"))
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["count"] >= 1
+
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(base + "/api/role-library/BadRole/docs")
+    assert excinfo.value.code == 400
+
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(
+            base + "/api/role-library/game_developer/doc?path="
+            + urllib.parse.quote("../outside.md"))
+    assert excinfo.value.code == 400
+
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _get(base + "/api/role-library/empty_role/docs")
+    assert excinfo.value.code == 404
+
+    # 只读：不存在资料库写入接口。
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        _post(base + "/api/role-library/game_developer/doc", {"content": "x"})
+    assert excinfo.value.code == 404
+
+
+def test_role_library_viewer_is_readonly_in_ui():
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parent.parent / "ui" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    js = (static / "settings.js").read_text(encoding="utf-8")
+    css = (static / "style.css").read_text(encoding="utf-8")
+
+    assert 'id="role-library-overlay"' in html
+    assert 'id="role-library-search-input"' in html
+    assert 'id="role-library-docs"' in html
+    assert "查看资料库" in js
+    assert "/api/role-library/" in js
+    assert ".role-library-overlay" in css
+    # 只读查看器不提供任何资料库编辑 / 保存 / 删除 / 新建控件。
+    for forbidden in (
+        "role-library-save", "role-library-edit", "role-library-delete",
+        "role-library-new",
+    ):
+        assert forbidden not in html
+        assert forbidden not in js
 
 
 def test_economy_balances_and_topup_api(server):
@@ -1441,7 +1543,7 @@ def test_task_cards_mark_open_task_interrupted():
 
     assert card["status"] == "INTERRUPTED"
     assert card["front_mode"] == "relay"
-    assert card["work_mode"] == "autonomous"
+    assert "work_mode" not in card
 
 
 def test_controller_checkpoint_roundtrip(tmp_path):
@@ -2653,13 +2755,13 @@ def test_settings_pages_use_cards_and_agent_master_detail():
     runtime_section = html[runtime_start:agent_start]
     agent_section = html[agent_start:roles_start]
 
-    # 协作方式只在 Agent 页；运行页不再出现 Front / Pi 工作模式。
+    # 协作方式只在 Agent 页；Work 已不再区分自主 / 讨论模式。
     assert 'id="front-select"' not in runtime_section
     assert 'id="front-mode"' not in runtime_section
     assert 'id="work-mode"' not in runtime_section
+    assert 'id="work-mode"' not in html
     assert 'id="front-select"' in agent_section
     assert 'id="front-mode"' in agent_section
-    assert 'id="work-mode"' in agent_section
 
     # Agent 页是主从编辑：左侧列表 + 右侧选中 Agent 的详情。
     assert 'id="agent-settings-list"' in agent_section

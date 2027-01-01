@@ -54,6 +54,15 @@ resources/public/roles/
   按需查阅；
 - 不把 `resources/public/` 的宿主机路径暴露给 Agent。
 
+### UI 只读查看（设置 → Worker Roles）
+
+- 每个角色卡片有「查看资料库」入口，只读展示 `index.md` 与专题文档、
+  支持文档内搜索和 Markdown 预览；
+- 后端只提供 GET 接口：`/api/role-library`、`/api/role-library/<role_id>/docs`、
+  `/api/role-library/<role_id>/doc?path=...`、`/api/role-library/<role_id>/search?q=...`；
+- 没有资料库写入 / 上传 / 新建 / 删除接口；资料缺失时只显示「暂无资料库（只读）」，
+  不自动创建目录或模板。
+
 ### 安全与边界
 
 - `services/role_library.py` 是只读访问器：没有写接口；

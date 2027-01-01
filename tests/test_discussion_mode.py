@@ -693,6 +693,7 @@ def test_pi_discussion_outbox_skips_post_when_thread_full(tmp_path):
     tid = thread["thread_id"]
     for index in range(10):
         service.post(tid, "agent_b", f"p{index}")
+    service.add_member(tid, "agent_c", actor="agent_b")
     outbox = PiDiscussionOutbox(tmp_path / "aieos")
     outbox.pending.mkdir(parents=True, exist_ok=True)
     (outbox.pending / "01-post.json").write_text(

@@ -11,6 +11,22 @@
 
 ## 快速启动
 
+### 推荐入口：macOS 桌面客户端
+
+**当前最佳入口是 macOS 桌面客户端**：不使用浏览器地址栏，自动托管 / 复用本地 Python 引擎，
+支持原生通知、Dock badge、原生目录选择、菜单托盘与 SSE 事件驱动刷新。
+
+```bash
+cd desktop
+npm install
+npm run dev
+```
+
+如果 `./aieos` 已经运行，桌面端会优先连接已有引擎；否则会自动启动自己的
+Python 引擎。详见 [`desktop/README.md`](desktop/README.md)。
+
+### 备用入口：启动器 / 浏览器
+
 在项目根目录执行：
 
 ```bash
@@ -22,19 +38,6 @@
 ```text
 http://127.0.0.1:8000/
 ```
-
-### macOS 桌面客户端（Phase 0）
-
-也可以使用 Electron 桌面壳（不使用浏览器地址栏，自动托管 Python 引擎）：
-
-```bash
-cd desktop
-npm install
-npm run dev
-```
-
-如果 `./aieos` 已经运行，桌面端会优先连接已有引擎；否则会自动启动自己的
-Python 引擎。详见 [`desktop/README.md`](desktop/README.md)。
 
 停止：
 
