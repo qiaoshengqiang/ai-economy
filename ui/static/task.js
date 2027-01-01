@@ -16,6 +16,7 @@
     discussion: document.getElementById("discussion"),
     memory: document.getElementById("public-memory"),
     llm: document.getElementById("llm"),
+    environmentRequests: document.getElementById("environment-requests"),
     executions: document.getElementById("executions"),
     newContent: document.getElementById("new-content"),
   };
@@ -58,6 +59,7 @@
     },
     memory: { built: false, pre: null },
     llm: { built: false, line1: null, line2: null },
+    environmentRequests: { built: false, list: null, nodes: new Map() },
     executions: {
       built: false,
       list: null,
@@ -896,6 +898,43 @@
     setText(view.llm.line2, cacheLine);
   }
 
+  function environmentRequestRows(items) {
+    return (items || []).map((item) => {
+      const key = String(item.request_id || item.name || "");
+      const kind = String(item.kind || "runtime");
+      const command = item.suggested_command
+        ? ` · 建议：${item.suggested_command}` : "";
+      return {
+        key,
+        text: `${kind} · ${item.name || ""} · ${item.reason || ""}` +
+          ` · ${item.status || "requested"}${command}`,
+      };
+    });
+  }
+
+  function renderEnvironmentRequests(data) {
+    const section = els.environmentRequests;
+    if (!section) return;
+    const items = data.environment_requests || [];
+    section.hidden = !items.length;
+    if (!items.length) return;
+    if (!view.environmentRequests.built) {
+      section.replaceChildren();
+      section.appendChild(
+        el("div", "section-title", "环境需求（等待人类处理）"));
+      view.environmentRequests.list = el("div", "execution-list");
+      section.appendChild(view.environmentRequests.list);
+      view.environmentRequests.built = true;
+    }
+    syncKeyedChildren(
+      view.environmentRequests.list,
+      view.environmentRequests.nodes,
+      environmentRequestRows(items),
+      () => el("div", "file-row", ""),
+      (node, item) => setText(node, item.text),
+    );
+  }
+
   function executionRows(items) {
     if (!items.length) {
       return [{
@@ -1090,6 +1129,7 @@
     renderDiscussion(data);
     renderMemory(data);
     renderLLM(data);
+    renderEnvironmentRequests(data);
     renderExecutions(data);
 
     if (view.hasRendered) {

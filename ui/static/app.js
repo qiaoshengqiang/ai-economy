@@ -215,14 +215,22 @@
 
   function openQuestion(question) {
     activeQuestion = question;
+    const kind = String(question.kind || "");
     const isFrontQuestion = question.source === "front" || !!question.question_id;
+    const isDependencyApproval = kind === "dependency_approval";
+    const isAssetApproval = kind === "asset_approval";
     if (els.questionTitle) {
-      els.questionTitle.textContent = isFrontQuestion
-        ? "Front 需要确认" : "Agent 需要确认";
+      els.questionTitle.textContent = isDependencyApproval
+        ? "依赖安装确认"
+        : (isAssetApproval
+          ? "资料下载确认"
+          : (isFrontQuestion ? "Front 需要确认" : "Agent 需要确认"));
     }
     els.questionAgent.textContent = isFrontQuestion
       ? `${question.agent_name || "Front"}（Front 提问）`
-      : (question.task_id || "");
+      : (isDependencyApproval || isAssetApproval
+        ? `${question.task_id || ""}（需要批准）`
+        : (question.task_id || ""));
     els.questionText.textContent = question.question || "";
     els.questionOptions.innerHTML = "";
     (question.options || []).forEach((label, index) => {
@@ -256,14 +264,26 @@
   }
 
   function maybeOpenFrontQuestion() {
+    if (!els.questionModal.hidden) return;
     const questions = (
       state && Array.isArray(state.front_questions)
         ? state.front_questions : []
     );
-    if (!questions.length || !els.questionModal.hidden) return;
     const next = questions.find(
       (question) => !dismissedQuestionKeys.has(questionKey(question)));
-    if (next) openQuestion(next);
+    if (next) { openQuestion(next); return; }
+    // 依赖安装 / 资料下载审批需要人类明确批准或拒绝，自动弹出。
+    const agents = state && Array.isArray(state.agents) ? state.agents : [];
+    for (const agent of agents) {
+      const q = agent && agent.question;
+      if (!q) continue;
+      const kind = String(q.kind || "");
+      if (kind !== "dependency_approval" && kind !== "asset_approval") continue;
+      const item = { ...q, task_id: q.task_id || agent.task_id || "" };
+      if (dismissedQuestionKeys.has(questionKey(item))) continue;
+      openQuestion(item);
+      return;
+    }
   }
 
   async function submitQuestion() {

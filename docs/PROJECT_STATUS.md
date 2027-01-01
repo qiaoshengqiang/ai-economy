@@ -154,6 +154,8 @@ Work 执行：统一链路 + 可选工作讨论（不再区分自主 / 讨论模
 | 统一 Agent Inbox（内置 / Pi / Front）· 被动消息 `wake=false` | `CURRENT` |
 | Workspace Core v1（资源树 / Lock / Revision / Audit） | `CURRENT`（已冻结） |
 | Tool Runtime V1（受控代码执行） | `CURRENT` |
+| Task 级依赖安装（pip/npm · 默认 ask 审批 · Task env） | `CURRENT`（Phase 1；ADR-0076） |
+| `asset_fetch` 受控资料下载 / `environment_request` 环境需求 | `CURRENT`（Phase 1；ADR-0076） |
 | Vision Perception V1 / Demand Entry V1 | `CURRENT` |
 | Workspace Read / Edit / Search V1 | `CURRENT` |
 | Pi / Builtin Work：统一执行链路 + 可选工作讨论（懒创建 · 角色 · waiting_discussion · Owner 恢复） | `CURRENT` |

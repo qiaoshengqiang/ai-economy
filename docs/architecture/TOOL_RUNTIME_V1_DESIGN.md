@@ -176,7 +176,7 @@ CDN 页面（Three.js importmap）的 `DOMContentLoaded` 可能到 8 秒，
 | 输出 | 最多 12,000 字符（头 8k + 尾 4k） |
 | 超时 | 默认 60s，最大 300s；超时杀进程组 |
 | 工具库写权限 | 无 Agent 写入口 |
-| 下载 / 安装 | 无 Agent 动作；由项目/人类预装 |
+| 下载 / 安装 | `run_tool` 仍不安装；Agent 依赖/资料走独立受控 `DependencyService`（默认 `ask`，Task 级 env；见 [`DEPENDENCIES.md`](DEPENDENCIES.md)） |
 | 运行目录 | `data/tool_runs/<run_id>/`，不进仓库 |
 
 ### 必须说清楚的限制
@@ -198,7 +198,7 @@ CDN 页面（Three.js importmap）的 `DOMContentLoaded` 可能到 8 秒，
 - 工具二进制/依赖：共享只读，可并发；
 - 每次 `run_tool`：独立 run 目录、独立 HOME/TMPDIR；
 - pytest cache / Playwright `test-results` / 截图 / trace：留在各自 run 目录；
-- 安装/更新：不是 Agent 能力；由人类维护，避免共享写竞争；
+- 安装/更新：不走共享工具库；Agent 请求经审批后安装到 Task 级 env，避免共享写竞争；
 - 需要全局独占的操作（例如未来工具安装）必须走显式 lease，而不是塞进私有目录。
 
 Playwright 使用 Node runtime + 本机 Chrome；多个 run 各自有独立 Chrome 进程与

@@ -8,6 +8,7 @@ function calling 形状；原生 Tool Loop 负责协议循环，本模块只负�
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from services.private_workspace import (
@@ -65,6 +66,7 @@ class NativeToolbox:
         discussion_thread_id: str = "",
         discussion_agents: Any = (),
         discussion_roles: Any = (),
+        dependency_service: Any = None,
     ) -> None:
         self.env = env
         self.agent_id = str(agent_id)
@@ -87,6 +89,8 @@ class NativeToolbox:
             if str(item.get("id") or "")
         }
         self.discussion_wait_requested = False
+        self.dependency_service = dependency_service
+        self.approval_waiting: Optional[Dict[str, Any]] = None
         raw_role_ids: List[Any] = []
         if isinstance(role_ids, (list, tuple)):
             raw_role_ids = list(role_ids)
@@ -257,6 +261,55 @@ class NativeToolbox:
                     "discussion_close",
                     "关闭当前任务讨论区；任务继续执行，不会完成任务",
                     {},
+                ),
+            ])
+        if self.dependency_service is not None:
+            policy = getattr(self.dependency_service, "policy", None)
+            mode = str(getattr(policy, "mode", "ask") or "ask")
+            schemas.extend([
+                _tool_schema(
+                    "dependency_install",
+                    "安装当前 Task 的 Python pip / Node npm 依赖到任务级环境。"
+                    f"当前策略：{mode}；ask 模式会暂停任务等待人类批准。"
+                    "不接受全局安装 / 系统包 / 任意 URL 来源。",
+                    {
+                        "manager": {
+                            "type": "string",
+                            "enum": ["pip", "npm"],
+                        },
+                        "manifest": {"type": "string"},
+                        "packages": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                        "reason": {"type": "string"},
+                    },
+                    ["manager", "reason"],
+                ),
+                _tool_schema(
+                    "asset_fetch",
+                    "从公开 https 地址下载资料/数据集到当前工作目录；"
+                    f"当前策略：{mode}；ask 模式会等待人类批准。"
+                    "拒绝内网/本地地址，不赋予执行权限。",
+                    {
+                        "url": {"type": "string"},
+                        "path": {"type": "string"},
+                        "sha256": {"type": "string"},
+                        "reason": {"type": "string"},
+                    },
+                    ["url", "path", "reason"],
+                ),
+                _tool_schema(
+                    "environment_request",
+                    "记录对其他语言运行时 / 系统工具（如 Rust / Java / ffmpeg）的"
+                    "环境需求，展示给人类处理；不会自动安装。",
+                    {
+                        "kind": {"type": "string"},
+                        "name": {"type": "string"},
+                        "reason": {"type": "string"},
+                        "suggested_command": {"type": "string"},
+                    },
+                    ["name", "reason"],
                 ),
             ])
         if self.drafts is not None:
@@ -798,6 +851,119 @@ class NativeToolbox:
         }
 
     # ------------------------------------------------------------
+    # 依赖 / 资料 / 环境请求
+    # ------------------------------------------------------------
+    def _task_aieos_dir(self) -> Optional[Path]:
+        directory = getattr(self.env, "task_directory", None)
+        aieos = getattr(directory, "aieos", None)
+        return Path(aieos) if aieos is not None else None
+
+    def _dependency_policy_mode(self) -> str:
+        service = self.dependency_service
+        policy = getattr(service, "policy", None)
+        return str(getattr(policy, "mode", "ask") or "ask").lower()
+
+    def _tool_dependency_install(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        service = self.dependency_service
+        aieos = self._task_aieos_dir()
+        if service is None or aieos is None:
+            return {"ok": False, "code": "dependency_unavailable",
+                    "message": "当前 Runtime 没有依赖服务"}
+        mode = self._dependency_policy_mode()
+        if mode == "deny":
+            return {
+                "ok": False,
+                "code": "dependency_install_denied",
+                "message": "当前策略禁止 Agent 安装依赖（mode=deny）",
+            }
+        plan_result = service.plan_install(
+            manager=str(args.get("manager") or ""),
+            manifest=str(args.get("manifest") or ""),
+            packages=args.get("packages"),
+            reason=str(args.get("reason") or ""),
+            workdir=self.env.workdir,
+        )
+        if not plan_result.get("ok"):
+            return plan_result
+        plan = dict(plan_result["plan"])
+        if mode == "allow":
+            result = service.execute_direct(
+                aieos_dir=aieos, task_id=self.task_id,
+                agent_id=self.agent_id, kind="dependency_approval",
+                plan=plan)
+            return {**result, "stop_loop": False}
+        record = service.create_pending(
+            aieos_dir=aieos, task_id=self.task_id,
+            agent_id=self.agent_id, kind="dependency_approval",
+            plan=plan)
+        self.approval_waiting = record
+        return {
+            "ok": True,
+            "status": "waiting_human",
+            "request_id": record["request_id"],
+            "message": "已请求人类批准依赖安装；批准后继续。",
+            "stop_loop": True,
+        }
+
+    def _tool_asset_fetch(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        service = self.dependency_service
+        aieos = self._task_aieos_dir()
+        if service is None or aieos is None:
+            return {"ok": False, "code": "dependency_unavailable",
+                    "message": "当前 Runtime 没有依赖服务"}
+        mode = self._dependency_policy_mode()
+        if mode == "deny":
+            return {
+                "ok": False,
+                "code": "asset_fetch_denied",
+                "message": "当前策略禁止 Agent 下载资料（mode=deny）",
+            }
+        plan_result = service.plan_asset_fetch(
+            url=str(args.get("url") or ""),
+            path=str(args.get("path") or ""),
+            sha256=str(args.get("sha256") or ""),
+            reason=str(args.get("reason") or ""),
+            workdir=self.env.workdir,
+        )
+        if not plan_result.get("ok"):
+            return plan_result
+        plan = dict(plan_result["plan"])
+        if mode == "allow":
+            result = service.execute_direct(
+                aieos_dir=aieos, task_id=self.task_id,
+                agent_id=self.agent_id, kind="asset_approval",
+                plan=plan)
+            return {**result, "stop_loop": False}
+        record = service.create_pending(
+            aieos_dir=aieos, task_id=self.task_id,
+            agent_id=self.agent_id, kind="asset_approval",
+            plan=plan)
+        self.approval_waiting = record
+        return {
+            "ok": True,
+            "status": "waiting_human",
+            "request_id": record["request_id"],
+            "message": "已请求人类批准资料下载；批准后继续。",
+            "stop_loop": True,
+        }
+
+    def _tool_environment_request(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        service = self.dependency_service
+        aieos = self._task_aieos_dir()
+        if service is None or aieos is None:
+            return {"ok": False, "code": "dependency_unavailable",
+                    "message": "当前 Runtime 没有依赖服务"}
+        return service.record_environment_request(
+            aieos_dir=aieos,
+            task_id=self.task_id,
+            agent_id=self.agent_id,
+            kind=str(args.get("kind") or "runtime"),
+            name=str(args.get("name") or ""),
+            reason=str(args.get("reason") or ""),
+            suggested_command=str(args.get("suggested_command") or ""),
+        )
+
+    # ------------------------------------------------------------
     # Agent 通信
     # ------------------------------------------------------------
     def _tool_message_send(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1048,6 +1214,14 @@ class NativeToolbox:
         clean_args = list(raw_args or [])
         source = str(args.get("source") or "task").strip().lower()
         timeout = args.get("timeout_seconds", 60)
+        extra_env: Dict[str, str] = {}
+        aieos = self._task_aieos_dir()
+        service = self.dependency_service
+        if service is not None and aieos is not None:
+            try:
+                extra_env = service.env_overrides(aieos)
+            except Exception:                                 # noqa: BLE001
+                extra_env = {}
         try:
             if source == "private":
                 ws = self._workspace()
@@ -1057,11 +1231,11 @@ class NativeToolbox:
                 result = runner.run_from_private(
                     ws, tool=tool, args=clean_args,
                     source_path=str(args.get("path") or ""),
-                    timeout_seconds=timeout)
+                    timeout_seconds=timeout, extra_env=extra_env)
             elif source == "task":
                 result = runner.run_in_workdir(
                     self.env.workdir, tool=tool, args=clean_args,
-                    timeout_seconds=timeout)
+                    timeout_seconds=timeout, extra_env=extra_env)
             else:
                 return {"ok": False, "code": "bad_source",
                         "message": "source 只能是 task / private"}

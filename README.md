@@ -8,7 +8,7 @@
 **最佳入口：macOS 桌面客户端（`desktop/`，Electron + 本地 Python 引擎）**
 **当前最佳工作方式：Human → Front Agent → Worker Agent（Pi / 内置）→ 在真实工作目录中工作**
 **经济能力状态：尚未闭环**（已有 Wallet / Ledger / LLM 成本入账 / Agent 间转账 / 开放任务预算托管与领取结算；完整 Task Payment / Escrow / Settlement 尚未实现）
-**测试基线：`6163 passed, 2 skipped, 30 deselected`**
+**测试基线：`6176 passed, 2 skipped, 30 deselected`**
 
 > - v0.3.2 更新说明：[`docs/RELEASE_NOTES_v0.3.2.md`](docs/RELEASE_NOTES_v0.3.2.md)
 > - 当前真实能力、推荐模式与已知限制：[`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md)
@@ -67,6 +67,7 @@
 | Shared Context | 持久化 · 修订历史 · Alignment · 乐观锁 | `CURRENT` |
 | Workspace Core v1 | 资源树 · Controller · Explicit/Effective Lock · Revision · Audit · Event · Gateway | `CURRENT`（已冻结） |
 | Tool Runtime | python / pytest / node / playwright · 公共只读工具库 · 独立 run 目录 · 超时与输出上限 | `CURRENT` |
+| 依赖与资料 | Task 级 `pip` / `npm` 依赖（默认 `ask` 审批）· `asset_fetch` 受控公开资料下载 · `environment_request` 其他语言/系统工具需求 | `CURRENT`（Phase 1） |
 | Vision | 原生读图 · 截图回喂 · Playwright smoke gate | `CURRENT` |
 | Work | Front `autonomous` / `relay` · 统一 Work 执行链路（不再区分 autonomous / discussion）· 可选工作讨论（Builtin 原生工具 / Pi outbox · 懒创建 · 角色）· Builtin Native Tool Calling · 讨论区（生活区 / 工作区）· 恢复 / Reopen | `CURRENT` |
 | Communication | 统一 Agent Inbox（内置 / Pi / Front）· 被动消息 · @ 通知 · Message Journal | `CURRENT` |
@@ -358,7 +359,7 @@ LLM 调用是真实经营成本，会记 `LLM_COST` 并进入 Ledger。
 ./dev.sh test tests/test_ledger.py -k x    # 单个测试
 ```
 
-当前基线：**6163 passed, 2 skipped, 30 deselected**（本机另有 11 项既有配置 / 模型 profile / 未跟踪产物基线失败）。
+当前基线：**6176 passed, 2 skipped, 30 deselected**（本机另有 11 项既有配置 / 模型 profile / 未跟踪产物基线失败）。
 
 另有 30 个真实 API 测试，需要 Key 且会产生费用，单独运行：
 

@@ -394,7 +394,7 @@ def test_autonomous_mode_uses_single_minimal_run(db, monkeypatch, tmp_path):
     system = runner._minimal_system_prompt()
     assert "原型阶段" not in system
     assert "工程阶段" not in system
-    assert "QUESTION.json" not in system
+    assert "依赖与外部资料（软约束）" in system
     assert "TASK_DOC.md" not in system
     assert str(directory.workdir) in system
     assert "read/write/edit/bash" in system

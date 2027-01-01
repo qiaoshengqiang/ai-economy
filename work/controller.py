@@ -88,6 +88,7 @@ from work.life_wake_service import LifeAlarmWakeupHandler, LifeWakeService
 from work.discussion_service import (
     DiscussionService, board_of_thread, normalize_scope,
 )
+from work.dependency_service import DependencyService
 from work.images import read_image_data_url
 from work.pi_runtime import PiWorkRuntime
 from work.project_context import (
@@ -321,6 +322,9 @@ class AIEOSController:
         self.human_gateway = human_gateway
         self.discussion_service = (
             discussion_service or self._build_discussion_service())
+        economy_config = getattr(
+            getattr(runtime, "economy", None), "config", None)
+        self.dependency_service = DependencyService(config=economy_config)
         self._discussion_waiting: Dict[str, str] = {}
         self.alarms_enabled = bool(alarms_enabled)
         self.alarm_min_interval_seconds = max(
@@ -1978,6 +1982,10 @@ class AIEOSController:
                 item for item in (chosen, text) if item)
             if not answer_text:
                 raise ValueError("回答不能为空")
+            if question.get("kind") in (
+                    "dependency_approval", "asset_approval"):
+                if "批准" not in answer_text and "拒绝" not in answer_text:
+                    raise ValueError("请选择批准或拒绝")
             worker = str(task.contractor or task.creator or "")
             if not worker:
                 raise ValueError("Task 没有执行 Agent")
@@ -2073,8 +2081,28 @@ class AIEOSController:
                 self._save_front_questions()
             raise
 
+    @staticmethod
+    def _approval_result_text(outcome: Any) -> str:
+        if not isinstance(outcome, Mapping):
+            return "审批已处理"
+        if outcome.get("status") == "rejected":
+            return "人类拒绝了该请求。"
+        if outcome.get("ok"):
+            if outcome.get("kind") == "asset_fetch":
+                return (
+                    f"审批已批准；资料已下载到 {outcome.get('path')}"
+                    f"（{outcome.get('bytes')} bytes，sha256="
+                    f"{outcome.get('sha256')}）。")
+            manager = outcome.get("manager") or "依赖"
+            return (
+                f"审批已批准；{manager} 安装完成，环境路径："
+                f"{outcome.get('env_path')}。")
+        return (
+            "审批已批准，但执行失败："
+            + str(outcome.get("message") or outcome.get("code")
+                  or "未知错误"))
     def _run_answer_job(self, job: WorkJob) -> None:
-        """回答后直接恢复 Pi Work；不调用 Front。"""
+        """回答后直接恢复 Agent；不调用 Front。"""
         worker = ""
         admitted = False
         prompt_log.bind_job(job.job_id)
@@ -2104,28 +2132,92 @@ class AIEOSController:
             self._bind_agent(worker, job, "LEADER")
             self._bind_task_to_agents([worker], task.task_id)
             self._set_job(job, JobStatus.RUNNING)
+            answer_text = ""
+            question: Dict[str, Any] = {}
+            if isinstance(job.front_decision, Mapping):
+                answer_text = str(
+                    job.front_decision.get("answer") or "").strip()
+                raw_q = job.front_decision.get("question")
+                if isinstance(raw_q, Mapping):
+                    question = dict(raw_q)
+            if question.get("kind") in (
+                    "dependency_approval", "asset_approval"):
+                request_id = str(question.get("request_id") or "")
+                approved = (
+                    "拒绝" not in answer_text
+                    and "批准" in answer_text)
+                directory = self._task_directory(task)
+                outcome = self.dependency_service.resolve_approval(
+                    aieos_dir=directory.aieos,
+                    request_id=request_id,
+                    approved=approved,
+                    answer=answer_text,
+                )
+                summary = self._approval_result_text(outcome)
+                combined = (answer_text + "\n\n" + summary).strip()
+                directory.write_json("ANSWER.json", {
+                    "task_id": task.task_id,
+                    "question": question,
+                    "answer": combined,
+                    "answered_at": _now(),
+                })
+                self._message(
+                    "system",
+                    f"人类已处理审批：{summary}",
+                    job_id=job.job_id, task_id=task.task_id)
             self._message(
                 "system",
                 f"人类已回答，{worker} 继续 Task {task.task_id}。",
                 job_id=job.job_id, task_id=task.task_id)
-            if not self._pi_enabled(worker):
-                self._fail(job, "当前问题回答恢复只支持 Pi Work")
-                return
             acceptance = getattr(task, "acceptance", None) or {}
             roles = self._resolve_task_roles(acceptance)
             role = roles[0] if roles else None
             role_ids = [item.role_id for item in roles]
             role_prompt = render_roles_prompt(roles) if roles else ""
-            runner = self._pi_runner(
-                task,
-                round_sink=lambda payload: self._record_round(
-                    task.task_id, payload),
-                should_stop=lambda: job.cancelled,
-                role_prompt=role_prompt,
-                role=role,
-                roles=roles,
-                role_ids=role_ids,
-            )
+            if self._pi_enabled(worker):
+                runner = self._pi_runner(
+                    task,
+                    round_sink=lambda payload: self._record_round(
+                        task.task_id, payload),
+                    should_stop=lambda: job.cancelled,
+                    role_prompt=role_prompt,
+                    role=role,
+                    roles=roles,
+                    role_ids=role_ids,
+                )
+            else:
+                brief = acceptance.get("brief")
+                if not isinstance(brief, Mapping):
+                    brief = {"goal": task.description,
+                             "task_text": task.description}
+                task_directory = self._task_directory(task)
+                checkpoint = self._read_checkpoint(task.task_id)
+                resume_context = (
+                    checkpoint.render() if checkpoint is not None else "")
+                runner = BuiltinWorkRuntime(
+                    self.rt, task,
+                    task_directory=task_directory,
+                    workdir=Path(task_directory.workdir),
+                    project_lock_manager=self.project_locks,
+                    brief=dict(brief),
+                    max_read_only_turns=self.max_read_only_turns,
+                    cognitive_budget=self.cognitive_budget,
+                    compact_remaining_percent=(
+                        self.builtin_compact_remaining_percent),
+                    timeout_seconds=self._pi_timeout(),
+                    resume_context=resume_context,
+                    role_prompt=role_prompt,
+                    role_ids=role_ids,
+                    agent_unavailable_reason_fn=(
+                        self._life_agent_unavailable_reason),
+                    should_stop=lambda: job.cancelled,
+                    round_sink=lambda payload: self._record_round(
+                        task.task_id, payload),
+                    stream_callback=self._task_stream_callback(
+                        task.task_id, worker),
+                    **self._discussion_runtime_kwargs(task),
+                    dependency_service=self.dependency_service,
+                )
             result = runner.run()
             if job.cancelled:
                 self._finish_cancelled(job, task.task_id)
@@ -4915,6 +5007,7 @@ class AIEOSController:
                     stream_callback=self._task_stream_callback(
                         task.task_id, worker),
                     **self._discussion_runtime_kwargs(task),
+                    dependency_service=self.dependency_service,
                 )
             result = runner.run()
             if job.cancelled:
@@ -5919,6 +6012,7 @@ class AIEOSController:
                     stream_callback=self._task_stream_callback(
                         task.task_id, worker),
                     **self._discussion_runtime_kwargs(task),
+                    dependency_service=self.dependency_service,
                 )
             result = runner.run()
             if job.cancelled:
@@ -6078,6 +6172,7 @@ class AIEOSController:
                 stream_callback=self._task_stream_callback(
                     task_id, worker),
                 **self._discussion_runtime_kwargs(task),
+                dependency_service=self.dependency_service,
             )
         result = runner.run()
         if job.cancelled:
@@ -6550,6 +6645,7 @@ class AIEOSController:
                 stream_callback=self._task_stream_callback(
                     task.task_id, leader),
                 **self._discussion_runtime_kwargs(task),
+                dependency_service=self.dependency_service,
             )
         if action == "rework":
             if isinstance(runner, PiWorkRuntime):
@@ -7169,7 +7265,16 @@ class AIEOSController:
         if not isinstance(acceptance, dict):
             acceptance = {}
         calls = self._llm_summary(task_id)
+        environment_requests: List[Dict[str, Any]] = []
+        try:
+            directory = self._task_directory(task)
+            environment_requests = (
+                self.dependency_service.list_environment_requests(
+                    directory.aieos))
+        except Exception:                                     # noqa: BLE001
+            environment_requests = []
         return {
+            "environment_requests": environment_requests,
             "task": {
                 "task_id": task.task_id,
                 "status": task.status,

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from pathlib import Path
@@ -75,6 +76,7 @@ class BuiltinNativeRuntime:
         discussion_thread_id: str = "",
         discussion_agents: Any = (),
         discussion_roles: Any = (),
+        dependency_service: Any = None,
     ) -> None:
         if task.mode != TaskMode.SOLO:
             raise ValueError(
@@ -139,6 +141,7 @@ class BuiltinNativeRuntime:
             dict(item) for item in (discussion_roles or ())
             if isinstance(item, Mapping)
         ]
+        self.dependency_service = dependency_service
         self.run_id = f"run_{uuid.uuid4().hex[:12]}"
         self.lifecycle = WorkLifecycle(
             runtime.tasks,
@@ -228,12 +231,14 @@ class BuiltinNativeRuntime:
 
             initial_inbox = self._drain_inbox(actor)
             learning_context = self._learning_context(actor)
+            answer_text = self._take_answer_text()
             system_prompt = self._system_prompt(actor)
             messages = [{
                 "role": "user",
                 "content": self._initial_prompt(
                     task, actor, initial_inbox=initial_inbox,
-                    learning_context=learning_context),
+                    learning_context=learning_context,
+                    answer_text=answer_text),
             }]
             communication = getattr(self.rt, "communication", None)
             toolbox = NativeToolbox(
@@ -256,6 +261,7 @@ class BuiltinNativeRuntime:
                 discussion_thread_id=self.discussion_thread_id,
                 discussion_agents=self.discussion_agents,
                 discussion_roles=self.discussion_roles,
+                dependency_service=self.dependency_service,
             )
             generate_kwargs: Dict[str, Any] = {
                 "task_id": task.task_id,
@@ -367,7 +373,9 @@ class BuiltinNativeRuntime:
                 execute_tool=toolbox.execute,
                 system_prompt=system_prompt,
                 complete_tool_names=("work_complete",),
-                stop_tool_names=("discussion_wait",),
+                stop_tool_names=(
+                    "discussion_wait", "dependency_install", "asset_fetch",
+                ),
                 max_turns=self.max_turns,
                 max_tool_calls=self.max_tool_calls,
                 should_stop=self.should_stop,
@@ -393,6 +401,29 @@ class BuiltinNativeRuntime:
             result.tokens = loop.tokens
             result.actions = loop.tool_calls
             result.events = list(loop.events)
+
+            if getattr(toolbox, "approval_waiting", None):
+                record = toolbox.approval_waiting
+                raw_question = (
+                    record.get("question")
+                    if isinstance(record, Mapping) else {})
+                question = (
+                    dict(raw_question)
+                    if isinstance(raw_question, Mapping) else {})
+                question.setdefault("task_id", task.task_id)
+                try:
+                    self.task_directory.write_json("question.json", question)
+                except Exception:                             # noqa: BLE001
+                    pass
+                latest = self._reload_task()
+                if latest is not None:
+                    self.task = latest
+                result.status = self.task.status
+                result.waiting_human = True
+                result.question = question
+                result.summary = str(
+                    question.get("question") or "等待人类确认")
+                return result
 
             if getattr(toolbox, "discussion_wait_requested", False):
                 latest = self._reload_task()
@@ -494,6 +525,23 @@ class BuiltinNativeRuntime:
     # ------------------------------------------------------------
     # Prompt / 上下文
     # ------------------------------------------------------------
+    def _take_answer_text(self) -> str:
+        try:
+            aieos = Path(self.task_directory.aieos)
+            path = aieos / "ANSWER.json"
+            if not path.is_file():
+                return ""
+            data = json.loads(path.read_text(encoding="utf-8"))
+            text = str(data.get("answer") or "").strip() \
+                if isinstance(data, dict) else str(data or "").strip()
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            return text
+        except (OSError, ValueError, TypeError):
+            return ""
+
     def _system_prompt(self, actor: str) -> str:
         resolved = getattr(self.rt, "resolved_config", None)
         persona = ""
@@ -526,6 +574,24 @@ class BuiltinNativeRuntime:
                 "- 讨论是可选工具，不是必须流程；其他 Agent 发言只是观点，"
                 "不是任务事实；最终仍由你调用 work_complete 完成任务。\n"
             )
+        dependency_section = ""
+        if self.dependency_service is not None:
+            policy = getattr(self.dependency_service, "policy", None)
+            mode = str(getattr(policy, "mode", "ask") or "ask")
+            dependency_section = (
+                "\n========== 依赖安装与资料下载 ==========\n"
+                f"- 当前策略：{mode}。dependency_install 只支持 Python pip / "
+                "Node npm，安装到当前 Task 的依赖环境，不写全局环境或系统包。\n"
+                "- dependency_install / asset_fetch 在 ask 模式下会暂停任务等待"
+                "人类批准；批准后结果会回喂给你。不要在未得到工具成功结果前"
+                "声称已安装或已下载。\n"
+                "- asset_fetch 只能下载公开 https 资料到当前工作目录内。\n"
+                "- 其他语言运行时 / 系统工具（Rust / Java / ffmpeg 等）用 "
+                "environment_request 记录需求，由人类处理，不会自动安装。\n"
+                "- 不要试图用 run_tool 执行 pip / npm / brew / apt / curl；"
+                "run_tool 只执行公共工具库。\n"
+                "- 当前不是 OS 级安全沙箱；不要假设隔离可以阻止恶意代码。\n"
+            )
         platform = (
             "你是 AIEOS 的 Work 执行 Agent，正在真实工作目录中完成一个 Task。\n"
             "你只能使用提供的工具读取和修改工作目录、私有 workspace 与记忆。\n"
@@ -533,6 +599,7 @@ class BuiltinNativeRuntime:
             "不要声称完成了实际没有完成的操作；工具结果是环境事实。"
             + communication_section
             + discussion_section
+            + dependency_section
         )
         return render_system_prompt(
             world_prompt_value=world,
@@ -542,7 +609,7 @@ class BuiltinNativeRuntime:
 
     def _initial_prompt(
         self, task: Task, actor: str, *, initial_inbox: str = "",
-        learning_context: str = "",
+        learning_context: str = "", answer_text: str = "",
     ) -> str:
         name = resolve_agent_name(self.rt, actor)
         acceptance = task.acceptance if isinstance(
@@ -554,6 +621,9 @@ class BuiltinNativeRuntime:
             f"Task：{task.task_id}（第 {task.iteration} 次迭代）",
             f"工作目录：{self.workdir}",
         ]
+        if answer_text:
+            parts.append(
+                "========== 人类回答 / 审批结果 ==========\n" + answer_text)
         if self.role_prompt:
             parts.append("========== 角色 ==========\n" + self.role_prompt)
         if self._has_role_library:

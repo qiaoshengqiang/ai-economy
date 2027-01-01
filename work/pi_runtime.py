@@ -827,6 +827,15 @@ class PiWorkRuntime:
             if provenance else "")
         role_block = self._role_phase_section("autonomous")
         role_section = f"\n{role_block}\n" if role_block else ""
+        dependency_path = self._document_path("QUESTION.json")
+        dependency_section = f"""
+========== 依赖与外部资料（软约束） ==========
+依赖、系统工具或外部资料统一通过 `{dependency_path}` 请人类批准并处理：
+写清需要的包/资料、用途和希望安装/保存的位置。
+pip / npm / brew / apt / curl / wget 等直接下载或安装会绕过审批与审计。
+其他语言运行时或系统工具（Rust / Java / ffmpeg 等）同样通过该文件请求。
+当前阶段这属于 prompt 约定，后续由沙箱提供强制隔离。
+"""
         return self._with_agent_layers(f"""{self._agent_identity()}
 
 你是 AIEOS 中的 Work 执行 Agent。
@@ -835,7 +844,7 @@ class PiWorkRuntime:
 直接使用原生 read/write/edit/bash/grep/find/ls 工具在{scope}中完成工作。
 读取 `{paths['memory_dir']}/context.md` 获取记忆快照。
 {self._role_library_section()}{search_section}
-{self._communication_section()}{self._work_discussion_section()}
+{self._communication_section()}{self._work_discussion_section()}{dependency_section}
 ========== 结束方式 ==========
 任务结束时，可以在 `{result_path}` 写总结：
 - 做了什么

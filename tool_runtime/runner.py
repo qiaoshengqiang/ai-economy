@@ -306,7 +306,8 @@ class ToolRunner:
     def run_from_task(self, gateway: Any, workspace_id: str, agent_id: str,
                       *, tool: str, args: Optional[List[str]] = None,
                       source_path: str = "",
-                      timeout_seconds: Optional[int] = None) -> ToolRunResult:
+                      timeout_seconds: Optional[int] = None,
+                      extra_env: Optional[Dict[str, str]] = None) -> ToolRunResult:
         run = RunWorkspace.create(self.run_root)
         try:
             stats = materialize_task_workspace(
@@ -316,12 +317,13 @@ class ToolRunner:
             return self._pre_run_failure(
                 tool, run.run_id, f"materialize_failed: {exc}")
         return self._execute(tool, args, run, stats["files"],
-                             timeout_seconds)
+                             timeout_seconds, extra_env=extra_env)
 
     def run_from_private(self, workspace: Any, *,
                          tool: str, args: Optional[List[str]] = None,
                          source_path: str = "",
-                         timeout_seconds: Optional[int] = None) -> ToolRunResult:
+                         timeout_seconds: Optional[int] = None,
+                         extra_env: Optional[Dict[str, str]] = None) -> ToolRunResult:
         run = RunWorkspace.create(self.run_root)
         try:
             stats = materialize_private_workspace(
@@ -330,11 +332,12 @@ class ToolRunner:
             return self._pre_run_failure(
                 tool, run.run_id, f"materialize_failed: {exc}")
         return self._execute(tool, args, run, stats["files"],
-                             timeout_seconds)
+                             timeout_seconds, extra_env=extra_env)
 
     def run_in_workdir(self, workdir: Path, *,
                        tool: str, args: Optional[List[str]] = None,
-                       timeout_seconds: Optional[int] = None) -> ToolRunResult:
+                       timeout_seconds: Optional[int] = None,
+                       extra_env: Optional[Dict[str, str]] = None) -> ToolRunResult:
         """在真实工作目录中执行公共工具，不做逻辑 Workspace 物化。
 
         🔒 只把 cwd 指向真实 workdir；HOME/TMPDIR 仍在独立 run 目录；
@@ -346,7 +349,8 @@ class ToolRunner:
                 tool, "", f"workdir 不存在或不是目录：{work}")
         run = replace(RunWorkspace.create(self.run_root), work=work)
         return self._execute(
-            tool, args, run, 0, timeout_seconds, bootstrap=False)
+            tool, args, run, 0, timeout_seconds, bootstrap=False,
+            extra_env=extra_env)
 
     # ================================================================
     # internal
@@ -360,7 +364,8 @@ class ToolRunner:
     def _execute(self, tool_name: str, args: Optional[List[str]],
                  run: RunWorkspace, materialized: int,
                  timeout_seconds: Optional[int],
-                 *, bootstrap: bool = True) -> ToolRunResult:
+                 *, bootstrap: bool = True,
+                 extra_env: Optional[Dict[str, str]] = None) -> ToolRunResult:
         try:
             spec = self.library.get(tool_name)
         except ToolLibraryError as exc:
@@ -404,7 +409,8 @@ class ToolRunner:
             clean_args, config_used = self._playwright_config_args(
                 run.work, clean_args)
             smoke = self._playwright_smoke(
-                run, spec, disabled=smoke_disabled)
+                run, spec, disabled=smoke_disabled,
+                extra_env=extra_env)
             if smoke.get("enabled") and not smoke.get("ok"):
                 return ToolRunResult(
                     ran=True, ok=False, tool=spec.name, run_id=run.run_id,
@@ -421,7 +427,7 @@ class ToolRunner:
 
         images_before = self._image_snapshot(run.work)
         command = [*spec.command, *clean_args]
-        env = self._env(run, spec)
+        env = self._env(run, spec, extra_env=extra_env)
         suite_server = None
         suite_url = ""
         try:
@@ -556,7 +562,9 @@ class ToolRunner:
         return ["--config", rel, *args], rel
 
     def _playwright_smoke(self, run: RunWorkspace, spec: ToolSpec,
-                          *, disabled: bool = False) -> Dict[str, Any]:
+                          *, disabled: bool = False,
+                          extra_env: Optional[Dict[str, str]] = None
+                          ) -> Dict[str, Any]:
         """
         跑一个 ~5 秒的冒烟门禁；失败时**不执行全量套件**。
 
@@ -589,7 +597,7 @@ class ToolRunner:
             url = entry
             if not entry.startswith(("http://", "https://")):
                 server, url = self._serve_work(run.work, entry)
-            env = self._env(run, spec)
+            env = self._env(run, spec, extra_env=extra_env)
             env["SMOKE_URL"] = url
             command = [
                 *spec.command,
@@ -779,7 +787,8 @@ class ToolRunner:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
 
-    def _env(self, run: RunWorkspace, spec: ToolSpec) -> Dict[str, str]:
+    def _env(self, run: RunWorkspace, spec: ToolSpec,
+             extra_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         """
         最小环境变量集。
 
@@ -798,6 +807,15 @@ class ToolRunner:
             "CI": "1",
         }
         env.update({str(k): str(v) for k, v in spec.env.items()})
+        extra = {
+            str(k): str(v) for k, v in (extra_env or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
+        for key, value in extra.items():
+            if key in ("PYTHONPATH", "NODE_PATH", "PATH") and env.get(key):
+                env[key] = value + os.pathsep + env[key]
+            else:
+                env[key] = value
         return env
 
     def _kill_group(self, proc: subprocess.Popen) -> None:

@@ -70,6 +70,9 @@ _SEQUENTIAL_TOOL_NAMES = frozenset({
     "long_term_memory_consolidate",
     "message_send",
     "work_complete",
+    "dependency_install",
+    "asset_fetch",
+    "environment_request",
 })
 _SEQUENTIAL_TOOL_PREFIXES = (
     "workspace_write",
@@ -906,7 +909,11 @@ def run_tool_loop(
                         or "")
                     result.messages = history
                     return result
-                if name in stop_names and ok:
+                stop_loop = True
+                if (isinstance(raw_result, Mapping)
+                        and raw_result.get("stop_loop") is False):
+                    stop_loop = False
+                if name in stop_names and ok and stop_loop:
                     result.completed = False
                     result.stop_reason = "stopped"
                     result.summary = str(
