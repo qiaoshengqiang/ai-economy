@@ -72,3 +72,8 @@ Pi 在每轮任务的首个 phase 注入一次；Builtin 在 `_initial_prompt` �
 - 资产质量靠 README、提示词和 Agent 自觉维护，程序不强制格式或状态流转；
 - Pi 通过 LLM Proxy 的反思调用在代理层仍可能按现有方式记录用途；
 - Pi 的 bash 不是 OS 级沙箱，既有宿主机权限边界未在本次扩大。
+
+
+## 实证调查
+
+- 2027-01-01 私有记忆与私有空间积累现状：[`docs/experiments/2027-01-01-agent-private-memory-and-workspace-report.md`](../experiments/2027-01-01-agent-private-memory-and-workspace-report.md)

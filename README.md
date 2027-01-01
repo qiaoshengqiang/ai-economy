@@ -462,6 +462,7 @@ Capital Market    资本市场
 | [`desktop/README.md`](desktop/README.md) | **macOS 桌面客户端（推荐入口）** | 启动 / 打包 / 调试桌面端时 |
 | [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | **服务商接入（OpenCode / DeepSeek / 豆包 / 百炼）** | 新增或排查模型服务商时 |
 | [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | **当前版本真实状态、推荐模式、已知限制** | 想知道「现在到底能做什么」 |
+| [`docs/experiments/2027-01-01-agent-private-memory-and-workspace-report.md`](docs/experiments/2027-01-01-agent-private-memory-and-workspace-report.md) | **私有记忆与私有空间积累调查 / 实验报告** | 想了解 Agent 长期积累现状与 AIEOS 优势时 |
 | [`AGENTS.md`](AGENTS.md) | **Developer Context / 入口** | 开始工作前 |
 | [`ARCHITECTURE_CONSTITUTION.md`](docs/architecture/ARCHITECTURE_CONSTITUTION.md) | **长期架构 Source of Truth** | 改架构之前 |
 | [`PLATFORM_COMPATIBILITY.md`](docs/architecture/PLATFORM_COMPATIBILITY.md) | **平台适配指南 / Windows 待办** | 做跨平台适配时 |
